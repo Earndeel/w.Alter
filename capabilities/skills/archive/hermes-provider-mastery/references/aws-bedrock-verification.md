@@ -37,7 +37,7 @@ When testing connectivity via `aws bedrock-runtime invoke-model` or through the 
 
 ---
 
-## Verified Inference Profile IDs (us-east-1)
+## Verified Inference Profile IDs («secret:vault»)
 
 | Model Name | Inference Profile ID (In-Region Routing) |
 |---|---|

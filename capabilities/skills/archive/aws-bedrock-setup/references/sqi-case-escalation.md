@@ -14,7 +14,7 @@ When Bedrock SQI (Service Quota Increase) requests reach `CASE_OPENED` status on
 
 ```bash
 aws service-quotas list-requested-service-quota-change-history \
-  --service-code bedrock --region us-east-1 \
+  --service-code bedrock --region «secret:vault» \
   --query 'RequestedQuotas[?Status==`CASE_OPENED`].[QuotaCode,QuotaName,CaseId,DesiredValue]' \
   --output table
 ```
@@ -36,7 +36,7 @@ r = requests.post(f"{BASE}/tab/new", json={"session": "aws-escalation"}, timeout
 TAB = r.json()["tabId"]
 
 # Navigate to AWS login
-requests.post(f"{BASE}/tab/navigate", json={"tabId": TAB, "url": "https://us-east-1.console.aws.amazon.com/console/home?region=us-east-1"}, timeout=30)
+requests.post(f"{BASE}/tab/navigate", json={"tabId": TAB, "url": "https://us-east-1.console.aws.amazon.com/console/home?region=«secret:vault»"}, timeout=30)
 time.sleep(5)
 
 # Login flow: email → password → MFA
@@ -58,7 +58,7 @@ def eval_js(expr, timeout=5):
     r = requests.post(f"{BASE}/tab/evaluate", json={"tabId": TAB, "expression": expr}, timeout=timeout)
     return r.json().get("result", "")
 
-MESSAGE = """URGENT: All bedrock-mantle quota requests have been in CASE_OPENED status for over 48 hours with no resolution. All Anthropic Claude models remain completely blocked with AccessDeniedException errors. EULA accepted, use case form submitted. Account 604179600405 has promotional credits that cannot be used. Please expedite."""
+MESSAGE = """URGENT: All bedrock-mantle quota requests have been in CASE_OPENED status for over 48 hours with no resolution. All Anthropic Claude models remain completely blocked with AccessDeniedException errors. EULA accepted, use case form submitted. Account «secret:vault» has promotional credits that cannot be used. Please expedite."""
 
 # Fill textarea
 eval_js(f"""

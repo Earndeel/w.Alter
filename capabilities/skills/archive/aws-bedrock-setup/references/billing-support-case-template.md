@@ -44,7 +44,7 @@ The AWS Support form uses AWSUI Select components (React). These are **extremely
 
 ```
 Account ID: [ACCOUNT_ID]
-Region: us-east-1
+Region: «secret:vault»
 
 All bedrock-mantle endpoint quotas for Anthropic Claude models are set to 0.0,
 preventing any model invocation despite completing:

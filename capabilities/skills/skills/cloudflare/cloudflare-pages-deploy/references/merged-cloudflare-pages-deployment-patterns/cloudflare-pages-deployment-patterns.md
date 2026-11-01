@@ -247,7 +247,7 @@ The `cfut_` token from mcporter may have R2 write permissions but NOT D1 write p
 ```bash
 CF_GLOBAL=$(vault get cloudflare/global_api_key)
 CF_EMAIL="lucas.jouvencon@gmail.com"
-CF_ACCOUNT="12ee2e9a5def52bdec3e57d681272ebb"
+CF_ACCOUNT="«secret:vault»"
 
 # Create D1 database
 curl -s -X POST "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT}/d1/database" \

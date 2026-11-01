@@ -50,14 +50,14 @@ Need to verify if Bedrock supports `cache_control` markers.
 Stored in vault:
 - `vault get aws/access_key_id` — AKIA...OVXT
 - `vault get aws/secret_access_key` — secret key
-- `vault get aws/account_id` — 604179600405
-- `vault get aws/region` — us-east-1
+- `vault get aws/account_id` — «secret:vault»
+- `vault get aws/region` — «secret:vault»
 
 CLI usage:
 ```bash
 export AWS_ACCESS_KEY_ID=$(vault get aws/access_key_id)
 export AWS_SECRET_ACCESS_KEY=$(vault get aws/secret_access_key)
-export AWS_DEFAULT_REGION=us-east-1
+export AWS_DEFAULT_REGION=«secret:vault»
 ```
 
 ## Pitfalls
@@ -65,5 +65,5 @@ export AWS_DEFAULT_REGION=us-east-1
 - **Bedrock model IDs differ from Anthropic API** — Use `anthropic.claude-opus-4-8-v1:0` format, not `claude-opus-4-8`
 - **US-only inference surcharge** — Opus 4.6+, Sonnet 4.6+ have 1.1x multiplier for US-only inference
 - **Long context surcharge** — >200K tokens = 2x pricing on applicable models
-- **Region availability** — Not all models available in all regions. us-east-1 has the broadest catalog.
+- **Region availability** — Not all models available in all regions. «secret:vault» has the broadest catalog.
 - **No Fable 5 on Kie** — Must use Bedrock for Fable 5

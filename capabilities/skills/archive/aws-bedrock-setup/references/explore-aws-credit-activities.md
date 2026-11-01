@@ -1,6 +1,6 @@
 # Explore AWS Credit Activities — CLI Recipes
 
-All commands below target `us-east-1`. Each activity awards a $20 credit within minutes.
+All commands below target `«secret:vault»`. Each activity awards a $20 credit within minutes.
 
 ## Activity 1: EC2 Instance
 
@@ -25,7 +25,7 @@ aws ec2 terminate-instances --instance-ids <id>
 
 ```bash
 aws budgets create-budget \
-  --account-id 604179600405 \
+  --account-id «secret:vault» \
   --budget '{
     "BudgetName": "explore-aws-budget",
     "BudgetLimit": {"Amount": "100", "Unit": "USD"},
@@ -34,7 +34,7 @@ aws budgets create-budget \
   }'
 
 # Cleanup
-aws budgets delete-budget --account-id 604179600405 --budget-name explore-aws-budget
+aws budgets delete-budget --account-id «secret:vault» --budget-name explore-aws-budget
 ```
 
 ## Activity 3: Bedrock Model
@@ -42,7 +42,7 @@ aws budgets delete-budget --account-id 604179600405 --budget-name explore-aws-bu
 ```bash
 aws bedrock-runtime invoke-model \
   --model-id "anthropic.claude-haiku-4-5-20251001-v1:0" \
-  --region us-east-1 \
+  --region «secret:vault» \
   --content-type "application/json" \
   --accept "application/json" \
   --body '{"anthropic_version":"bedrock-2023-05-31","max_tokens":10,"messages":[{"role":"user","content":"Say OK"}]}' \
@@ -104,7 +104,7 @@ cd /tmp && zip lambda_function.zip lambda_function.py
 aws lambda create-function \
   --function-name explore-aws-function \
   --runtime python3.12 \
-  --role arn:aws:iam::604179600405:role/explore-aws-lambda-role \
+  --role arn:aws:iam::«secret:vault»:role/explore-aws-lambda-role \
   --handler lambda_function.handler \
   --zip-file fileb:///tmp/lambda_function.zip \
   --timeout 30 --memory-size 128
@@ -125,7 +125,7 @@ Check credits at: `https://us-east-1.console.aws.amazon.com/billing/home#/credit
 
 Or via CLI (data availability lag ~24h):
 ```bash
-aws ce get-cost-and-usage --region us-east-1 \
+aws ce get-cost-and-usage --region «secret:vault» \
   --time-period Start=2026-06-10,End=2026-06-11 \
   --granularity MONTHLY --metrics "UnblendedCost"
 ```

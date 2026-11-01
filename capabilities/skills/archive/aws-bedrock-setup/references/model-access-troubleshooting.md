@@ -170,7 +170,7 @@ If error → silent (no notification)."
 ## Console URL
 
 ```
-https://us-east-1.console.aws.amazon.com/bedrock/home?region=us-east-1#/modelcatalog
+https://us-east-1.console.aws.amazon.com/bedrock/home?region=«secret:vault»#/modelcatalog
 ```
 
 ## Hermes Behavior

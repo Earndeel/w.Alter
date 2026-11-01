@@ -36,7 +36,7 @@ The mcporter `cfut_` token may lack D1 write permissions. Use the Global API Key
 ```bash
 CF_GLOBAL=$(vault get cloudflare/global_api_key)
 CF_EMAIL="lucas.jouvencon@gmail.com"
-CF_ACCOUNT="12ee2e9a5def52bdec3e57d681272ebb"
+CF_ACCOUNT="«secret:vault»"
 
 # Create D1 database via REST API
 curl -s -X POST "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT}/d1/database" \
