@@ -50,13 +50,13 @@ Store in vault (never in config files):
 vault set aws/access_key_id AKIA...
 vault set aws/secret_access_key ***
 vault set aws/account_id <ACCOUNT_ID>
-vault set aws/region «secret:vault»
+vault set aws/region us-east-1
 ```
 
 Add AWS env vars to the Hermes environment file (same place as KIE_API_KEY etc.):
 - `AWS_ACCESS_KEY_ID`
 - `AWS_SECRET_ACCESS_KEY`
-- `AWS_DEFAULT_REGION=«secret:vault»`
+- `AWS_DEFAULT_REGION=us-east-1`
 
 ---
 
@@ -67,7 +67,7 @@ Two config sections are REQUIRED in config.yaml:
 **Section A** — Bedrock global settings:
 ```yaml
 bedrock:
-  region: «secret:vault»
+  region: us-east-1
 ```
 
 **Section B** — Provider entry under `providers:`:
@@ -143,11 +143,11 @@ aws ec2 run-instances --image-id $AMI --instance-type t3.micro \
 ### List Models
 
 ```bash
-aws bedrock list-foundation-models --region «secret:vault» \
+aws bedrock list-foundation-models --region us-east-1 \
   --query "modelSummaries[*].[providerName,modelId]" --output text
 ```
 
-### Claude Pricing (per MTok, «secret:vault», 2026-06)
+### Claude Pricing (per MTok, us-east-1, 2026-06)
 
 | Model | Input | Output |
 |---|---|---|
@@ -182,7 +182,7 @@ aws sts get-caller-identity
 # Test with cheapest model (Haiku 4.5 via inference profile)
 aws bedrock-runtime invoke-model \
   --model-id "us.anthropic.claude-haiku-4-5-20251001-v1:0" \
-  --region «secret:vault» \
+  --region us-east-1 \
   --content-type "application/json" \
   --accept "application/json" \
   --body '{"anthropic_version":"bedrock-2023-05-31","max_tokens":10,"messages":[{"role":"user","content":"Say OK"}]}' \
@@ -202,7 +202,7 @@ cat /tmp/bedrock_test.json
 ```bash
 python3 -c "
 import boto3, json
-c = boto3.client('bedrock-runtime', region_name='«secret:vault»')
+c = boto3.client('bedrock-runtime', region_name='us-east-1')
 r = c.invoke_model(modelId='us.anthropic.claude-haiku-4-5-20251001-v1:0',
   body=json.dumps({'anthropic_version':'bedrock-2023-05-31','max_tokens':50,
     'messages':[{'role':'user','content':'ping'}]}))
@@ -216,11 +216,11 @@ Bedrock model IDs do NOT match Anthropic's direct API IDs. Always discover via A
 
 ```bash
 # List all Anthropic models
-aws bedrock list-foundation-models --region «secret:vault» \
+aws bedrock list-foundation-models --region us-east-1 \
   --query "models[?providerName=='Anthropic'].modelId" --output text
 
 # List inference profiles (needed for invoke-model CLI)
-aws bedrock list-inference-profiles --region «secret:vault» \
+aws bedrock list-inference-profiles --region us-east-1 \
   --query "inferenceProfileSummaries[?contains(inferenceProfileId,'anthropic')].inferenceProfileId" --output text
 ```
 
@@ -269,7 +269,7 @@ Both are required. Neither alone is sufficient.
 
 ```python
 import boto3
-client = boto3.client('bedrock', region_name='«secret:vault»')
+client = boto3.client('bedrock', region_name='us-east-1')
 
 # Get offer token
 offers = client.list_foundation_model_agreement_offers(
@@ -288,7 +288,7 @@ Repeat for each model family you want (opus, sonnet, haiku, fable).
 
 ### Step 2: Use Case Form (Console Only)
 
-1. Go to: `https://us-east-1.console.aws.amazon.com/bedrock/home?region=«secret:vault»#/modelcatalog`
+1. Go to: `https://us-east-1.console.aws.amazon.com/bedrock/home?region=us-east-1#/modelcatalog`
 2. **Yellow banner** at top: *"Anthropic requires first-time customers to submit use case details before invoking a model"*
 3. Click **"Submit use case details"** button
 4. Fill form: company name, URL, industry dropdown, intended users (checkboxes), use case description
@@ -319,20 +319,20 @@ Always distinguish four Bedrock states before blaming IAM:
 # 1) Model exists and lifecycle status
 aws bedrock get-foundation-model \
   --model-identifier anthropic.claude-sonnet-5 \
-  --region «secret:vault» --output json
+  --region us-east-1 --output json
 
 # 2) Account-level availability gates: agreement/auth/entitlement/region
 aws bedrock get-foundation-model-availability \
   --model-id anthropic.claude-sonnet-5 \
-  --region «secret:vault» --output json
+  --region us-east-1 --output json
 
 # 3) Inference profile exists for invoke-model
 aws bedrock get-inference-profile \
   --inference-profile-identifier us.anthropic.claude-sonnet-5 \
-  --region «secret:vault» --output json
+  --region us-east-1 --output json
 
 # 4) Quotas — look for Value=0 on relevant model quotas
-aws service-quotas list-service-quotas --service-code bedrock --region «secret:vault» \
+aws service-quotas list-service-quotas --service-code bedrock --region us-east-1 \
   --query 'Quotas[?Value==`0.0` && contains(QuotaName, `Claude Sonnet 5`)].[QuotaCode,QuotaName,Value,Adjustable]' \
   --output table
 ```
@@ -348,7 +348,7 @@ Interpretation:
 
 ```bash
 # Check all Bedrock quotas — look for Value=0 on adjustable quotas
-aws service-quotas list-service-quotas --service-code bedrock --region «secret:vault» \
+aws service-quotas list-service-quotas --service-code bedrock --region us-east-1 \
   --query 'Quotas[?Value==`0.0` && Adjustable==`true`].[QuotaCode,QuotaName,Value]' \
   --output table
 ```
@@ -374,7 +374,7 @@ The API reports `DesiredValue must be greater than the default quota value of 2.
 ```python
 import boto3
 
-client = boto3.client('service-quotas', region_name='«secret:vault»')
+client = boto3.client('service-quotas', region_name='us-east-1')
 
 quotas_to_fix = [
     ('L-8528F119', 'Input tokens/min Opus 4.8'),
@@ -411,7 +411,7 @@ Check status of all pending quota increase requests:
 
 ```bash
 aws service-quotas list-requested-service-quota-change-history \
-  --service-code bedrock --region «secret:vault» \
+  --service-code bedrock --region us-east-1 \
   --query 'RequestedQuotas[].[QuotaCode,QuotaName,Status,DesiredValue]' \
   --output table
 ```
@@ -428,7 +428,7 @@ Status values:
 
 If Claude Fable 5 is `ACTIVE`, `get-foundation-model-availability` returns `AUTHORIZED` / `AVAILABLE`, and `us.anthropic.claude-fable-5` inference profile is `ACTIVE`, but invocation still fails with `AccessDeniedException: anthropic.claude-fable-5 is not available for this account`, check Fable-specific quotas before chasing IAM.
 
-Known Fable 5 quota codes in `«secret:vault»`:
+Known Fable 5 quota codes in `us-east-1`:
 - `L-D06938E7` — Global cross-region model inference tokens per minute for Anthropic Claude Fable 5 — adjustable
 - `L-9B258944` — Cross-region model inference tokens per minute for Anthropic Claude Fable 5 — adjustable
 - `L-2775684C` — Global cross-region model inference tokens per day for Anthropic Claude Fable 5 — non-adjustable
@@ -542,7 +542,7 @@ Always test Bedrock connectivity with Haiku first (cheapest model at $1/$5 per M
 # Cheapest test — Haiku 4.5
 python3 -c "
 import boto3, json
-c = boto3.client('bedrock-runtime', region_name='«secret:vault»')
+c = boto3.client('bedrock-runtime', region_name='us-east-1')
 r = c.converse(
     modelId='anthropic.claude-haiku-4-5-20251001-v1:0',
     messages=[{'role':'user','content':[{'text':'Say OK'}]}],

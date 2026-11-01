@@ -13,7 +13,7 @@ When Anthropic models return `ResourceNotFoundException: Model use case details 
 ### 1. Navigate to Model Catalog
 
 ```
-POST /session { "url": "https://us-east-1.console.aws.amazon.com/bedrock/home?region=«secret:vault»#/modelcatalog" }
+POST /session { "url": "https://us-east-1.console.aws.amazon.com/bedrock/home?region=us-east-1#/modelcatalog" }
 ```
 
 The old `#/modelaccess` URL redirects to catalog now.

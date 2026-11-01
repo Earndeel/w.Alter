@@ -13,7 +13,7 @@ Observed pattern for Bedrock `anthropic.claude-fable-5` on account-level gating:
   - `AccessDeniedException: anthropic.claude-fable-5 is not available for this account`
 - Service Quotas show Fable 5 quotas at zero.
 
-Relevant Fable 5 quota codes in `«secret:vault»`:
+Relevant Fable 5 quota codes in `us-east-1`:
 
 | Quota code | Name | Adjustable | Notes |
 |---|---|---:|---|
@@ -36,7 +36,7 @@ Relevant Fable 5 quota codes in `«secret:vault»`:
 Amazon Bedrock Anthropic Claude Fable 5 is visible and availability checks show AUTHORIZED / AVAILABLE / region AVAILABLE. The inference profile us.anthropic.claude-fable-5 is ACTIVE. However all effective Fable 5 quotas are 0, including tokens per minute and non-adjustable tokens per day, causing InvokeModel to fail with AccessDeniedException: anthropic.claude-fable-5 is not available for this account.
 
 Account: <ACCOUNT_ID>
-Region: «secret:vault»
+Region: us-east-1
 Model: anthropic.claude-fable-5
 Inference profile: us.anthropic.claude-fable-5
 Adjustable zero quotas: L-D06938E7, L-9B258944
