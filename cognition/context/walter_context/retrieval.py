@@ -218,7 +218,8 @@ def session_state(plan: ContextPlan, message: str, session_key: str | None, socl
         # carries on its thread; the owner's consignes and preferences tied to the message always come
         budget["working"] = 0
     r = context.get_context(message, budget=budget, include_profile=False,
-                            session=(source, thread) if source and thread else None, exclude_universal=socle_rules)
+                            session=(source, thread) if source and thread else None, exclude_universal=socle_rules,
+                            conversation=conversation_of(plan, session_key))
     if not r.get("text"):
         return None
     refs = [ref for s in (r.get("trace") or {}).get("sections", {}).values() for ref in (s.get("refs") or [])]
@@ -431,7 +432,7 @@ RECORDS_HEAD = "## Décisions et règles consignées"
 
 
 def _memory_block(message: str, budget: dict, *, recent_hours: float | None = None,
-                  before_rerank=None, domains=None) -> list[Block] | None:
+                  before_rerank=None, domains=None, conversation=None) -> list[Block] | None:
     """Memory's assembly for the message, as blocks: the curated records it matched (decisions register, consignes
     written in the records) become the `records` block, cut first over the budget like the records block itself, and
     the rest stays `memory`. Until 27/11 they were one block: at L0 the records (600 tokens, partly unrelated: a
@@ -443,6 +444,8 @@ def _memory_block(message: str, budget: dict, *, recent_hours: float | None = No
         kw["domains"] = domains
     if before_rerank is not None:
         kw["before_rerank"] = before_rerank
+    if conversation is not None:  # 28/11: a portée is recognised from the conversation the message carries on
+        kw["conversation"] = conversation
     r = context.get_context(message, budget=budget, include_profile=False, **kw)
     if not r.get("text"):
         return None
@@ -479,10 +482,20 @@ def chronological(plan: ContextPlan) -> float | None:
     return float(max(hours[h] for h in horizons))
 
 
-def memory(plan: ContextPlan, message: str) -> list[Block] | None:
+def conversation_of(plan: ContextPlan | None, session_key: str | None) -> tuple[str, str] | None:
+    """(source, thread) of the session's conversation when the message carries it on (continues(); plan None = the
+    prefetch, used only once the plan says so), for Memory to recognise a portée from the previous messages (28/11).
+    Conversational continuity only: never a subject attachment."""
+    if not session_key or session_key.count("/") < 2 or (plan is not None and not continues(plan)):
+        return None
+    source, _, thread = session_key.split("/", 2)
+    return {"claude-code": "claude_code"}.get(source, source), thread
+
+
+def memory(plan: ContextPlan, message: str, session_key: str | None = None) -> list[Block] | None:
     budget = _memory_budget(plan)
-    return _memory_block(message, budget, recent_hours=chronological(plan),
-                         domains=list(plan.domains)) if budget is not None else None
+    return _memory_block(message, budget, recent_hours=chronological(plan), domains=list(plan.domains),
+                         conversation=conversation_of(plan, session_key)) if budget is not None else None
 
 
 def records(plan: ContextPlan, message: str) -> Block | None:
@@ -699,10 +712,12 @@ class Prefetch:
         self.memory_budget = {**MEMORY_BUDGET["L3"], **NOT_HERE}
         self._go, self._lock, self._wanted, self._skipped = threading.Event(), threading.Lock(), False, False
         self._domains: list[str] | None = None        # the plan's, once taken() knows it (Memory reads it after its rerank)
+        self._conversation: tuple[str, str] | None = None   # the conversation the message carries on, once known
         w.submit(_notes)                         # warms the shared notes; their blocks read the cache
         self.state = w.submit(_timed, lambda: session_state(None, message, session_key, socle_rules))
         self.memory = w.submit(_timed, lambda: _memory_block(message, self.memory_budget, before_rerank=self._gate,
-                                                             domains=lambda: self._domains))
+                                                             domains=lambda: self._domains,
+                                                             conversation=lambda: self._conversation))
 
     def _gate(self) -> bool:
         """Memory asks before its rerank call: wait for the plan; rerank only if the plan takes this memory."""
@@ -718,6 +733,7 @@ class Prefetch:
         with self._lock:
             self._wanted = same and not self._skipped and _memory_budget(plan) == self.memory_budget
             self._domains = list(plan.domains)
+            self._conversation = conversation_of(plan, session_key) if same else None
             self._go.set()
         if not same:
             return {}
@@ -774,7 +790,7 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
                   ("subject", lambda: subject(plan))]
     steps += [("tasks", lambda: tasks(plan, session_key=session_key)), ("experience", lambda: experience(plan, message))]
     if _gets_memory(plan):
-        steps.append(("memory", lambda: memory(plan, message)))
+        steps.append(("memory", lambda: memory(plan, message, session_key)))
     if plan.level != "L0":
         steps.append(("recent", lambda: recent(session_key, native_history)))
     if not _gets_memory(plan):

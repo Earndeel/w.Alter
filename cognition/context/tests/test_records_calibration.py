@@ -33,7 +33,7 @@ def test_no_records_block_when_memory_block_runs(monkeypatch):
     for name in ("board", "recent", "session_state", "now", "tasks", "experience"):    # no live Memory in a unit test
         monkeypatch.setattr(retrieval, name, lambda *a, **k: None)
     monkeypatch.setattr(retrieval, "subject", lambda plan: None)
-    monkeypatch.setattr(retrieval, "memory", lambda plan, m: retrieval.Block("memory", 4, "m") if retrieval._gets_memory(plan) else None)
+    monkeypatch.setattr(retrieval, "memory", lambda plan, m, *a: retrieval.Block("memory", 4, "m") if retrieval._gets_memory(plan) else None)
     monkeypatch.setattr(retrieval, "records", lambda plan, m: retrieval.Block("records", 4, "r"))
     ids = lambda p: [b.id for b in retrieval.gather(p, "x")[0]]          # noqa: E731
     assert ids(_plan(level="L3", caps=("tools", "memory"))) == ["memory"]
