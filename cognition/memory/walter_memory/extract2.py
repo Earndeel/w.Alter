@@ -654,8 +654,12 @@ def validate(item: dict, seg: list[dict], known: dict[str, dict], *, chan: str =
     else:
         stage = "stated"
     # the door's rule on nature × portée, the same as re-typing (nature.door): never a consigne from a contact
-    n_, reach, nature_note = _nature.door(act if act in _nature.NATURES else None, reach, channel=chan,
-                                          on=item.get("sur") if isinstance(item.get("sur"), str) else None)
+    sur = item.get("sur") if isinstance(item.get("sur"), str) else None
+    asked_reach = reach
+    n_, reach, nature_note = _nature.door(act if act in _nature.NATURES else None, reach, channel=chan, on=sur,
+                                          privacy_class=privacy.strictest(*(m.get("privacy_class") or "cloud_allowed" for m in cited)))
+    if asked_reach == "person" and reach != "person":
+        item = {**item, "sur": None}              # « personne : Monsieur » names nobody to limit it to
     if n_ and n_ != act:
         act, kind = n_, _nature.KIND_OF[n_]
     if (act in OWNER_ACTS or act == "decision") and not by_owner:
