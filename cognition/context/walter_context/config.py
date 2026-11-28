@@ -4,7 +4,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
 
 DEFAULT_PATH = Path(os.environ.get("WALTER_CONTEXT_CONFIG", Path(__file__).resolve().parent.parent / "config" / "walter-context.toml"))
@@ -21,6 +21,7 @@ class Projection:
     brief_answer_chars: int
     user_label: str
     assistant_label: str
+    result_excerpt_chars: int = 0     # record, full level: excerpt of each action's result kept beside its ref (28/11)
 
 
 @dataclass(frozen=True)
@@ -60,10 +61,11 @@ class Config:
 
 def _build(cls, raw: dict):
     names = {f.name for f in fields(cls)}
-    missing = names - raw.keys()
+    required = {f.name for f in fields(cls) if f.default is MISSING and f.default_factory is MISSING}
+    missing = required - raw.keys()
     if missing:
         raise ValueError(f"{cls.__name__}: missing {sorted(missing)}")
-    return cls(**{k: raw[k] for k in names})
+    return cls(**{k: raw[k] for k in names if k in raw})
 
 
 def load(path: str | Path | None = None) -> Config:
@@ -155,6 +157,12 @@ def pack_settings(path: str | Path | None = None) -> dict:
     if not isinstance(gate, (int, float)) or isinstance(gate, bool) or gate < 0:
         raise ValueError("[pack].prefetch_gate_s: invalid value")
     out["prefetch_gate_s"] = gate
+    # optional (28/11): blocks outside the per-message budget — never cut, not counted. The cards of the capabilities
+    # the plan opened are what makes them usable: a shallow memory level (L0) must not take them away
+    outside = raw.get("outside_budget", [])
+    if not isinstance(outside, list) or not all(isinstance(x, str) for x in outside):
+        raise ValueError("[pack].outside_budget: a list of block ids")
+    out["outside_budget"] = list(outside)
     if set(out["budget"]) != {"L0", "L1", "L2", "L3", "L4"} or not all(
             isinstance(v, int) and v > 0 for v in out["budget"].values()):
         raise ValueError("[pack].budget: a positive token budget for each of L0..L4")

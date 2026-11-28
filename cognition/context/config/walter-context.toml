@@ -9,6 +9,8 @@ excerpt_chars = 280          # compact zone: excerpt kept from a compacted tool 
 args_chars = 240             # compact zone: tool-call arguments longer than this are clipped
 text_clip_chars = 6000       # compact zone: assistant text longer than this keeps head + tail (owner text: never)
 brief_answer_chars = 160     # record, one-line level: the answer kept beside the owner's full request
+result_excerpt_chars = 400   # record, full level: head + tail of each action's result beside its ref (28/11: a record
+                             # of actions without their results made Walter browse again what he had just read)
 user_label = "User"
 assistant_label = "Assistant"
 
@@ -26,6 +28,8 @@ emergency_share = 0.92       # host-side compression only above this share of th
 keep_turns = 1               # completed turns left verbatim (tool outputs included), only while recent and small
 recent_s = 1800              # "recent": a turn that ended less than this ago stays verbatim, or at least a full entry
 verbatim_budget_tokens = 8000  # verbatim turns heavier than this become full record entries (payloads behind their refs)
+verbatim_warm_budget_tokens = 40000  # the same while the provider cache is warm (28/11): the last turn is already
+                                     # cached, cutting it re-sends a record and lost a 19.5 k-token turn after 4 minutes
 thread_full_turns = 6        # turns of the message's thread (and recent ones) kept as full entries; older: one line
 record_budget_tokens = 6000  # whole record; past it oldest full entries go to one line, then oldest lines leave (said)
 min_gain_cold_tokens = 1000  # cache cold (idle past the model's cache_ttl_s): a boundary must free at least this
@@ -195,6 +199,9 @@ roots = ["@instance/state/core/telegram", "@instance/state/context/bench"]
 budget = { L0 = 800, L1 = 3350, L2 = 4150, L3 = 5150, L4 = 6650 }
 # Over budget, blocks are shrunk (whole lines kept) then dropped in this order, least relevant first; a block id not
 # listed is cut last; `now` and the degraded-plan line are never cut. Every cut is recorded in the pack's `cuts`.
+# Never counted in that budget nor cut (28/11, Monsieur): the cards of the capabilities the plan opened — a shallow
+# memory level (L0) with a deep execution (L4) is legitimate, and must still know how to use its tools
+outside_budget = ["tool_cards"]
 cut_order = ["subjects_board", "records", "tool_cards", "recent_exchanges", "memory", "people", "experience", "subject",
              "session_state", "tasks"]
 min_block_tokens = 80               # a block that would shrink below this is dropped instead

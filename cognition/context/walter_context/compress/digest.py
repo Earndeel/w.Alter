@@ -118,3 +118,19 @@ def result(tool: str, output: str, ref: str, cfg: Projection) -> str:
     if tool in TAIL_TOOLS:
         return head + "\n" + clip(body.strip(), cfg.excerpt_chars)
     return head + "\n" + one_line(body, cfg.excerpt_chars)
+
+
+def excerpt(tool: str, output: str, chars: int) -> str:
+    """What a record keeps of one result beside its ref (28/11): short results whole (whitespace folded), longer
+    ones their head and tail — sources, URLs, counts and the final status usually sit there. A procedure read
+    (REFERENCE_TOOLS) keeps a short line: it says which procedure was consulted."""
+    if chars <= 0 or not output.strip():
+        return ""
+    body, _ = _status(_parse(output))
+    body = (body or output).strip()
+    if tool in REFERENCE_TOOLS:
+        return one_line(body, min(160, chars))
+    if len(body) <= chars:
+        return " ".join(body.split()) if len(body) < 200 else body
+    half = chars // 2
+    return f"{body[:half].rstrip()}\n[…]\n{body[-half:].lstrip()}"

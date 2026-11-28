@@ -50,7 +50,8 @@ def test_records_are_their_own_block_and_go_before_the_tool_card(monkeypatch):
     kept = {b.id: b.tokens for b in p.per_message()}
     assert kept.get("tool_cards") == card.tokens and "fait utile" in p.text()       # the intent's information stays
     assert p.cuts[0]["block"] == "records"                                         # historic records go first
-    assert p.summary()["tokens_per_message"] <= 800
+    # 28/11: the capability cards are outside the budget ([pack].outside_budget): the rest fits in it
+    assert p.summary()["tokens_per_message"] - card.tokens <= 800
 
 
 def test_the_early_rerank_waits_for_the_plan_and_is_skipped_when_not_taken(monkeypatch):

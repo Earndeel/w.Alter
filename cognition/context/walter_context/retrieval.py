@@ -431,7 +431,7 @@ RECORDS_HEAD = "## Décisions et règles consignées"
 
 
 def _memory_block(message: str, budget: dict, *, recent_hours: float | None = None,
-                  before_rerank=None) -> list[Block] | None:
+                  before_rerank=None, domains=None) -> list[Block] | None:
     """Memory's assembly for the message, as blocks: the curated records it matched (decisions register, consignes
     written in the records) become the `records` block, cut first over the budget like the records block itself, and
     the rest stays `memory`. Until 27/11 they were one block: at L0 the records (600 tokens, partly unrelated: a
@@ -439,6 +439,8 @@ def _memory_block(message: str, budget: dict, *, recent_hours: float | None = No
     and the relevant memory instead of them."""
     from walter_memory import context
     kw = {"recent_hours": recent_hours} if recent_hours else {}
+    if domains is not None:     # 28/11: records and project knowledge only when the plan's domains are about work
+        kw["domains"] = domains
     if before_rerank is not None:
         kw["before_rerank"] = before_rerank
     r = context.get_context(message, budget=budget, include_profile=False, **kw)
@@ -479,7 +481,8 @@ def chronological(plan: ContextPlan) -> float | None:
 
 def memory(plan: ContextPlan, message: str) -> list[Block] | None:
     budget = _memory_budget(plan)
-    return _memory_block(message, budget, recent_hours=chronological(plan)) if budget is not None else None
+    return _memory_block(message, budget, recent_hours=chronological(plan),
+                         domains=list(plan.domains)) if budget is not None else None
 
 
 def records(plan: ContextPlan, message: str) -> Block | None:
@@ -695,9 +698,11 @@ class Prefetch:
         self.message, self.session_key, self.socle_rules = message, session_key, socle_rules
         self.memory_budget = {**MEMORY_BUDGET["L3"], **NOT_HERE}
         self._go, self._lock, self._wanted, self._skipped = threading.Event(), threading.Lock(), False, False
+        self._domains: list[str] | None = None        # the plan's, once taken() knows it (Memory reads it after its rerank)
         w.submit(_notes)                         # warms the shared notes; their blocks read the cache
         self.state = w.submit(_timed, lambda: session_state(None, message, session_key, socle_rules))
-        self.memory = w.submit(_timed, lambda: _memory_block(message, self.memory_budget, before_rerank=self._gate))
+        self.memory = w.submit(_timed, lambda: _memory_block(message, self.memory_budget, before_rerank=self._gate,
+                                                             domains=lambda: self._domains))
 
     def _gate(self) -> bool:
         """Memory asks before its rerank call: wait for the plan; rerank only if the plan takes this memory."""
@@ -712,6 +717,7 @@ class Prefetch:
         same = message == self.message and session_key == self.session_key
         with self._lock:
             self._wanted = same and not self._skipped and _memory_budget(plan) == self.memory_budget
+            self._domains = list(plan.domains)
             self._go.set()
         if not same:
             return {}

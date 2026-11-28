@@ -765,6 +765,14 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
         thread = ThreadChoice(id=prev.thread_id, confidence=conf("thread"),
                               alternates=[thread.id, *(k for k in thread.alternates if k != prev.thread_id)][:2])
         by = "previous_exchange_alternate"
+    elif (act != "new" and thread.new and prev and prev.thread_id and prev.age_s is not None
+          and prev.age_s <= FLOOR_WINDOW_S):
+        # coherence (28/11, observed on the Portal: act « continue » but thread « new » 0.96 sure, 4 minutes after the
+        # previous exchange — the second turn lost the first turn's thread and its working state). Continuing the
+        # conversation keeps the conversation's thread; this is conversational continuity only (the exchange just
+        # before), never an attachment to an older subject by resemblance
+        thread = ThreadChoice(id=prev.thread_id, confidence=conf("thread"), alternates=[])
+        by = "continued_exchange"
     sig = resolved(res) if SIGNALS != "questions" else {}
     pprobs = (sig.get("context.personal") or {}).get("probabilities") or {}
     personal = [k for k in PERSONAL if isinstance(pprobs.get(k), (int, float)) and pprobs[k] >= 0.5]

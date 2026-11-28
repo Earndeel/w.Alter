@@ -39,7 +39,8 @@ def dispatch(request: dict) -> dict:
                              now_ms=int(request.get("now_ms") or 0), plan=plan if isinstance(plan, dict) else None,
                              live_turn=int(live) if live is not None else None,
                              checkpoint_tokens=int(request.get("checkpoint_tokens") or 0),
-                             force=bool(request.get("force")))
+                             force=bool(request.get("force")),
+                             kernel=[x for x in (request.get("kernel") or []) if isinstance(x, dict)][:60])
     if op == "plan":
         return checkpoint.plan(messages, model=str(request.get("model") or ""),
                                measured_tokens=int(request.get("measured_tokens") or 0),

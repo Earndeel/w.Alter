@@ -44,7 +44,9 @@ def test_next_day_message_does_not_carry_yesterdays_tool_outputs():
     content = out["content"]
     assert "## User\nrequest 3" in content and "Voici le résultat partiel." in content and "ref call-3" in content
     assert "- [" in content and "request 2 → answer 2" in content            # the other thread: one line
-    assert "PACK" not in content and "xxxx" not in content                  # no stale pack, no tool payload
+    assert "PACK" not in content                                            # no stale pack
+    # 28/11: the result stays as a bounded excerpt beside its ref (the original behind context_recover)
+    assert "ref call-3\n  " + "x" * 400 in content
 
 
 def test_recent_small_turn_stays_verbatim_and_a_warm_cache_is_not_broken_for_little():
@@ -106,7 +108,7 @@ def test_unknown_thread_and_unmarked_turns_fall_back_to_recency():
 
 
 def test_settings_come_from_the_configuration_file():
-    assert set(window.settings()) == set(window.RELEVANCE_KEYS) | {"by_thread"}
+    assert set(window.settings()) == set(window.RELEVANCE_KEYS) | {"by_thread", "verbatim_warm_budget_tokens"}
 
 
 def test_by_thread_off_the_attachment_never_shapes_the_record(tmp_path):

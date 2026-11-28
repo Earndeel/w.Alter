@@ -161,7 +161,9 @@ def _results(msgs: list[Message]) -> dict[str, str]:
 
 def dialogue(turn: list[Message], results: dict[str, str], cfg: Cfg, base: Base | None) -> str:
     """One turn, full level: every owner and visible assistant text verbatim, in order, and every action with its
-    status and ref. Tool payloads stay behind their refs; reasoning is not replayed. Shared by both host contracts."""
+    status, ref and an excerpt of its result (projection.result_excerpt_chars, 28/11: what was found, its sources and
+    references stay in the record; the whole original behind the ref). Reasoning is not replayed. Shared by both host
+    contracts."""
     out: list[str] = []
     called = set()
     for m in turn:
@@ -181,6 +183,8 @@ def dialogue(turn: list[Message], results: dict[str, str], cfg: Cfg, base: Base 
                 status = digest.status_of(results.get(cid, ""))
                 line += f" → {status}" if status else ""
                 line += f" · ref {cid}" if cid else ""
+                ex = digest.excerpt(name, results.get(cid, ""), getattr(cfg, "result_excerpt_chars", 0))
+                line += ("\n  " + ex.replace("\n", "\n  ")) if ex else ""
                 actions.append(line)
             if actions:
                 out.append("## Actions\n" + "\n".join(actions))

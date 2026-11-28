@@ -55,6 +55,11 @@ def settings(path: str | Path | None = None) -> dict:
     if not isinstance(by_thread, bool):
         raise ValueError("[relevance].by_thread: true or false")
     out["by_thread"] = by_thread
+    warm = raw.get("verbatim_warm_budget_tokens")       # optional: absent = verbatim_budget_tokens, warm or not
+    if warm is not None:
+        if not isinstance(warm, int) or isinstance(warm, bool) or warm < 0:
+            raise ValueError("[relevance].verbatim_warm_budget_tokens: invalid value")
+        out["verbatim_warm_budget_tokens"] = warm
     return out
 
 
@@ -175,9 +180,22 @@ def levels_for(turns: list[Turn], thread: str | None, now_ms: int, rel: dict, cf
     return levels, text
 
 
+def kernel_note(kernel: list[dict] | None, limit: int = 40) -> str:
+    """The session's Python kernel names (host-reported, 28/11): its state outlives every compaction — a value already
+    computed or fetched is still there, so the record says so and the model reuses it instead of fetching again."""
+    names = [k for k in kernel or [] if k.get("name") and k.get("type") != "module"]
+    if not names:
+        return ""
+    shown = ", ".join(f"{k['name']} ({k.get('type') or '?'})" for k in names[:limit])
+    more = f", +{len(names) - limit}" if len(names) > limit else ""
+    return (f"\n\n---\n[Python kernel of this session: still defined — {shown}{more}. Results computed or fetched in"
+            f" the turns above are reusable there (print them) before calling a tool again.]")
+
+
 def decide(messages: list[Message], *, model: str = "", budget_tokens: int = 0, measured_tokens: int = 0,
            now_ms: int = 0, plan: dict | None = None, live_turn: int | None = None, checkpoint_tokens: int = 0,
-           force: bool = False, cfg: Config | None = None, rel: dict | None = None) -> dict:
+           force: bool = False, cfg: Config | None = None, rel: dict | None = None,
+           kernel: list[dict] | None = None) -> dict:
     """The window decision for one boundary. `messages` are the session's original conversation messages in order,
     each annotated by the host: `turn`, `at` (ms), `src` (source kind), `visible` (still verbatim on the surface),
     `tok` (the host's own token count when visible), and `thread` on a context pack. `cut` is the index of the first
@@ -201,12 +219,17 @@ def decide(messages: list[Message], *, model: str = "", budget_tokens: int = 0, 
     if any(not t.visible for t in done[first_visible:]) or any(not t.shadowed for t in done[:first_visible]):
         return {**base, "reason": "irregular_surface"}
     over = measured_tokens >= budget if measured_tokens else False
+    last_call = max((int(m.get("at") or 0) for m in messages if m.get("role") == "assistant"), default=0)
+    warm = bool(now_ms and last_call and now_ms - last_call < profile.cache_ttl_s * 1000)
+    # warm (28/11): the last turn is already in the provider cache, keeping it costs little and loses nothing
+    verbatim = rel.get("verbatim_warm_budget_tokens", rel["verbatim_budget_tokens"]) if warm else \
+        rel["verbatim_budget_tokens"]
     keep: list[Turn] = []
     if not force and not over:
         for t in reversed(done[first_visible:]):
             if len(keep) >= rel["keep_turns"] or not now_ms or now_ms - t.ended_ms > rel["recent_s"] * 1000:
                 break
-            if sum(k.tok for k in keep) + t.tok > rel["verbatim_budget_tokens"]:
+            if sum(k.tok for k in keep) + t.tok > verbatim:
                 break
             keep.insert(0, t)
     recorded = done[:len(done) - len(keep)]
@@ -214,10 +237,9 @@ def decide(messages: list[Message], *, model: str = "", budget_tokens: int = 0, 
     # by_thread = false (owner 26/11): the attachment never shapes the visible conversation, recency alone does
     thread = ((plan or {}).get("thread") or None) if rel.get("by_thread", True) else None
     levels, content = levels_for(recorded, thread, now_ms, rel, cfg)
+    content += kernel_note(kernel)
     before = checkpoint_tokens + sum(t.tok for t in leaving)
     after = tokens([{"role": "user", "content": content}]) + rel["frame_tokens"]
-    last_call = max((int(m.get("at") or 0) for m in messages if m.get("role") == "assistant"), default=0)
-    warm = bool(now_ms and last_call and now_ms - last_call < profile.cache_ttl_s * 1000)
     threshold = cfg.policy.min_gain_tokens if warm else rel["min_gain_cold_tokens"]
     gain = before - after
     needed = bool(leaving or checkpoint_tokens) and (gain >= threshold or ((force or over) and gain > 0))

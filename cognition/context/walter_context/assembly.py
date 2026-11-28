@@ -126,11 +126,13 @@ def _shrink(block: Block, tokens: int) -> Block | None:
     return replace(block, text="\n".join(lines) + SHRUNK)
 
 
-def enforce(p: Pack, budget: int, order: list[str], min_tokens: int) -> Pack:
-    """Bring the per-message text within `budget` tokens: shrink then drop, least relevant first; record each cut."""
+def enforce(p: Pack, budget: int, order: list[str], min_tokens: int, outside: list[str] | tuple = ()) -> Pack:
+    """Bring the per-message text within `budget` tokens: shrink then drop, least relevant first; record each cut.
+    `outside` ([pack].outside_budget, 28/11): block kinds neither counted nor cut (the capability cards)."""
     p.budget = budget
-    over = p.summary()["tokens_per_message"] - budget
-    for b in sorted((b for b in p.per_message() if b.id not in NEVER_CUT), key=lambda b: _rank(b, order)):
+    out = lambda b: b.id.split(":", 1)[0] in outside       # noqa: E731
+    over = p.summary()["tokens_per_message"] - sum(b.tokens for b in p.per_message() if out(b)) - budget
+    for b in sorted((b for b in p.per_message() if b.id not in NEVER_CUT and not out(b)), key=lambda b: _rank(b, order)):
         if over <= 0:
             break
         i = p.blocks.index(b)
@@ -151,4 +153,5 @@ def pack(plan: ContextPlan, blocks: list[Block], notes: list[str] | None = None,
     """The pack for this plan, within [pack].budget[level] (or `budget` when given)."""
     s = pack_settings()
     p = Pack(plan, sorted(blocks, key=lambda b: b.layer), list(notes or []))
-    return enforce(p, budget if budget is not None else s["budget"][plan.level], s["cut_order"], s["min_block_tokens"])
+    return enforce(p, budget if budget is not None else s["budget"][plan.level], s["cut_order"], s["min_block_tokens"],
+                   s.get("outside_budget", ()))

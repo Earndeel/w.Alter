@@ -534,3 +534,19 @@ def test_with_no_previous_exchange_there_is_nothing_to_approve_or_correct(fake_l
     _full(answers, act={"choice": "correct"}, thread={"choice": "th-1", "confidence": 0.9})
     p = run(Request("t", "non, ce n'est pas ce que je voulais pour le lot B, refais le résumé", previous=prev(), candidates=cands))
     assert p.act == "correct" and "act_by" not in p.decision            # with a previous exchange: unchanged
+
+
+def test_continuing_the_conversation_keeps_its_thread_even_when_the_pick_says_new(fake_llm):
+    """28/11 (Portal): act « continue » with thread « new » 0.96, 4 minutes after the previous exchange — the second
+    turn lost the first turn's thread. Conversational continuity only: an old exchange or a new act is honoured."""
+    calls, answers = fake_llm
+    cands = [{"id": "th-1", "title": "Lot B"}]
+    _full(answers, act={"choice": "continue"}, thread={"choice": "new", "confidence": 0.96})
+    p = run(Request("t", "et la deuxième partie de ce que je t'ai demandé ?", previous=prev(), candidates=cands))
+    assert p.thread.id == "th-1" and not p.thread.new and p.decision["thread_by"] == "continued_exchange"
+    _full(answers, act={"choice": "new"}, thread={"choice": "new", "confidence": 0.96})
+    p = run(Request("t", "autre chose : quel temps fera-t-il demain à Lyon ?", previous=prev(), candidates=cands))
+    assert p.thread.new and p.decision.get("thread_by") != "continued_exchange"
+    _full(answers, act={"choice": "continue"}, thread={"choice": "new", "confidence": 0.96})
+    p = run(Request("t", "et la deuxième partie de ce que je t'ai demandé ?", previous=prev(age=86400), candidates=cands))
+    assert p.thread.new                                                     # yesterday is not « the previous »
