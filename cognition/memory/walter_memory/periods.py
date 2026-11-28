@@ -96,6 +96,9 @@ def inputs(conn, start: datetime, end: datetime, allowed: list[str]) -> dict:
     return {"knowledge": know, "observations": obs, "episodes": eps, "open_commitments": open_c, "names": names}
 
 
+EMPTY = "(rien d'enregistré sur cette période)"   # a period with nothing recorded: no view (28/11, Monsieur: no empty day views)
+
+
 def render(kind: str, start: datetime, end: datetime, data: dict, *, local: bool) -> dict:
     z = tz()
     lines = [f"# {title_of(kind, start, end)}", ""]
@@ -210,7 +213,7 @@ def render(kind: str, start: datetime, end: datetime, data: dict, *, local: bool
                 lines.append("- avec : " + ", ".join(f"{p} ({n})" for p, n in people.most_common(10)))
             lines.append("")
     if len(lines) <= 2:
-        lines.append("(rien d'enregistré sur cette période)")
+        lines.append(EMPTY)
     details = "\n".join(lines)
     # overview: the same sections, the knowledge one replaced by its compact form (budgeted, never silent)
     head, sep = [], "## Décisions, règles et changements"
@@ -268,6 +271,15 @@ def build(kind: str, d: date, *, force: bool = False) -> dict:
                 out[variant] = {"key": vkey, "rebuilt": False}
                 continue
             texts = render(kind, start, end, data, local=variant == "local" or privacy.cloud_readable("local_only"))
+            if texts["details"].rstrip().endswith(EMPTY):
+                # nothing recorded: no view; one that existed is retired (it comes back active once something is)
+                gone = conn.execute("""update views.view set status = 'retired', updated_at = now()
+                                       where view_key = %s and status = 'active' returning view_key""", (vkey,)).fetchone()
+                if gone:
+                    conn.execute("insert into views.ledger (view_key, action, detail) values (%s, 'retired.empty', %s)",
+                                 (vkey, json.dumps({"builder": BUILDER})))
+                out[variant] = {"key": vkey, "rebuilt": False, "empty": True, "retired": bool(gone)}
+                continue
             if last and not force:
                 # stale or new inputs, same text: no new version (2026-11-03) — the latest one is current again
                 prev = {r["depth"]: r["content"] for r in conn.execute(
@@ -282,7 +294,8 @@ def build(kind: str, d: date, *, force: bool = False) -> dict:
             conn.execute("""insert into views.view (view_key, domain, horizon, title, status, generation, kind, starts_at, ends_at,
                                 tz, attributes, privacy_class, first_at, last_at)
                             values (%s, 'activities', %s, %s, 'active', 'g1', 'period', %s, %s, %s, %s, 'cloud_allowed', %s, %s)
-                            on conflict (view_key) do update set updated_at = now(), title = excluded.title""",
+                            on conflict (view_key) do update set updated_at = now(), title = excluded.title,
+                                status = 'active'""",
                          (vkey, {"day": "day", "week": "medium", "month": "long"}[kind], title_of(kind, start, end), start,
                           end, str(tz()), json.dumps({"period": kind, "variant": variant, "builder": BUILDER}), start, end))
             classes = {k["id"]: k["privacy_class"] for k in data["knowledge"]} | \
@@ -388,3 +401,19 @@ def tick(days: int = 2) -> dict:
         except Exception:
             log.exception("period %s %s failed", kind, d)
     return {"periods": len(todo), "rebuilt": built}
+
+
+def retire_empty(*, apply: bool = False) -> dict:
+    """The period views whose latest details say nothing was recorded (28/11, Monsieur: « supprime les vues de journée
+    vides »): retired, not deleted — status 'retired' + a views.ledger line each; build() makes one active again as
+    soon as its period has something. Dry run unless apply."""
+    with connection() as conn:
+        keys = [r["view_key"] for r in conn.execute("""
+            select v.view_key from views.view v join lateral (select content from views.version where view_key = v.view_key
+                   and depth = 'details' order by version desc limit 1) x on true
+            where v.kind = 'period' and v.status = 'active' and rtrim(x.content) like %s""", ("%" + EMPTY,))]
+        if apply and keys:
+            conn.execute("update views.view set status = 'retired', updated_at = now() where view_key = any(%s)", (keys,))
+            conn.cursor().executemany("insert into views.ledger (view_key, action, detail) values (%s, 'retired.empty', %s)",
+                                      [(k, json.dumps({"builder": BUILDER, "by": "retire_empty"})) for k in keys])
+    return {"empty": len(keys), "applied": apply}

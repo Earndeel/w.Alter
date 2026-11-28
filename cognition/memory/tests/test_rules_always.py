@@ -48,7 +48,9 @@ def test_a_repeated_rule_is_shown_with_its_newest_date():
         events.record_events([{"event_type": "message.sent", "source": "codex", "source_account": "pytest",
                                "source_id": uuid.uuid4().hex, "thread_id": thread, "content": text,
                                "occurred_at": now - timedelta(days=days, hours=1), "privacy_class": "cloud_allowed"}])
-        item = {"kind": "preference", "text": text, "msgs": [1], "scope": "durable", "quote": text}
+        # typed as extraction v4 types it (28/11: a statement whose nature is unknown is not a rule by resemblance)
+        item = {"type": "preference", "portee": "universelle", "text": text, "msgs": [1], "scope": "durable",
+                "quote": text}
         extract2.process_thread("codex", thread, force=True, chat=lambda messages, **kw: {
             "content": json.dumps({"summary": "", "items": [item]}), "cost_usd": 0, "model": "scripted",
             "usage": {"prompt_tokens": 10}})

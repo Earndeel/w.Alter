@@ -247,6 +247,8 @@ def _periods(message: str, max_privacy: str, budget: int) -> tuple[str, list[str
 
 # Candidates per section before the single rerank (union ≈ 190; measured 07/11 on the levels bench: records under 60
 # lost paraphrased records, knowledge 60 lost « modèles non censurés » → Venice).
+WORK_DOMAINS = {"projects", "walter", "decisions"}   # plan domains under which project knowledge is about the message
+G0_WORK_KINDS = ("decision", "open_loop")         # pre-V1 rows of work, with no subject to tell their project
 CANDIDATES = {"records": 60, "knowledge": 90, "evidence": 40}
 
 
@@ -273,12 +275,13 @@ def thread_of_session(source: str | None, native: str | None) -> str | None:
     return row["thread_id"] if row else None
 
 
-def _tasks_section(thread_id: str | None, budget: int, audience: str) -> tuple[str, dict]:
-    """Objectives of the thread in detail, then the board of the other open ones (one line each)."""
+def _tasks_section(thread_id: str | None, budget: int, audience: str, board: bool = True) -> tuple[str, dict]:
+    """Objectives of the thread in detail, then the board of the other open ones (one line each). board=False (28/11):
+    the message is not about work (get_context's domains), the other open tasks are not about it either."""
     from . import runs
     mine = runs.tasks_list(thread_id=thread_id, limit=3) if thread_id else []
     board = [t for t in runs.tasks_list(status="open", limit=TASK_BOARD + len(mine) + 2, channels=["owner"])
-             if t["task_id"] not in {m["task_id"] for m in mine}][:TASK_BOARD]
+             if t["task_id"] not in {m["task_id"] for m in mine}][:TASK_BOARD] if board else []
     marks = {"open": "en cours", "suspended": "suspendue (sans activité)"}
     lines = []
     for t in mine:
@@ -441,7 +444,7 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                 include_profile: bool = True, history: bool = False,
                 session: tuple[str, str] | None = None, thread_id: str | None = None,
                 exclude_universal: bool = False, recent_hours: float | None = None,
-                before_rerank=None) -> dict:
+                before_rerank=None, domains=None) -> dict:
     """Returns {"text": assembled block, "sections": {...}, "trace": {...}}. Knowledge comes from the readable memory
     generations; history=True also reads archived ones, each such line marked « pré-V1 ». thread_id: the preflight's
     thread when the caller knows it (else the thread of the session's latest run) — for the tasks / experience layers.
@@ -449,7 +452,12 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     owner's latest exchanges with others within that many hours, newest first, read from the canonical history in
     order (deterministic, no search, no rerank), instead of the passages a search finds for the words.
     before_rerank: asked once the local candidates are found, before the rerank call (a caller that started this
-    early, before knowing whether it needs it); False = no rerank call, the ranked sections stay empty."""
+    early, before knowing whether it needs it); False = no rerank call, the ranked sections stay empty.
+    domains (28/11, Monsieur: « un contexte vide plutôt qu'artificiellement rempli »): the caller's plan domains
+    (Context: projects, profile, activities…), or a callable giving them once the plan is known (a prefetch started
+    before it). When given and none is about work (projects, walter, decisions) and the message names no project, the
+    curated records (decisions register) and the knowledge about projects (a project's or Walter's subject; pre-V1
+    decisions and open loops, which carry no subject) are left out: they resemble a request without being about it."""
     from .generations import read_mode, read_set
     b = {**DEFAULT_BUDGET, **(budget or {})}
     readable = read_set() or []
@@ -588,13 +596,32 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                                                                if r.get("mode") else {})}
         except Exception as e:
             trace["sections"]["rules"] = {"error": type(e).__name__}
+    work_gate = None
+
+    def off_work() -> bool:
+        """The plan says the message is not about work (domains given, none of WORK_DOMAINS, no project named)."""
+        nonlocal work_gate
+        if work_gate is None:
+            try:
+                d = domains() if callable(domains) else domains
+            except Exception:  # noqa: BLE001
+                d = None
+            work_gate = bool(d) and not set(d) & WORK_DOMAINS
+            if work_gate:
+                try:
+                    from .projection import find_projects
+                    work_gate = not find_projects(message)
+                except Exception:  # noqa: BLE001
+                    work_gate = False
+            trace["off_work"] = work_gate
+        return work_gate
     if b.get("tasks", 0) > 0 or b.get("experience", 0) > 0:
         try:
             thread_id = thread_id or (thread_of_session(*session) if session and session[1] else None)
         except Exception:
             thread_id = None
         trace["thread_id"] = thread_id
-    for name, fn in (("tasks", lambda: _tasks_section(thread_id, b["tasks"], audience)),
+    for name, fn in (("tasks", lambda: _tasks_section(thread_id, b["tasks"], audience, board=not off_work())),
                      ("experience", lambda: _experience_section(thread_id, query, b["experience"], max_privacy))):
         if b.get(name, 0) <= 0:
             continue
@@ -647,7 +674,7 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         trace["sections"]["people"] = {"tokens": used, "ms": round((time.perf_counter() - t) * 1000)}
     if b.get("records", 0) > 0:
         t = time.perf_counter()
-        res = fut["records"].result()
+        res = [] if off_work() else fut["records"].result()
         lines = [f"- [{str(r['occurred_at'] or '')[:10]}] {_window(r['text'], query)}" for r in res]
         text, used = _clip(lines, b["records"])
         if text:
@@ -673,7 +700,19 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
             trace["g0_fallback"] = {"candidates": len(g0), "won": len(won), "kept": g0_in}
         if len(res) < 3:
             res = search.dedupe(res + rank.result().get("both", []))
+        about_work = set()
+        if res and off_work():
+            with connection() as conn:
+                about_work = {x["id"] for x in conn.execute(
+                    """select item_id::text id from core.derived_items where item_id = any(%s::uuid[])
+                       and (attributes->>'domain' = 'project' or attributes->>'subject' like 'project:%%'
+                            or attributes->>'subject' = 'walter'
+                            or (generation = 'g0' and kind = any(%s)))""",
+                    ([str(r["ref_id"]) for r in res if r.get("kind") == "derived"], list(G0_WORK_KINDS))).fetchall()}
+            trace["off_work_dropped"] = len(about_work)
         keep = [r for r in res
+                if str(r.get("ref_id")) not in about_work and r.get("label") != "doc_section" or not off_work()]
+        keep = [r for r in keep
                 if not (b.get("records", 0) > 0 and r.get("label") == "doc_section")     # already in records
                 and str(r.get("ref_id")) not in shown_ids                                   # already in rules/working
                 and not (b.get("experience", 0) > 0 and r.get("label") == "experience")]   # the experience layer serves it
@@ -724,7 +763,8 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         t = time.perf_counter()
         try:
             from . import consolidate
-            lines = consolidate.related_views(query, max_privacy=max_privacy, limit=6)
+            lines = consolidate.related_views(query, max_privacy=max_privacy, limit=6,
+                                              exclude_domains=("projects",) if off_work() else ())
             text, used = _clip(lines, b["views"])
             if text:
                 sections["views"] = text

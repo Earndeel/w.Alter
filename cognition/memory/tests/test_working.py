@@ -165,3 +165,18 @@ def test_context_injects_the_rules_and_the_working_state_of_the_callers_thread(m
     assert "dossier vendor" not in r["sections"].get("rules", "")       # task scope: its own thread only
     r2 = context.get_context("on lance la migration ?", include_profile=False)  # no session: no working state
     assert "working" not in r2["sections"] and "rapports" in r2["sections"]["rules"]
+
+
+def test_a_message_the_conversation_answered_is_not_presented_as_still_to_do():
+    """28/11 (Portal): turn 1's request, already answered, was shown at turn 2 as « Consignes … à respecter »."""
+    t = f"w-{uuid.uuid4().hex[:8]}"
+    say("claude_code", t, "owner", "Trouve les cinq meilleurs hôtels de Lisbonne", NOW - timedelta(minutes=6))
+    say("claude_code", t, "agent", "Voici les cinq hôtels.", NOW - timedelta(minutes=5))
+    say("claude_code", t, "owner", "Et compare leurs prix pour décembre", NOW - timedelta(minutes=1))
+    st = working.state("claude_code", t)
+    by_text = {p["text"]: p for p in st["pending"]}
+    assert by_text["Trouve les cinq meilleurs hôtels de Lisbonne"]["answered"]
+    text = st["text"]
+    waiting, _, handled = text.partition("déjà traités dans ce fil")
+    assert "Et compare leurs prix" in text and "Trouve les cinq" in handled and "Trouve les cinq" not in waiting
+    assert "à respecter" not in text

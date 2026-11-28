@@ -182,8 +182,9 @@ def set_embedding(conn, key: str, text: str) -> None:
         log.warning("view embedding failed for %s: %s", key, e)
 
 
-def related_views(query: str, *, max_privacy: str = "cloud_allowed", limit: int = 6, min_sim: float = 0.3) -> list[str]:
-    """Index lines of the active V1 views (subjects, episodes, periods, people, projects) closest to the query: pointers
+def related_views(query: str, *, max_privacy: str = "cloud_allowed", limit: int = 6, min_sim: float = 0.3,
+                  exclude_domains: tuple | list = ()) -> list[str]:
+    """Index lines of the active V1 views (subjects, episodes, people, projects) closest to the query: pointers
     a model can open with memory_view(key, depth) — a short context that says where the details are."""
     from .search import embed, vec
     allowed = privacy.allowed_classes(max_privacy)
@@ -195,9 +196,13 @@ def related_views(query: str, *, max_privacy: str = "cloud_allowed", limit: int 
             from views.view v join lateral (select content, stale_since from views.version where view_key = v.view_key
                                             and depth = 'index' order by version desc limit 1) x on true
             where v.generation = 'g1' and v.status = 'active' and v.privacy_class = any(%s) and v.embedding is not null
+              and not (v.domain = any(%s))   -- 28/11: the caller's plan says the message is not about them
+              and v.kind <> 'period'   -- 28/11: a day or week is reached by its date (context._periods), never by
+                                       -- resemblance: « Journée … — 0 sessions » views filled unrelated contexts
               and case when %s then not exists (select 1 from views.view t where t.view_key = v.view_key || ':local')
                        else v.view_key not like '%%:local' end      -- each view once: its most complete readable projection
-            order by v.embedding <=> %s::vector limit %s""", (qv, allowed, "local_only" in allowed, qv, limit * 3)).fetchall()
+            order by v.embedding <=> %s::vector limit %s""",
+                            (qv, allowed, list(exclude_domains), "local_only" in allowed, qv, limit * 3)).fetchall()
     out = []
     for r in rows:
         if r["sim"] is None or r["sim"] < min_sim:
