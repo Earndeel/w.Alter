@@ -152,8 +152,15 @@ def _pending(conn, threads, allowed, at):
             where c.processor = %s and c.event_id = any(%s::uuid[]) and s.status in ('extracted', 'empty')
               and (%s::timestamptz is null or s.created_at <= %s::timestamptz)""",
                                                           (PROCESSOR, [r["event_id"] for r in rows], at, at))}
+        # answered (28/11): an agent's reply came after it in the thread — it was handled in the conversation, even if
+        # memory has not interpreted it yet (it was shown as a consigne still to respect, after the agent had done it)
+        reply = conn.execute("""select max(occurred_at) at from core.events where source = %s and thread_id = %s
+                                and event_type = 'message.received'
+                                and (%s::timestamptz is null or ingested_at <= %s::timestamptz)""",
+                             (source, thread, at, at)).fetchone()["at"] if rows else None
         for r in rows:
             r["read"] = r["event_id"] in read
+            r["answered"] = bool(reply and reply > r["occurred_at"])
     rows.sort(key=lambda r: r["occurred_at"], reverse=True)
     out = []
     now = at or datetime.now(timezone.utc)
@@ -167,7 +174,7 @@ def _pending(conn, threads, allowed, at):
             continue                      # read long ago and cited by nothing: still in memory (events, search)
         cut = len(text) > PENDING_CHARS
         out.append({"event_id": r["event_id"], "at": r["occurred_at"], "source": r["source"], "thread": r["thread_id"],
-                    "privacy_class": r["privacy_class"], "read": r["read"],
+                    "privacy_class": r["privacy_class"], "read": r["read"], "answered": r["answered"],
                     "text": text[:PENDING_CHARS] + (f" […] (texte intégral : événement {r['event_id']})" if cut else "")})
         if len(out) >= PENDING_MAX:
             break
@@ -415,12 +422,14 @@ def render(st: dict, budget: dict | None = None, shown: list | None = None) -> s
     if st.get("question"):
         lines.append(f"Dernière question de l'agent, sans réponse interprétée : « {st['question'][-400:]} »")
     if st["pending"]:
-        new = [p for p in st["pending"] if not p.get("read")]
-        old = [p for p in st["pending"] if p.get("read")]
-        last = [p for p in old if p.get("last")]
-        old = [p for p in old if not p.get("last")]
-        for title, group in (("Consignes de Monsieur pas encore interprétées (mot pour mot, à respecter) :", new),
-                             ("Messages récents de Monsieur sans connaissance extraite (mot pour mot) :", old),
+        # 28/11: what the conversation already handled is not presented as still to do
+        new = [p for p in st["pending"] if not p.get("read") and not p.get("answered") and not p.get("last")]
+        old = [p for p in st["pending"] if (p.get("read") or p.get("answered")) and not p.get("last")]
+        last = [p for p in st["pending"] if p.get("last")]
+        for title, group in (("Messages de Monsieur sans réponse dans ce fil, pas encore interprétés par la mémoire "
+                              "(mot pour mot) :", new),
+                             ("Messages récents de Monsieur déjà traités dans ce fil, sans connaissance extraite pour "
+                              "l'instant (mot pour mot, pour mémoire) :", old),
                              ("Dernier message de Monsieur (mot pour mot) :", last)):
             if not group:
                 continue
@@ -531,8 +540,12 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
       a project, domain, person or situation one only when the message is about it; a task one never — the thread's
       working state carries it). Only these are presented to the general model as instructions.
     - "preferences": his preferences that apply to the message by the same portée rule (a universal one always), and
-      the statements whose nature is not known yet (« à typer »), only when related to the message (local cosine above
-      RULE_SIM, or the message names what they are limited to): they orient, they do not oblige.
+      the statements whose nature is not known yet (« à typer »), only when the message names what they are limited
+      to: they orient, they do not oblige. A rule's wording resembling the message is never a reason (28/11, Monsieur).
+    - suspended (28/11, Monsieur): a rule limited to a project memory says is stopped (projection.lifecycle) is not
+      applied; when the message is about that project it is shown among the related statements, marked suspended
+      (history). Replaced or obsolete rules (valid_to, status) never reach here, whatever the project's state; a
+      suspension lifts by itself when memory says the project is live again.
     - opinions, facts, decisions, goals: not here — they reach the model through the relevant memory, like any other
       knowledge (nothing is lost, the knowledge search still ranks them).
     One budget, consignes first. Without a message only the universal consignes (no relevance signal).
@@ -574,7 +587,36 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
                 projects = find_projects(query, conn)
             except Exception:
                 projects = []
-    consignes, related, elsewhere = [], [], []
+    # what the message is about, by each limited portée's own words (domain, person, situation): their local cosine with
+    # the message (28/11, Monsieur: resemblance of the rule's wording is not enough — the scope itself must match)
+    scope_sim: dict[str, float] = {}
+    if qv is not None:
+        ons = sorted({(r["reach_on"] or "").strip() for r in rows if r["reach"] in ("domain", "situation")
+                      and (r["reach_on"] or "").strip()})
+        if ons:
+            try:
+                q = embed([query[:2000]])[0]
+                scope_sim = dict(zip(ons, (embed([nature.scope_words(o) for o in ons]) @ q).tolist()))
+            except Exception:
+                scope_sim = {}
+    cat = None
+
+    def stopped(on: str | None) -> dict | None:
+        """The project a limited rule belongs to, when memory says it is stopped (projection.lifecycle): the rule is
+        then suspended — not applied, still knowledge. Read for applicable rules only."""
+        nonlocal cat
+        if not on:
+            return None
+        try:
+            from .projection import catalog, lifecycle
+            with connection() as c:
+                cat = cat if cat is not None else catalog(c)
+                life = lifecycle(on, conn=c, cat=cat)
+        except Exception:  # noqa: BLE001 — no lifecycle known: the rule keeps applying
+            return None
+        return life if life and life["status"] == "arrêté" else None
+
+    consignes, related, elsewhere, suspended = [], [], [], []
     for r in rows:
         if r["id"] in exclude:
             continue
@@ -582,23 +624,28 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
             continue
         act = r["act"] if r["act"] in nature.NATURES else None          # None = nature not known yet (« à typer »)
         on = r["reach_on"] or (r["project"] if r["domain"] == "project" else None)
-        if act == "instruction":
-            # a typed consigne always has a portée; an old one filed under a project keeps that project
+        if act in ("instruction", "preference"):
+            # a typed rule always has a portée; an old one filed under a project keeps that project
             reach = r["reach"] or ("project" if r["domain"] == "project" else "universal")
-            if exclude_universal and reach == "universal":
+            if act == "instruction" and exclude_universal and reach == "universal":
                 elsewhere.append(r["id"])        # in the host's instructions: not shown again as knowledge either
                 continue
-            if nature.applicable({"reach": reach, "reach_on": on}, query, sim=r["sim"], threshold=RULE_SIM,
-                                 projects=projects):
-                consignes.append({**r, "reach": reach, "reach_on": on})
-        elif act == "preference":
-            # the same portée rule as a consigne (a universal preference holds for every message); shown apart
-            reach = r["reach"] or ("project" if r["domain"] == "project" else "universal")
-            if nature.applicable({"reach": reach, "reach_on": on}, query, sim=r["sim"], threshold=RULE_SIM,
-                                 projects=projects):
-                related.append({**r, "reach": reach, "reach_on": on})
-        elif act is None and qv is not None and ((r["sim"] or 0) > RULE_SIM or nature.mentions(on, query)):
-            related.append({**r, "reach_on": on})          # « à typer »: relevance only
+            if not nature.applicable({"reach": reach, "reach_on": on}, query, sim=r["sim"], threshold=RULE_SIM,
+                                     projects=projects, scope_sim=scope_sim.get((on or "").strip())):
+                continue
+            item = {**r, "reach": reach, "reach_on": on}
+            life = stopped(on) if reach != "universal" else None
+            if life:
+                # suspended by its project's state (≠ replaced or obsolete, which never reach here): the message is
+                # about that project, so it stays visible as history, never as a consigne in force
+                suspended.append(life["key"])
+                related.append({**item, "suspended": life["key"].split(":", 1)[-1]})
+            elif act == "instruction":
+                consignes.append(item)
+            else:
+                related.append(item)        # the same portée rule as a consigne; shown apart: it orients
+        elif act is None and qv is not None and nature.mentions(on, query, partial=True):
+            related.append({**r, "reach_on": on})          # « à typer »: only when the message names its scope
     # the universal consignes first (they hold for every message), in the stable layer's order (closest to the message
     # when clearly related, then the newest); then the ones limited to a project, domain, person or situation the
     # message is about, closest first. Not by closeness alone: a consigne that always holds is general and rarely close
@@ -611,14 +658,15 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
         rs = sorted(rs, key=order)[:limit]
         items = densify([{"id": r["id"], "text": r["content"], "at": r["at"], "privacy_class": r["privacy_class"],
                           "kind": r["kind"], "replaced": r["replaced"], "reach": r.get("reach"),
-                          "reach_on": r.get("reach_on")} for r in rs][::-1])[::-1]
+                          "reach_on": r.get("reach_on"), "suspended": r.get("suspended")} for r in rs][::-1])[::-1]
         lines, used, shown = [], 0, []
         for i in items:
             where = "" if i["reach"] in (None, "universal") else \
                 f" [{nature.REACHES[i['reach']][1]}{' : ' + i['reach_on'] if i.get('reach_on') else ''}]"
             body = " ".join(i["text"].split()) if full else _compact(i["text"], i["id"])   # full: the stable block
             line = f"- {body}{where} ({i['at']:%d/%m/%Y})" + \
-                (f" [peut-être remplacé par {i['replaced'][:8]}, à confirmer]" if i.get("replaced") else "")
+                (f" [peut-être remplacé par {i['replaced'][:8]}, à confirmer]" if i.get("replaced") else "") + \
+                (f" [suspendue : projet {i['suspended']} arrêté — historique, ne s'applique pas]" if i.get("suspended") else "")
             if used + _tok(line) > room:
                 continue
             lines.append(line); used += _tok(line); shown.append(i)
@@ -635,6 +683,7 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
     cls = privacy.strictest(*(i["privacy_class"] for i in shown)) if shown else "cloud_allowed"
     return {"text": c_text, "ids": [i["id"] for i in shown], "privacy_class": cls, "tokens": c_tok + p_tok,
             "mode": "applicable", "consignes": [i["id"] for i in c_shown], "elsewhere": elsewhere,
+            "suspended": sorted(set(suspended)),
             "preferences": {"text": p_text, "ids": [i["id"] for i in p_shown], "tokens": p_tok}}
 
 

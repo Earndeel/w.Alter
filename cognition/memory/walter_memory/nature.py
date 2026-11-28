@@ -52,13 +52,18 @@ NATURES = {
     "goal": ("goal", "objectif", "ce que Monsieur veut atteindre ou faire faire"),
 }
 REACHES = {
+    # 28/11 (Monsieur): universal is reserved to what holds whatever the subject — how Walter answers, talks and works
+    # for him. Before, « ce qui concerne Monsieur lui-même » made any durable personal taste universal, so a private
+    # preference stated to a contact reached every message of every runtime.
     "universal": ("personal", "universelle",
-                  "vaut quel que soit le sujet de la demande ; c'est le cas de ce qui concerne Monsieur lui-même et la "
-                  "façon dont Walter lui répond, lui parle ou travaille pour lui en général"),
+                  "vaut quel que soit le sujet de la demande : seulement ce qui règle la façon dont Walter répond à "
+                  "Monsieur, lui parle ou travaille pour lui en général (ton, format, langue, méthode, limites) ; un goût, "
+                  "une habitude ou une pratique de la vie de Monsieur (achats, loisirs, santé, alimentation, vie privée…) "
+                  "n'est jamais universel, même durable : sa portée est le domaine de sa vie où il compte"),
     "project": ("project", "projet", "ne vaut que pour un projet ou un module précis (sur = son identifiant)"),
     "domain": ("personal", "domaine",
                "ne vaut que pour un type d'activité ou de sujet (sur = lequel : le code, les sous-titres vidéo, "
-               "les e-mails, la cuisine…)"),
+               "les e-mails, la cuisine, les achats, le sommeil, la vie privée…)"),
     "person": ("relation", "personne",
                "ne vaut que pour une autre personne que Monsieur, ou les échanges avec elle (sur = qui)"),
     "situation": ("personal", "situation",
@@ -90,16 +95,28 @@ OWNER_WORDS = {"monsieur", "owner", "proprietaire", "lui", "meme"}   # « person
 
 
 def door(nature: str | None, reach: str | None, *, channel: str | None,
-         on: str | None = None) -> tuple[str | None, str | None, str | None]:
+         on: str | None = None, privacy_class: str | None = None) -> tuple[str | None, str | None, str | None]:
     """The write door's rule on the two dimensions, the same for extraction and re-typing → (nature, reach, note).
     A conversation with a contact never yields a consigne: Monsieur talks to someone else, not to Walter — it is kept
-    as a preference (nothing is dropped). A portée « person » that is Monsieur himself is universal: Walter always
-    talks to him, so what holds for him holds for every message (the reach_on is then dropped by the caller)."""
+    as a preference (nothing is dropped). A portée « person » that is Monsieur himself is universal for a consigne only:
+    Walter always talks to him, so how he wants to be answered holds for every message (the reach_on is then dropped
+    by the caller); anything else about him is a statement of his life, limited to the domain where it counts.
+    Universal is reserved to what governs Walter's behaviour (28/11, Monsieur): what Monsieur says to a contact, or a
+    private (local_only) statement that is not a consigne to Walter, is never universal — its portée becomes « domaine »
+    (without a model to name the domain, `sur` stays empty: it then reaches a message only through the knowledge search,
+    when the message is about it)."""
     note = None
     if nature == "instruction" and channel == "contact":
         nature, note = "preference", "canal contact : une consigne à Walter ne vient jamais d'une conversation avec un contact"
     if reach == "person" and on and _words(on) and _words(on) <= OWNER_WORDS:
-        reach = "universal"
+        reach = "universal" if nature == "instruction" else "domain"
+    if reach == "universal" and nature not in (None, "instruction") and (channel == "contact"
+                                                                         or privacy_class == "local_only"):
+        reach = "domain"
+        note = ((note + " ; ") if note else "") + ("portée universelle réservée au comportement de Walter : "
+                                                     + ("un énoncé tiré d'une conversation avec un contact"
+                                                        if channel == "contact" else "un énoncé privé")
+                                                     + " vaut pour son domaine")
     return nature, reach, note
 
 
@@ -134,23 +151,54 @@ def _words(s: str) -> set[str]:
     return {w for w in _WORD.findall((s or "").lower().translate(_FOLD)) if w not in _STOP}
 
 
-def applicable(item: dict, message: str, *, sim: float | None, threshold: float,
-               projects: list[str] | tuple = ()) -> bool:
-    """Does this consigne apply to the message? universal → always; project → the message is about that project
-    (named, or found by Memory's project catalogue) or close to the consigne; domain, person, situation → the message
-    is about what it is limited to (its words) or close to it (local cosine above threshold); task → never here (the
-    thread's working state carries the rules of its own work). Model-free."""
+SCOPE_SIM = 0.35   # local cosine between the message and a limited portée's own words (framing removed, scope_words):
+#                    measured 28/11 on potion — messages truly in scope 0.44-0.77, the nearest out-of-scope one 0.34
+#                    (« un modèle précis » vs a mattress question); the rule's wording itself does not separate them
+#                    (0.27-0.49 on both sides), which is why the wording's resemblance alone never makes a rule apply
+_FRAMING = re.compile(r"^\s*(?:lorsqu[e’']\s*|quand\s+|lors\s+d[eu’']\s*|si\s+|pour\s+(?:les?\s+|la\s+)?)"
+                      r"(?:monsieur\s+|w\.?alter\s+|un\s+agent\s+)?(?:(?:me\s+|lui\s+)?"
+                      r"(?:demande|veut|souhaite|cherche|parle|écrit|envoie)\s+)?(?:(?:de|d’|d'|à)\s*)?", re.I)
+
+
+def scope_words(on: str) -> str:
+    """A situation's own words, without the framing every situation shares (« lorsque Monsieur demande de … »), which
+    makes any request look close to any situation."""
+    return _FRAMING.sub("", on or "").strip() or (on or "").strip()
+
+
+def applicable(item: dict, message: str, *, sim: float | None = None, threshold: float | None = None,
+               projects: list[str] | tuple = (), scope_sim: float | None = None,
+               scope_threshold: float = SCOPE_SIM) -> bool:
+    """Does this consigne apply to the message? universal → always; task → never here (the thread's working state
+    carries the rules of its own work); otherwise the message must be about what it is limited to (28/11, Monsieur:
+    « une proximité sémantique ne suffit pas ») — model-free:
+    - project: the message is about that project — named (every word of its name) or found by Memory's project
+      catalogue (a sub-project counts for its parent and the reverse). Never by resemblance: a consigne of a project
+      worded like the request (« Monsieur veut le plus… ») is not about the request;
+    - person: the message names the person;
+    - domain, situation: the message names it (the significant words of its reach_on, stems compared), or the message
+      itself is close to that scope (local cosine message ↔ scope_words(reach_on) above scope_threshold).
+    The resemblance between the consigne's own wording and the message (sim) is no longer a reason on its own: it was
+    the reason 6 unrelated project consignes reached a mattress request at 0.35-0.40 (a random item scores ≈ 0.15)."""
     reach = item.get("reach") or "universal"
     if reach == "universal":
         return True
     if reach == "task":
         return False
     on = item.get("reach_on") or ""
-    if reach == "project" and on:
-        p = _key(on)
-        if p and any(p == _key(x) or p.startswith(_key(x)) or _key(x).startswith(p) for x in projects if _key(x)):
-            return True
-    return mentions(on, message) or (sim or 0) > threshold
+    if not on:
+        return False
+    if reach == "project":
+        return project_named(on, projects) or mentions(on, message)
+    if reach == "person":          # a name: the message names the person, an embedding of a first name means nothing
+        return mentions(on, message, partial=True)
+    return mentions(on, message, partial=True) or (scope_sim is not None and scope_sim > scope_threshold)
+
+
+def project_named(on: str, projects) -> bool:
+    """`on` (a project) is one the message's projects names, or its parent / sub-project."""
+    p = _key(on)
+    return bool(p) and any(p == _key(x) or p.startswith(_key(x)) or _key(x).startswith(p) for x in projects if _key(x))
 
 
 def _key(project: str) -> str:
@@ -158,10 +206,26 @@ def _key(project: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(project or "").split(":", 1)[-1].lower().translate(_FOLD))
 
 
-def mentions(on: str | None, message: str) -> bool:
-    """The message names what a statement is limited to (every significant word of its reach_on)."""
+def _stem(w: str) -> str:
+    return w[:6] if len(w) > 6 else w.rstrip("sx") if len(w) > 4 else w
+
+
+def mentions(on: str | None, message: str, *, partial: bool = False) -> bool:
+    """The message names what a statement is limited to: every significant word of its reach_on; partial (a domain,
+    a person, a situation, worded freely: « les sous-titres des vidéos publicitaires »): three quarters of them, stems
+    compared (« e-mails » = « mail », « recherches » = « recherche »), short names included (« GTA », « VPN »), and
+    the word that tells the scope apart cannot be the missing one in a short scope (« le nouveau GTA » is not named by
+    « un nouveau matelas », « sous-titres vidéo » by « sous-titres du podcast »); the closeness of the scope
+    (applicable's scope_sim) covers the paraphrases."""
     w = _words(on or "")
-    return bool(w) and w <= _words(message)
+    if not w:
+        return False
+    if not partial:
+        return w <= _words(message)
+    have = {_stem(x) for x in _words(message)}
+    need = {_stem(x) for x in w}
+    hit = sum(1 for x in need if x in have)
+    return hit * 4 >= len(need) * 3
 
 
 def reader_kind(kind: str, attributes: dict | None) -> str:
@@ -263,12 +327,13 @@ def typed_attributes(r: dict, res: dict, now: str) -> tuple[dict, bool]:
     if old_act not in UNTYPED_ACTS or (not old_act and r["kind"] not in RULE_KINDS + ("fact",)):
         known = old_act or {"decision": "decision", "goal": "goal", "commitment": "action"}.get(r["kind"])
         nature = "opinion" if known == "fact" and nature == "opinion" else (known if nature else None)
-    nature, reach, note = door(nature, res["reach"], channel=a.get("channel"), on=res["reach_on"])
+    nature, reach, note = door(nature, res["reach"], channel=a.get("channel"), on=res["reach_on"],
+                               privacy_class=r.get("privacy_class"))
     if nature is None or reach is None:
         return {**a, "typing": {"version": VERSION, "status": "unclear", "at": now}}, False
     new = {**a, "act": nature, "reach": reach,
            "typing": {"version": VERSION, "from": {"act": old_act}, "at": now, **({"note": note} if note else {})}}
-    if res["reach_on"] and reach != "universal":
+    if res["reach_on"] and reach != "universal" and not (res["reach"] == "person" and reach != "person"):
         new["reach_on"] = res["reach_on"]
     if old_act == "correction" or r["kind"] == "correction":
         new["corrects"] = True
@@ -326,4 +391,43 @@ def retype(limit: int = 200, *, apply: bool = False, tag: str | None = None, onl
     if apply:
         with connection() as conn:
             out["remaining"] = len(pending(conn, 100000, rules_only=rules_only))
+    return out
+
+
+def rescope_stored(*, apply: bool = False, tag: str = "portee-2026-11-28", decided_by: str = "owner:2026-11-28") -> dict:
+    """Apply today's door to the items typed before it (28/11, Monsieur: « une préférence durable n'est pas
+    nécessairement universelle »): a universal portée on anything but a consigne said by Monsieur to Walter, when it
+    comes from a contact's conversation or is local_only, becomes the domain of his life it belongs to — the person
+    when its subject is one, else his personal domain with no named scope, so it is never injected as a rule and stays
+    reachable through the knowledge search only when a message is about it. Deterministic (no model reads these
+    private items), through the knowledge gate under `tag` (knowledge.revert(tag) undoes it); nothing deleted,
+    privacy class unchanged. Dry run unless apply."""
+    from .db import connection
+    from .knowledge import Gate
+    from datetime import datetime, timezone
+    with connection() as conn:
+        rows = conn.execute("""
+            select item_id::text id, attributes, privacy_class from core.derived_items
+            where generation = 'g1' and status in ('derived', 'verified') and (valid_to is null or valid_to > now())
+              and attributes->>'reach' = 'universal' and coalesce(attributes->>'act', '') <> 'instruction'
+              and (attributes->>'channel' = 'contact' or privacy_class = 'local_only')""").fetchall()
+        plan = []
+        for r in rows:
+            a = dict(r["attributes"] or {})
+            subj = str(a.get("subject") or "")
+            reach, on = ("person", subj.split(":", 1)[1][:120]) if subj.startswith("person:") else ("domain", None)
+            plan.append((r["id"], reach, on, a))
+        out = {"items": len(plan), "to_person": sum(1 for p in plan if p[1] == "person"), "applied": apply, "tag": tag}
+        if not apply or not plan:
+            return out
+        gate, at = Gate(conn, generation="g1", tag=tag, segment=None), datetime.now(timezone.utc).isoformat()
+        for item_id, reach, on, a in plan:
+            a = {**a, "reach": reach, "reach_changed_at": at,
+                 "reach_note": "portée universelle réservée au comportement de Walter (28/11)"}
+            a.pop("reach_on", None)
+            if on:
+                a["reach_on"] = on
+            gate.change(item_id, {"attributes": a}, op="attribute", key=f"{tag}:{item_id}", decided_by=decided_by,
+                        reason="portée universelle réservée au comportement général de Walter")
+        out["changed"] = len(set(gate.changed))
     return out

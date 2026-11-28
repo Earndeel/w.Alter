@@ -32,7 +32,7 @@ def test_kind_and_domain_follow_nature_and_portee():
 
 def test_a_contact_conversation_never_yields_a_consigne():
     n, r, note = nature.door("instruction", "universal", channel="contact")
-    assert n == "preference" and r == "universal" and note
+    assert n == "preference" and r == "domain" and note     # 28/11: universal is for Walter's behaviour only
     assert nature.door("instruction", "project", channel="agent")[:2] == ("instruction", "project")
 
 
@@ -64,7 +64,8 @@ def test_project_consigne_applies_when_the_message_is_about_that_project():
     assert nature.applicable(c, "on avance ?", sim=0.1, threshold=0.35, projects=["project:walterrouter"])
     assert nature.applicable(c, "et pour Walter Router ?", sim=0.1, threshold=0.35)        # named
     assert not nature.applicable(c, "fais un mail à mon comptable", sim=0.1, threshold=0.35, projects=["project:sagora"])
-    assert nature.applicable(c, "fais un mail", sim=0.6, threshold=0.35)                  # close to the consigne
+    # 28/11 (Monsieur): the consigne's wording resembling the message is not a reason — only its project is
+    assert not nature.applicable(c, "fais un mail", sim=0.6, threshold=0.35)
 
 
 def test_domain_person_situation_apply_only_when_named_or_close():

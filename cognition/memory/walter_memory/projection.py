@@ -696,6 +696,55 @@ def goal_buckets(rows: list[dict], tasks: dict[str, str], names: tuple, now: dat
     return goals
 
 
+LIFECYCLE_TTL = 300.0                # seconds: a project's lifecycle changes rarely; a stop or relaunch is seen within it
+_lifecycle_memo: dict = {}
+
+
+def home(name: str, cat: dict) -> str | None:
+    """The catalogue project a name belongs to: itself, else the longest catalogue project its key starts with
+    (« Hermes cmux » → project:hermes: a part of Hermes the catalogue does not list on its own)."""
+    k = resolve(name)
+    if k in cat:
+        return k
+    flat = lambda x: re.sub(r"[^a-z0-9]", "", _fold(x.split(":", 1)[-1]))   # noqa: E731
+    want = flat(k)
+    best = [c for c in cat if flat(c) and len(flat(c)) >= 4 and want.startswith(flat(c))]
+    return max(best, key=lambda c: len(flat(c))) if best else None
+
+
+def lifecycle(name: str, *, conn=None, cat: dict | None = None) -> dict | None:
+    """What memory says of a project's own lifecycle (28/11, Monsieur: a consigne of a stopped project is no longer
+    applied automatically): {"key", "status": "arrêté" | "actif", "line", "sure", "from"} from the project's latest
+    status statement (_status: its own items and the mentions made under other subjects), inherited from its parent
+    when it says nothing itself; None when memory states no lifecycle (the project is then taken as live). Read live,
+    reused LIFECYCLE_TTL seconds in a process."""
+    own = conn is None
+    stack = contextlib.ExitStack()
+    if own:
+        conn = stack.enter_context(connection())
+    with stack:
+        cat = cat if cat is not None else catalog(conn)
+        k = home(name, cat)
+        if k is None:
+            return None
+        hit = _lifecycle_memo.get(k)
+        if hit and time.monotonic() - hit[0] < LIFECYCLE_TTL:
+            return hit[1]
+        out = None
+        try:
+            st = project(k, conn=conn, cat=cat, children=False).get("status")
+        except Exception:  # noqa: BLE001 — no lifecycle known: the consigne keeps applying
+            st = None
+        if st:
+            out = {"key": k, "status": st["status"], "line": (st.get("line") or {}).get("text"), "sure": st.get("sure"),
+                   "from": k}
+        elif cat[k].get("parent"):
+            up = lifecycle(cat[k]["parent"], conn=conn, cat=cat)
+            out = {**up, "key": k} if up and up["status"] == "arrêté" else None
+        _lifecycle_memo[k] = (time.monotonic(), out)
+        return out
+
+
 def project(key: str, *, at: datetime | str | None = None, max_privacy: str = "cloud_allowed",
             children: bool = True, conn=None, cat: dict | None = None) -> dict:
     """The state of a project now (or at `at`): structured sections of line dicts, its parent and sub-projects."""
