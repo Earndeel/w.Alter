@@ -360,8 +360,54 @@ def tick(limit: int = 10) -> dict:
             universal = reconsolidate_universal()
     except Exception:
         log.exception("consolidate: universal consignes failed")
+    stock = start_stock_typing()
     return {"subjects": len(subjects), "built": built, "reconsolidated": proposed,
+            **({"stock_typing": stock} if stock else {}),
             **({"universal": {k: v for k, v in universal.items() if k != "proposals"}} if universal else {})}
+
+
+# ───────────────────────────── the pre-V1 stock, typed a slice at a time ─────────────────────────────
+# 28/11 (Monsieur): the old items without nature or portée are classified once, durably, here — never at read time.
+# One slice (nature.retype(stock=True), same poste, definitions, door and reversible tag) every stock_every_s, in a
+# background thread of this process: the pipeline loop never waits for it and no interaction depends on it.
+# [consolidation] stock_typing = "active" | "paused" (rollback: "paused", then knowledge.revert("typage-g0-…")).
+import threading
+
+_stock_lock = threading.Lock()
+_stock_last = 0.0
+
+
+def start_stock_typing(*, now: float | None = None) -> dict | None:
+    """Start one stock slice when it is due and none is running → {"started": n} or None."""
+    global _stock_last
+    import time
+    cfg = organic.settings().get("consolidation", {})
+    if cfg.get("stock_typing", "paused") != "active" or organic.stage("retype")["mode"] != "active":
+        return None
+    now = time.monotonic() if now is None else now
+    if now - _stock_last < float(cfg.get("stock_every_s", 600)) or not _stock_lock.acquire(blocking=False):
+        return None
+    _stock_last = now
+    n = int(cfg.get("stock_slice", 20))
+    threading.Thread(target=_stock_slice, args=(n,), name="memory-stock-typing", daemon=True).start()
+    return {"started": n}
+
+
+def _stock_slice(n: int) -> None:
+    try:
+        from . import nature, quota
+        q = quota.gate()                 # the extraction poste's real provider limit holds it too
+        if not q["ok"]:
+            log.info("stock typing waits: %s", q.get("reason"))
+            return
+        r = nature.retype(n, apply=True, stock=True)
+        if r["items"] or r["refused"]:
+            log.info("stock typing %s", {k: r[k] for k in ("tag", "typed", "unclear", "refused", "changed", "remaining")
+                                         if k in r})
+    except Exception:
+        log.exception("stock typing failed (the next slice takes it up)")
+    finally:
+        _stock_lock.release()
 
 
 RECON_MIN_ITEMS = 8

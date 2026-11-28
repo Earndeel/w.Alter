@@ -246,6 +246,144 @@ def _last_owner(source: str, thread_id: str, allowed, at) -> dict | None:
     return None
 
 
+CONVERSATION_TURNS = 3
+CONVERSATION_GAP = timedelta(hours=2)
+
+
+def conversation(source: str, thread_id: str, *, audience: str = "cloud_model", message: str = "",
+                 at: datetime | None = None) -> list[str]:
+    """The owner's previous messages of the conversation in progress, newest first (28/11, Monsieur: the portée of a
+    consigne can come from the conversation, not only from its last message): this thread only — never the other
+    threads of its subject (conversational continuity is not a subject attachment) —, at most CONVERSATION_TURNS, each
+    within CONVERSATION_GAP of the next one (a pause ends the conversation), the current message left out. The caller
+    asks only when the message carries on the exchange (Context: the preflight's continues())."""
+    from .extract2 import RUNTIME_NOTES, _noise
+    from .views import INJECTED
+    allowed = privacy.allowed_classes("local_only" if audience == "owner_local" else "cloud_allowed")
+    with connection() as conn:
+        rows = conn.execute("""select event_id::text, event_type, occurred_at, content, privacy_class, source, thread_id,
+                                      payload->>'model' as model, payload->>'cwd' as cwd
+                               from core.events where source = %s and thread_id = %s and event_type = 'message.sent'
+                                 and privacy_class = any(%s) and occurred_at <= coalesce(%s::timestamptz, now())
+                                 and occurred_at >= coalesce(%s::timestamptz, now()) - interval '1 day'
+                               order by occurred_at desc limit 12""", (source, thread_id, allowed, at, at)).fetchall()
+    now_ = at or datetime.now(timezone.utc)
+    cur = " ".join((message or "").split())[:300]
+    out, last = [], now_
+    for r in rows:
+        if _noise(r):
+            continue
+        if last - r["occurred_at"] > CONVERSATION_GAP:
+            break
+        last = r["occurred_at"]
+        text = RUNTIME_NOTES.sub("", INJECTED.sub("", r["content"] or "")).strip()
+        if not text or (cur and " ".join(text.split())[:300] == cur):
+            continue
+        out.append(text[:1500])
+        if len(out) >= CONVERSATION_TURNS:
+            break
+    return out
+
+
+class Scope:
+    """What the message — and the conversation it carries on — is about, for the portée rule (nature.applicable),
+    model-free: the projects Memory's catalogue finds (the message's own first; the conversation's only when the
+    message names none, so a message that names another project switches to it), the words named, and the local
+    closeness of each limited portée's own words to the message or to the conversation (the closer one)."""
+
+    def __init__(self, query: str, conversation: list[str] | tuple = (), *, conn=None):
+        self.query, self.conversation = query or "", [c for c in conversation or () if c and c.strip()]
+        self.text = "\n".join([self.query, *self.conversation]) if self.conversation else self.query
+        self._sims: dict[str, float] = {}
+        self.projects: list[str] = []
+        self.project_text = self.text          # where a project's name is looked for
+        if not self.query.strip() and not self.conversation:
+            return
+        try:
+            from .projection import find_projects
+            own = find_projects(self.query, conn) if self.query.strip() else []
+            if own:                            # the message names its project: the conversation's no longer count
+                self.project_text = self.query
+            else:
+                for c in self.conversation:
+                    own = find_projects(c, conn)
+                    if own:
+                        break
+            self.projects = own
+        except Exception:  # noqa: BLE001
+            self.projects = []
+
+    def measure(self, ons) -> None:
+        from . import nature
+        from .search import embed
+        ons = sorted({(o or "").strip() for o in ons if (o or "").strip()} - set(self._sims))
+        if not ons or not self.text.strip():
+            return
+        try:
+            texts = [t for t in (self.query[:2000], " ".join(self.conversation)[:2000]) if t.strip()]
+            q = embed(texts)
+            m = embed([nature.scope_words(o) for o in ons]) @ q.T
+            self._sims.update(zip(ons, m.max(axis=1).tolist()))
+        except Exception:  # noqa: BLE001 — no closeness: only the names count
+            pass
+
+    def sim(self, on: str | None) -> float | None:
+        return self._sims.get((on or "").strip())
+
+    def applies(self, item: dict, *, sim: float | None = None) -> bool:
+        from . import nature
+        text = self.project_text if item.get("reach") == "project" else self.text
+        return nature.applicable(item, text, sim=sim, threshold=RULE_SIM, projects=self.projects,
+                                 scope_sim=self.sim(item.get("reach_on")))
+
+
+def stopped_project(on: str | None, cat: dict | None = None) -> tuple[dict | None, dict | None]:
+    """(lifecycle, catalogue) of the project a limited statement belongs to when memory says it is stopped
+    (projection.lifecycle), else (None, catalogue)."""
+    if not on:
+        return None, cat
+    try:
+        from .projection import catalog, lifecycle
+        with connection() as c:
+            cat = cat if cat is not None else catalog(c)
+            life = lifecycle(on, conn=c, cat=cat)
+    except Exception:  # noqa: BLE001 — no lifecycle known: the statement keeps applying
+        return None, cat
+    return (life if life and life["status"] == "arrêté" else None), cat
+
+
+def out_of_scope(ids: list[str], query: str, conversation: list[str] | tuple = ()) -> dict[str, str]:
+    """Knowledge lines a reader drops (28/11, Monsieur): a consigne or a preference — of any generation, the pre-V1
+    stock once typed included — whose portée is limited to a project, domain, person or situation the message and its
+    conversation are not about, or to the task of its own thread, or to a project memory says is stopped. Facts,
+    decisions, opinions and goals are not filtered here: the historical knowledge a request is about stays reachable.
+    → {item_id: reason}."""
+    if not ids:
+        return {}
+    with connection() as conn:
+        rows = conn.execute("""select item_id::text id, attributes->>'act' act, attributes->>'reach' reach,
+                                      attributes->>'reach_on' reach_on
+                               from core.derived_items where item_id = any(%s::uuid[])
+                                 and attributes->>'act' in ('instruction', 'preference')
+                                 and coalesce(attributes->>'reach', 'universal') <> 'universal'""",
+                            (list(ids),)).fetchall()
+    if not rows:
+        return {}
+    scope = Scope(query, conversation)
+    scope.measure(r["reach_on"] for r in rows if r["reach"] in ("domain", "situation"))
+    out, cat = {}, None
+    for r in rows:
+        if r["reach"] == "task":
+            out[r["id"]] = "task"
+        elif not scope.applies({"reach": r["reach"], "reach_on": r["reach_on"]}):
+            out[r["id"]] = "scope"
+        else:
+            life, cat = stopped_project(r["reach_on"], cat)
+            if life:
+                out[r["id"]] = "suspended"
+    return out
+
+
 def _question(conn, threads, allowed, at):
     r = conn.execute("""
         select content, occurred_at from core.events
@@ -470,7 +608,8 @@ def _always_shown(r: dict) -> bool:
 
 
 def owner_rules(query: str = "", *, audience: str = "cloud_model", budget: int = RULES_BUDGET,
-                exclude: set[str] | None = None, limit: int = 40, exclude_universal: bool = False) -> dict:
+                exclude: set[str] | None = None, limit: int = 40, exclude_universal: bool = False,
+                conversation: list[str] | tuple = ()) -> dict:
     """The stable layer (P1.1/P1.8): the owner's durable rules in force — constraints, preferences and corrections he
     stated himself (g1), from every thread and runtime — closest to the query first, then the most recent. A weak
     classification of the message must never lose a rule that always holds. Model-free (local embeddings).
@@ -478,7 +617,7 @@ def owner_rules(query: str = "", *, audience: str = "cloud_model", budget: int =
     from . import nature
     if nature.restitution_on():
         return _applicable_rules(query, audience=audience, budget=budget, exclude=exclude or set(), limit=limit,
-                                 exclude_universal=exclude_universal)
+                                 exclude_universal=exclude_universal, conversation=conversation)
     allowed = privacy.allowed_classes("local_only" if audience == "owner_local" else "cloud_allowed")
     exclude = exclude or set()
     qv = None
@@ -534,7 +673,7 @@ def owner_rules(query: str = "", *, audience: str = "cloud_model", budget: int =
 
 
 def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[str], limit: int,
-                      exclude_universal: bool = False, full: bool = False) -> dict:
+                      exclude_universal: bool = False, full: bool = False, conversation: list[str] | tuple = ()) -> dict:
     """M3 (owner 2026-11-25): what the owner said durably, sorted by its nature and its portée (walter_memory.nature).
     - "text": the consignes (nature instruction) that APPLY to this message (nature.applicable: universal ones always;
       a project, domain, person or situation one only when the message is about it; a task one never — the thread's
@@ -551,7 +690,9 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
     One budget, consignes first. Without a message only the universal consignes (no relevance signal).
     exclude_universal (owner 2026-11-26, stable block): the caller's socle already carries the universal consignes
     (universal_consignes(), injected by the engine): only the ones limited to a project, domain, person or situation
-    are given here."""
+    are given here.
+    conversation (28/11): the owner's previous messages of the conversation the message carries on (conversation()):
+    a portée is recognised from them too — « et pour lui ? » after a message naming the person (Scope)."""
     from . import nature
     from .search import embed, vec
     allowed = privacy.allowed_classes("local_only" if audience == "owner_local" else "cloud_allowed")
@@ -580,41 +721,20 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
               and (d.valid_to is null or d.valid_to > now())
             order by d.created_at desc limit 800""",
                             (qv, qv, list(RULE_KINDS), ["instruction", "preference"], allowed)).fetchall()
-        projects = []
-        if query.strip():
-            try:
-                from .projection import find_projects
-                projects = find_projects(query, conn)
-            except Exception:
-                projects = []
+        scope = Scope(query, conversation, conn=conn)
     # what the message is about, by each limited portée's own words (domain, person, situation): their local cosine with
-    # the message (28/11, Monsieur: resemblance of the rule's wording is not enough — the scope itself must match)
-    scope_sim: dict[str, float] = {}
-    if qv is not None:
-        ons = sorted({(r["reach_on"] or "").strip() for r in rows if r["reach"] in ("domain", "situation")
-                      and (r["reach_on"] or "").strip()})
-        if ons:
-            try:
-                q = embed([query[:2000]])[0]
-                scope_sim = dict(zip(ons, (embed([nature.scope_words(o) for o in ons]) @ q).tolist()))
-            except Exception:
-                scope_sim = {}
+    # the message or its conversation (28/11, Monsieur: resemblance of the rule's wording is not enough — the scope
+    # itself must match)
+    if qv is not None or scope.conversation:
+        scope.measure(r["reach_on"] for r in rows if r["reach"] in ("domain", "situation"))
     cat = None
 
     def stopped(on: str | None) -> dict | None:
         """The project a limited rule belongs to, when memory says it is stopped (projection.lifecycle): the rule is
         then suspended — not applied, still knowledge. Read for applicable rules only."""
         nonlocal cat
-        if not on:
-            return None
-        try:
-            from .projection import catalog, lifecycle
-            with connection() as c:
-                cat = cat if cat is not None else catalog(c)
-                life = lifecycle(on, conn=c, cat=cat)
-        except Exception:  # noqa: BLE001 — no lifecycle known: the rule keeps applying
-            return None
-        return life if life and life["status"] == "arrêté" else None
+        life, cat = stopped_project(on, cat)
+        return life
 
     consignes, related, elsewhere, suspended = [], [], [], []
     for r in rows:
@@ -630,8 +750,7 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
             if act == "instruction" and exclude_universal and reach == "universal":
                 elsewhere.append(r["id"])        # in the host's instructions: not shown again as knowledge either
                 continue
-            if not nature.applicable({"reach": reach, "reach_on": on}, query, sim=r["sim"], threshold=RULE_SIM,
-                                     projects=projects, scope_sim=scope_sim.get((on or "").strip())):
+            if not scope.applies({"reach": reach, "reach_on": on}, sim=r["sim"]):
                 continue
             item = {**r, "reach": reach, "reach_on": on}
             life = stopped(on) if reach != "universal" else None
@@ -644,7 +763,7 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
                 consignes.append(item)
             else:
                 related.append(item)        # the same portée rule as a consigne; shown apart: it orients
-        elif act is None and qv is not None and nature.mentions(on, query, partial=True):
+        elif act is None and (qv is not None or scope.conversation) and nature.mentions(on, scope.text, partial=True):
             related.append({**r, "reach_on": on})          # « à typer »: only when the message names its scope
     # the universal consignes first (they hold for every message), in the stable layer's order (closest to the message
     # when clearly related, then the newest); then the ones limited to a project, domain, person or situation the

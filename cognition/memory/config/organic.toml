@@ -109,6 +109,13 @@ poste = "general/L3"
 # has seen them; "active" = the safe part applied (strict duplicates merged, provenance kept), the rest marked on the
 # items (replacement_proposed, reach_proposed) for him to settle; "off" = nothing.
 universal = "propose"
+# 28/11 (Monsieur : « intègre progressivement leur enrichissement à ce processus, sans créer de nouveau service ni bloquer
+# les interactions ») : the pre-V1 stock (g0) without nature or portée is typed here, one slice of stock_slice items every
+# stock_every_s seconds in the background (nature.retype stock, same poste and door as the M5 retype, tag
+# typage-g0-AAAA-MM-JJ). Readers then apply the portée rule to these old items too. Retour arrière : "paused".
+stock_typing = "active"
+stock_every_s = 600
+stock_slice = 20
 
 [episodes]
 # P1.4-P1.5 (2026-11-03): flows (GPS visits computed on the VM, conversation bursts, appointments, work sessions) and

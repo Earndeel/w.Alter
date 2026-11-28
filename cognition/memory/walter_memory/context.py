@@ -440,11 +440,16 @@ def _recent_exchanges(hours: float, budget: int, max_privacy: str) -> tuple[str,
     return "\n".join(lines), shown, [r["event_id"] for r in got[:shown]]
 
 
+def working_scope(ids: list[str], query: str, conversation: list[str]) -> dict[str, str]:
+    from . import working
+    return working.out_of_scope(ids, query, conversation)
+
+
 def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "cloud_allowed",
                 include_profile: bool = True, history: bool = False,
                 session: tuple[str, str] | None = None, thread_id: str | None = None,
                 exclude_universal: bool = False, recent_hours: float | None = None,
-                before_rerank=None, domains=None) -> dict:
+                before_rerank=None, domains=None, conversation=None) -> dict:
     """Returns {"text": assembled block, "sections": {...}, "trace": {...}}. Knowledge comes from the readable memory
     generations; history=True also reads archived ones, each such line marked « pré-V1 ». thread_id: the preflight's
     thread when the caller knows it (else the thread of the session's latest run) — for the tasks / experience layers.
@@ -457,7 +462,11 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     (Context: projects, profile, activities…), or a callable giving them once the plan is known (a prefetch started
     before it). When given and none is about work (projects, walter, decisions) and the message names no project, the
     curated records (decisions register) and the knowledge about projects (a project's or Walter's subject; pre-V1
-    decisions and open loops, which carry no subject) are left out: they resemble a request without being about it."""
+    decisions and open loops, which carry no subject) are left out: they resemble a request without being about it.
+    conversation (28/11, Monsieur): (source, thread_id) of the conversation the message carries on, or a callable giving
+    it (None = the message opens a new exchange): the portée of a consigne or preference is then recognised from the
+    owner's previous messages of that thread too (working.conversation, working.Scope). The caller decides the
+    continuity (Context: the preflight's continues()); without it only the message counts."""
     from .generations import read_mode, read_set
     b = {**DEFAULT_BUDGET, **(budget or {})}
     readable = read_set() or []
@@ -562,6 +571,25 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         trace["sections"]["profile"] = {"tokens": used}
     audience = "owner_local" if max_privacy == "local_only" else "cloud_model"
     shown_ids: set[str] = set()
+    conv_cache: list = []
+
+    def conv() -> list[str]:
+        """The owner's previous messages of the conversation the message carries on (resolved once, lazily)."""
+        if not conv_cache:
+            got: list[str] = []
+            c = None
+            try:
+                c = conversation() if callable(conversation) else conversation
+                if c and c[0] and c[1]:
+                    from . import working
+                    got = working.conversation(c[0], c[1], audience=audience, message=message)
+            except Exception as e:  # noqa: BLE001 — the message alone still counts
+                trace["conversation_error"] = type(e).__name__
+            if c is None and callable(conversation):
+                return got           # not known yet (a prefetch before its plan): asked again by a later section
+            conv_cache.append(got)
+            trace["conversation"] = len(got)
+        return conv_cache[0]
     if session and session[1] and b.get("working", 0) > 0:
         t = time.perf_counter()
         try:
@@ -585,7 +613,7 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         try:
             from . import working
             r = working.owner_rules(query, audience=audience, budget=b["rules"], exclude=shown_ids,
-                                    exclude_universal=exclude_universal)
+                                    exclude_universal=exclude_universal, conversation=conv())
             if r["text"]:
                 sections["rules"] = r["text"]
             if (r.get("preferences") or {}).get("text"):      # M3: related preferences, apart from the consignes
@@ -706,11 +734,21 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                 about_work = {x["id"] for x in conn.execute(
                     """select item_id::text id from core.derived_items where item_id = any(%s::uuid[])
                        and (attributes->>'domain' = 'project' or attributes->>'subject' like 'project:%%'
-                            or attributes->>'subject' = 'walter'
+                            or attributes->>'subject' = 'walter' or attributes->>'reach' = 'project'
                             or (generation = 'g0' and kind = any(%s)))""",
                     ([str(r["ref_id"]) for r in res if r.get("kind") == "derived"], list(G0_WORK_KINDS))).fetchall()}
             trace["off_work_dropped"] = len(about_work)
-        keep = [r for r in res
+        # 28/11 (Monsieur): a consigne or preference limited to a project, domain, person or situation the message
+        # (and its conversation) is not about is not brought in by resemblance, whatever its generation — the pre-V1
+        # stock once typed by the consolidation included; a stopped project's ones neither (working.out_of_scope)
+        try:
+            outside = working_scope([str(r["ref_id"]) for r in res if r.get("kind") == "derived"], query, conv())
+        except Exception as e:  # noqa: BLE001 — never lose the knowledge lines over the check
+            outside, trace["scope_error"] = {}, type(e).__name__
+        if outside:
+            trace["out_of_scope"] = {k: sum(1 for v in outside.values() if v == k) for k in set(outside.values())}
+        keep = [r for r in res if str(r.get("ref_id")) not in outside]
+        keep = [r for r in keep
                 if str(r.get("ref_id")) not in about_work and r.get("label") != "doc_section" or not off_work()]
         keep = [r for r in keep
                 if not (b.get("records", 0) > 0 and r.get("label") == "doc_section")     # already in records

@@ -257,9 +257,30 @@ PROMPT_HASH = hashlib.sha256((PROMPT + guide()).encode()).hexdigest()[:16]
 WHO = {"stated_owner": "Monsieur", "agent_reported": "Walter", "stated_third_party": "un tiers", "inferred": "déduit"}
 
 
-def pending(conn, limit: int, *, only: list[str] | None = None, rules_only: bool = False) -> list[dict]:
+# The pre-V1 stock (g0, 28/11, Monsieur: « leur classification doit être réalisée de manière persistante dans le
+# processus existant de consolidation ») : the conversation summaries' items, typed by the same definitions and door,
+# a slice at a time from consolidate.tick — never at read time. The kinds that orient an answer first.
+STOCK_DERIVED_BY = "l3.conversation_summary"
+STOCK_KINDS = ("preference", "fact", "decision", "open_loop", "summary")
+
+
+def pending(conn, limit: int, *, only: list[str] | None = None, rules_only: bool = False,
+            stock: bool = False) -> list[dict]:
     """Live g1 knowledge whose nature or portée is not known, the kinds the rule layer reads first, newest first.
-    An item a re-typing could not settle (typing.status unclear) is not asked again by the same version."""
+    An item a re-typing could not settle (typing.status unclear) is not asked again by the same version.
+    stock: the pre-V1 items (g0) instead, in STOCK_KINDS order, newest first."""
+    if stock:
+        return conn.execute("""
+            select item_id::text, kind, content, privacy_class, epistemic, attributes
+            from core.derived_items
+            where derived_by = %s and generation = 'g0' and status in ('derived', 'verified')
+              and (valid_to is null or valid_to > now()) and kind = any(%s)
+              and not attributes ? 'reach'
+              and coalesce(attributes->'typing'->>'version', '') <> %s
+              and (%s::uuid[] is null or item_id = any(%s::uuid[]))
+            order by array_position(%s::text[], kind), created_at desc limit %s""",
+                            (STOCK_DERIVED_BY, list(STOCK_KINDS), VERSION, only, only, list(STOCK_KINDS),
+                             limit)).fetchall()
     return conn.execute("""
         select item_id::text, kind, content, privacy_class, epistemic, attributes
         from core.derived_items
@@ -325,7 +346,9 @@ def typed_attributes(r: dict, res: dict, now: str) -> tuple[dict, bool]:
     old_act = a.get("act")
     nature = res["nature"]
     if old_act not in UNTYPED_ACTS or (not old_act and r["kind"] not in RULE_KINDS + ("fact",)):
-        known = old_act or {"decision": "decision", "goal": "goal", "commitment": "action"}.get(r["kind"])
+        known = old_act or {"decision": "decision", "goal": "goal", "commitment": "action",
+                            # pre-V1 kinds (stock): an open loop is something to reach, a summary states facts
+                            "open_loop": "goal", "summary": "fact"}.get(r["kind"])
         nature = "opinion" if known == "fact" and nature == "opinion" else (known if nature else None)
     nature, reach, note = door(nature, res["reach"], channel=a.get("channel"), on=res["reach_on"],
                                privacy_class=r.get("privacy_class"))
@@ -341,18 +364,19 @@ def typed_attributes(r: dict, res: dict, now: str) -> tuple[dict, bool]:
 
 
 def retype(limit: int = 200, *, apply: bool = False, tag: str | None = None, only: list[str] | None = None,
-           rules_only: bool = False, budget: str = "backfill", chat=None) -> dict:
+           rules_only: bool = False, budget: str = "backfill", chat=None, stock: bool = False) -> dict:
     """Type the nature and portée of stock items (M4) — the same slice runs in the catch-up loop (M5). Dry run unless
     apply: the classification is still made and memoised (a later apply reuses it, no second call). apply writes
     attributes.act / reach / reach_on / corrects and attributes.typing {version, from, model, at} through the gate,
     under tag (default retype-YYYY-MM-DD): knowledge.revert(tag) undoes it. kind, domain, content, sources, dates,
-    provenance and privacy are never changed; local_only items are typed only if the privacy door lets them go."""
+    provenance and privacy are never changed; local_only items are typed only if the privacy door lets them go.
+    stock: the pre-V1 (g0) items, under tag typage-g0-YYYY-MM-DD; their generation is never changed."""
     from . import knowledge
-    tag = tag or f"retype-{datetime.now(timezone.utc):%Y-%m-%d}"
+    tag = tag or f"{'typage-g0' if stock else 'retype'}-{datetime.now(timezone.utc):%Y-%m-%d}"
     out = {"tag": tag, "apply": apply, "items": 0, "typed": 0, "unclear": 0, "refused": 0, "changed": 0,
            "natures": {}, "reaches": {}, "moves": {}}
     with connection() as conn:
-        rows = pending(conn, limit, only=only, rules_only=rules_only)
+        rows = pending(conn, limit, only=only, rules_only=rules_only, stock=stock)
     by_cls: dict[str, list[dict]] = {}
     for r in rows:
         by_cls.setdefault(r["privacy_class"], []).append(r)
@@ -390,7 +414,12 @@ def retype(limit: int = 200, *, apply: bool = False, tag: str | None = None, onl
             out["changed"] += st == "applied"
     if apply:
         with connection() as conn:
-            out["remaining"] = len(pending(conn, 100000, rules_only=rules_only))
+            out["remaining"] = (conn.execute("""select count(*) n from core.derived_items where derived_by = %s
+                and generation = 'g0' and status in ('derived', 'verified') and (valid_to is null or valid_to > now())
+                and kind = any(%s) and not attributes ? 'reach'
+                and coalesce(attributes->'typing'->>'version', '') <> %s""",
+                (STOCK_DERIVED_BY, list(STOCK_KINDS), VERSION)).fetchone()["n"] if stock
+                                else len(pending(conn, 100000, rules_only=rules_only)))
     return out
 
 
