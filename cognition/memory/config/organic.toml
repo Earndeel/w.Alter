@@ -113,7 +113,8 @@ universal = "propose"
 # les interactions ») : the pre-V1 stock (g0) without nature or portée is typed here, one slice of stock_slice items every
 # stock_every_s seconds in the background (nature.retype stock, same poste and door as the M5 retype, tag
 # typage-g0-AAAA-MM-JJ). Readers then apply the portée rule to these old items too. Retour arrière : "paused".
-stock_typing = "active"
+# 28/11 14:4x UTC (Monsieur) : en pause, le temps de mesurer sa consommation du quota Codex (140 éléments typés).
+stock_typing = "paused"
 stock_every_s = 600
 stock_slice = 20
 
