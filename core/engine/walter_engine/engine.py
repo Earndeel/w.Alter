@@ -1525,6 +1525,15 @@ class Engine:
                 msgs = self._messages(a)
         return msgs
 
+    def _kernel_names(self, a: Agent) -> list[dict]:
+        """The names this session's Python kernel still holds (its state outlives compactions; 28/11 the record
+        never said so and a turn re-browsed what a variable already had)."""
+        try:
+            k = self.python.kernels.get(a.sid)
+            return [n for n in (k.names if k else []) if isinstance(n, dict)][:60]
+        except Exception:  # noqa: BLE001
+            return []
+
     async def _window(self, a: Agent, plan: dict | None, force: bool = False) -> dict:
         """walter-context decides the window of the session from its ORIGINAL turns (its bridge, op `window`); the
         engine applies it as a `compaction/window` event (the journal keeps every original)."""
@@ -1571,7 +1580,8 @@ class Engine:
                                            "budget_tokens": max(0, self.s.context_window - OUTPUT_RESERVE),
                                            "measured_tokens": measured, "now_ms": journal.now_ms(),
                                            "plan": {"thread": plan.get("thread")} if plan and plan.get("thread") else None,
-                                           "live_turn": live, "checkpoint_tokens": ck, "force": force})
+                                           "live_turn": live, "checkpoint_tokens": ck, "force": force,
+                                           "kernel": self._kernel_names(a)})
         except Exception as e:  # noqa: BLE001 — the window is not managed this turn: said in the measurements
             self._observe({"kind": "window", "session": a.key, "turn": live or turn, "applied": False, "reason": "error",
                            "error": f"{type(e).__name__}: {str(e)[:120]}", "window_ms": elapsed_ms(t0)})
