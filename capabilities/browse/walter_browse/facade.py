@@ -249,6 +249,10 @@ def _validate_request(args: Any) -> dict[str, Any]:
     content_only = bool(args.get("content_only"))
     if profile and has_fields:
         raise ValueError("profile and expected_fields are mutually exclusive")
+    if url and str(args.get("objective") or "").strip() and not profile and not capability and not has_fields and not content_only and not query:
+        # 28/11: a page and an objective without fields is a guided read — what the schema and the tool description
+        # say (« for a page, pass url=… (+ objective) »); it raised « provide expected_fields » instead
+        content_only = True
     if not profile and not capability and not has_fields and not content_only and not query:
         raise ValueError(
             "provide expected_fields (structured extraction), content_only=true "

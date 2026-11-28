@@ -6,8 +6,9 @@ needed. The engine chooses its depth (direct request, static HTML, Scrapling, Ca
 request and the site; the agent describes what it wants, not how to get it.
 
 ## How to use it
-1. **Search / read / extract**: `walter_browse(query=… | url=…)`. Read a page: `content_only=true`. Structured
-   extraction: `objective`, `expected_fields`, `required_fields`, `min_records`.
+1. **Search / read / extract**: `walter_browse(query=… | url=…)`. Read a page: `content_only=true`, or a `url` with an
+   `objective` and no fields (a read guided by the objective). Structured extraction: `objective` + `expected_fields`,
+   `required_fields`, `min_records`.
 2. **Act signed in as {{owner.address}}**: `browser_session(site, session)` opens or refreshes a Camoufox session with
    their cookies, injected server-side (only metadata comes back); `browser_sites` lists the sites. Then drive it with
    `walter-browser -s <session> new|nav|snap|click|clickxy|ktype|shot|eval|upload|fetch|close`. If the site needs

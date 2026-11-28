@@ -10,8 +10,8 @@ describes what it wants, not how to get it.
 demand).
 
 **Tools**
-- Search, read, extract: `walter_browse(query=… | url=…)` (`content_only=true` to read a page; `objective`,
-  `expected_fields` to extract).
+- Search, read, extract: `walter_browse(query=… | url=…)` (`content_only=true` to read a page — a `url` with an
+  `objective` and no fields is read the same way, guided by the objective; `objective` + `expected_fields` to extract).
 - Act signed in: `browser_session(site)` (cookies injected server-side, metadata only returned; `browser_sites` lists
   the sites), then the local CLI `walter-browser -s <session> new|nav|snap|click|clickxy|ktype|shot|eval|upload|fetch|close`;
   call `browser_session` again when a login page appears. `engine="chromium"` when a site needs Chromium.
