@@ -1,0 +1,11 @@
+{
+ "base_sha": "2ed22842bb7e1eacadf509e199b21ae2aa0d758dcf63cf269d6a6d914bbe755c",
+ "changed": "SKILL.md",
+ "created_at": "2026-11-29T04:15:16.891733+00:00",
+ "domain": "models",
+ "kind": "patch",
+ "reason": "Adds a repeatable per-turn audit to the existing Router skill rather than creating a near-duplicate. The session traced Engine intake, Context planning and pack assembly, and gateway resolution across three services. It established the distinction between the optional preflight decision call and the main response call, and exposed two practical inspection failures: integer module-guide depth and truncated combined source output. [session walter/vm/2bb08740-7102-404e-a3c5-0aef21f9f010]",
+ "runtime": "learner",
+ "session_id": "walter/vm/2bb08740-7102-404e-a3c5-0aef21f9f010",
+ "target": "walter-model-router"
+}
