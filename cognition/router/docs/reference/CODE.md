@@ -662,8 +662,16 @@ exec" "$(dirname "$(readlink -f "$0")")/venv/bin/python3" "$0" "$@"  # sh: run o
 - `selection_plan(d: dict)` — 
 - `selection_check(plan: list[dict])` — True when every subscription route with quota left comes before every paid route (the owner's rule).
 - `log_selection(agent: str, task: str, d: dict, chosen: int | None, passed: list[dict], correlation: dict)` — 
+- `realtime_pick(task: str)` — The Router's choice for a live speech poste, with the routes of the fallback models the Router itself declares
 - `build_app()` — 
 - `add_agent(name: str, cred_file: str, ref: str='WALTER_LLM_TOKEN')` — New token for NAME (one per agent: rotates). cred_file = a DSH credentials YAML, or `env:FILE[:VAR]` = a
+
+## llm/realtime.py
+
+walter-llm — real-time speech sessions (Walter Realtime v1, 2026-11-29).
+
+- `provider_model(route: dict)` — The provider's model name of a declared live offer (`google-ai-studio/gemini-3.8-live` → `gemini-3.8-live`).
+- `candidates(pick: dict)` — Routes to try for the poste, in the Router's order: its pinned/best model on its route, then the models the
 
 ## llm/resolver.py
 

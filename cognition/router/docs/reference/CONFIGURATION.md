@@ -163,6 +163,12 @@ Inventaire exhaustif des affectations littérales MAJUSCULES au niveau module et
 | llm/gateway.py | `SIGNALS_TTL` | 60.0 |  |
 | llm/gateway.py | `ANTHROPIC_CACHE_POINTS` | [{"location": "message", "role": "system"}, {"index": -1, "location": "message"}] |  |
 | llm/gateway.py | `QUOTA_SWITCH` | 100.0 | same threshold as the Router's execution.routes (the provider's real limit), for the trace only |
+| llm/realtime.py | `TASK` | speech_to_speech |  |
+| llm/realtime.py | `IN_RATE` | 16000 |  |
+| llm/realtime.py | `OUT_RATE` | 24000 |  |
+| llm/realtime.py | `RESUME_BUFFER_S` | 4.0 |  |
+| llm/realtime.py | `SETUP_TIMEOUT_S` | 10.0 |  |
+| llm/realtime.py | `MAX_TOOLS` | 16 |  |
 | llm/resolver.py | `FLOOR` | 0.6 | below it an answer is « uncertain » (Walter Decision's calibration: choice confidence / noul distance) |
 | llm/resolver.py | `HAS_MIN` | 0.5 | a several-options answer « has » an option at this probability (the consumers' NEED_MIN) |
 | llm/structured.py | `OPENROUTER_DECISIONS` | https://openrouter.ai/api/alpha/decisions |  |
