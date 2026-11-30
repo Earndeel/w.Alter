@@ -1,159 +1,185 @@
-/* W.Alter — Portal v6. Organisation façon Codex : cadre extérieur (bande du haut + barre d'icônes) en noir pur,
-   espace de travail posé dessus en carte arrondie ; chaque couche superposée est un gris un peu plus clair
-   (#000 → l1 → l2 → l3), sans ombres. Contraste : #01B7FF. Cadres 2px : saisie et messages de Monsieur ; 1px ailleurs. */
+/* W.Alter — Portal v9 (2026-11-28, Monsieur : « copie l'interface actuelle de ChatGPT », captures à l'appui).
+   Barre d'icônes noire à gauche, espace de travail gris très foncé, barre latérale en carte grise arrondie posée
+   dedans. Aucun cadre de couleur : les surfaces se distinguent par le gris. Bleu = bouton Envoyer seulement.
+   Ancienne charte (noir pur + #01B7FF, cadres 2px) : /user/Lucas/backups/changes/2026-11-28-portal-chatgpt/. */
 :root{
-  --bg:#000;--l1:#0a0a0c;--l1s:#0c0c0f;--l2:#131316;--l3:#1a1a1e;--l4:#222227;
-  --blue:#01B7FF;--line:rgba(1,183,255,.55);--line-soft:rgba(1,183,255,.2);--edge:rgba(1,183,255,.32);--hover:var(--l2);
-  --fg:#f4f8fb;--text:#dce5ea;--muted:#8a979f;--faint:#56626a;--red:#ff5a6a;--green:#3ddc97;
-  --side:300px;--outer:10px;--r-frame:20px;--r-card:18px;--r-row:12px;
+  --bg:#000;--ws:#141414;--side-bg:#000;--l2:#212121;--l3:#2a2a2a;--l4:#303030;--sel:#353535;
+  --hair:rgba(255,255,255,.08);--hair2:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);
+  --blue:#2f7cf6;--fg:#ececec;--text:#e3e3e3;--muted:#9b9b9b;--faint:#6e6e6e;--red:#f25c5c;--green:#3ddc97;
+  --side:340px;--r-frame:16px;--r-card:16px;--r-row:10px;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
 }
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px/1.6 var(--sans);overflow:hidden;-webkit-font-smoothing:antialiased}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px/1.65 var(--sans);overflow:hidden;-webkit-font-smoothing:antialiased}
 button,textarea,input{font:inherit;color:inherit}
 button{cursor:pointer}
-a{color:var(--blue)}
+a{color:var(--fg)}
 [hidden]{display:none!important}
-.ico{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.ico{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:2px solid rgba(255,255,255,.45);outline-offset:2px}
 
-/* ───────── Ossature : un seul cadre arrondi, barre latérale + conversation ───────── */
-#app{display:grid;grid-template-columns:64px minmax(0,1fr);grid-template-rows:46px minmax(0,1fr);height:100%;width:100%;background:var(--bg)}
-#chrome{grid-column:1/3;grid-row:1;display:flex;align-items:center;padding:0 22px}
-#chrome .brand{font-size:20px}
-.rail-btn{display:flex;align-items:center;justify-content:center;width:42px;height:42px;margin-left:11px;border:1px solid transparent;border-radius:12px;background:none;color:var(--muted);flex:none;position:relative}
-.rail-btn:hover{background:var(--l2);color:var(--fg)}
-.rail-btn .ico{width:21px;height:21px}
-/* La barre commence sous l'arrondi de l'espace de travail, pour que l'onglet se raccorde à un bord droit. */
-#rail{grid-column:1;grid-row:2;display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:30px 0 14px;min-height:0;overflow:visible;z-index:2}
-#rail-panels,#rail-links{display:flex;flex-direction:column;gap:6px}
+/* ───────── Ossature : barre d'icônes | espace de travail ───────── */
+/* Bande noire de 44px en haut (28/11, capture de Codex) et de 44px en bas (« mets la même taille que la bande du haut », avec le modèle dedans) : rail et carte entre les deux. */
+#app{display:grid;grid-template-columns:58px minmax(0,1fr);grid-template-rows:44px minmax(0,1fr) 44px;height:100%;width:100%;background:var(--bg)}
+#chrome{display:none}
+#rail{grid-column:1;grid-row:2;display:flex;flex-direction:column;align-items:center;gap:8px;padding:4px 0 14px;min-height:0}
+#rail-panels,#rail-links{display:flex;flex-direction:column;align-items:center;gap:8px}
 .rail-spacer{flex:1}
-/* Icône ouverte = onglet : même gris que la surface qu'il touche, sans bordure, ouvert vers la droite
-   (il recouvre le bord de l'espace de travail), avec deux arrondis inversés au raccord. */
-.rail-btn.active{--tab:var(--l1s);width:54px;padding-right:12px;margin-right:-1px;border-color:transparent;
-  border-radius:12px 0 0 12px;background:var(--tab);color:var(--blue)}
-body.side-closed .rail-btn.active{--tab:var(--l1)}
-.rail-btn.active::before,.rail-btn.active::after{content:"";position:absolute;right:-1px;width:10px;height:11px;pointer-events:none}
-.rail-btn.active::before{top:-11px;background:radial-gradient(circle at 0 0,transparent 10px,var(--tab) 10.5px)}
-.rail-btn.active::after{bottom:-11px;background:radial-gradient(circle at 0 100%,transparent 10px,var(--tab) 10.5px)}
-#workspace{grid-column:2;grid-row:2;display:flex;min-height:0;min-width:0;margin:0 10px 10px 0;border:1px solid transparent;border-radius:var(--r-frame);background:var(--l1);overflow:hidden}
+.rail-btn{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border:0;border-radius:50%;background:none;color:#b4b4b4;flex:none}
+.rail-btn:hover{background:var(--l3);color:var(--fg)}
+.rail-btn.active{background:var(--l4);color:#fff}
+/* L'icône ouverte devient un onglet de la couleur de l'espace de travail (#0e0e0e, la surface « dessous »), raccordé à
+   son bord gauche (58px de rail comme ChatGPT, 1px de recouvrement) par deux arrondis inversés (Monsieur 28/11 : « c'est la couleur du
+   dessous qui doit être sélectionnée, pas celle de la barre latérale grise »). Le rail commence sous l'arrondi du coin. */
+@media (min-width:761px){
+  #rail{position:relative;z-index:3;padding-top:0}
+  /* first icon: the tab continues the workspace's top edge */
+  #rail-chat.active{border-top-left-radius:16px}
+  #rail-chat.active::before{display:none}
+  #app:has(#rail-chat.active) #workspace{border-top-left-radius:0}
+  .rail-btn.active{--tab:var(--ws);position:relative;align-self:flex-start;width:50px;margin-left:9px;justify-content:flex-start;
+    padding-left:9.5px;border-radius:12px 0 0 12px;background:var(--tab);color:#fff}
+  .rail-btn.active:hover{background:var(--tab)}
+  .rail-btn.active::before,.rail-btn.active::after{content:"";position:absolute;right:0;width:10px;height:10px;pointer-events:none}
+  .rail-btn.active::before{top:-10px;background:radial-gradient(circle at 0 0,transparent 9.5px,var(--tab) 10px)}
+  .rail-btn.active::after{bottom:-10px;background:radial-gradient(circle at 0 100%,transparent 9.5px,var(--tab) 10px)}
+}
+
+.rail-btn .ico{width:21px;height:21px}
+#workspace{grid-column:2;grid-row:2;display:flex;min-height:0;min-width:0;margin:0 6px 0 0;border-radius:var(--r-frame);background:var(--ws);overflow:hidden;position:relative}
 body.side-closed #sidebar{display:none}
+/* Mode flottant (ordinateur, comme ChatGPT) : volet replié, il apparaît
+   par-dessus la conversation au survol de la bande noire de gauche ; le bouton du volet n'existe que dans la carte
+   (masquer quand il est fixé, fixer quand il flotte), sur la ligne de « Rechercher ». La conversation garde la même place
+   volet replié ou fixé : le volet flottant ne la recouvre ni ne la déplace jamais. Monsieur 28/11. */
+#portal-toggle-side{display:none}
+@media (min-width:761px){
+  body.side-closed #main{margin-left:calc(var(--side) + 12px)}
+  body.side-closed.side-peek #sidebar{display:flex;position:absolute;z-index:20;top:0;bottom:0;left:0}
+  #sidebar .side-head{display:flex;align-items:center;gap:4px;height:auto;padding:0;margin:0 0 6px}
+  #sidebar .side-head .brand{display:none}
+  #sidebar #portal-toggle-side{display:flex;height:36px;min-width:36px;padding:0 6px}
+}
 
-#sidebar{width:var(--side);flex:none;display:flex;flex-direction:column;min-height:0;background:var(--l1s);border-right:1px solid var(--l2);padding:14px 12px 10px}
-.side-head{display:none;align-items:center;height:44px;padding:0 12px;flex:none}
-.brand{font-weight:650;font-size:22px;letter-spacing:-.2px;color:var(--fg)}
-.brand::first-letter{color:var(--blue)}
-.side-actions{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;flex:none}
+/* ───────── Barre latérale : carte grise ───────── */
+#sidebar{width:var(--side);flex:none;display:flex;flex-direction:column;min-height:0;margin:12px 0 12px 12px;background:var(--side-bg);
+  border:0;border-radius:var(--r-card);padding:10px 10px 10px}
+.side-head{display:none;align-items:center;gap:2px;height:48px;padding:0 4px 0 12px;flex:none}
+.side-head .brand{flex:1;min-width:0}
+.brand{font-weight:600;font-size:21px;letter-spacing:-.3px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-actions{display:flex;flex-direction:column;gap:1px;margin:2px 0 4px;flex:none}
 
-/* Lignes de la barre (Codex) : pastille arrondie ; l'ouverte = cadre bleu 1px */
 .tab,.list li,.side-search{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:42px;padding:0 12px;
-  border:1px solid transparent;border-radius:var(--r-row);background:none;color:var(--text);font-size:15.5px;text-align:left;cursor:pointer;min-width:0}
-.tab:hover,.list li:hover,.side-search:hover{background:var(--hover);color:var(--fg)}
-.tab.active,.list li.active{border-color:var(--blue);background:var(--l2);color:var(--fg)}
-.tab .ico,.side-search .ico{color:var(--muted)}
-.tab:hover .ico,.tab.active .ico,.side-search:focus-within .ico{color:var(--blue)}
-.side-search{cursor:text;color:var(--muted)}
-.side-search:focus-within{border-color:var(--line)}
+  border:0;border-radius:var(--r-row);background:none;color:var(--fg);font-size:15.5px;text-align:left;cursor:pointer;min-width:0}
+.tab:hover,.list li:hover{background:var(--hover)}
+.tab-new.active:not(:hover){background:none}
+.list li.active,.list li.active:hover{background:var(--sel)}
+.tab .ico{color:var(--fg)}
+.side-search{cursor:text;background:var(--l3)}
+.side-search .ico{color:var(--muted)}
 .side-search input{flex:1;min-width:0;background:none;border:0;outline:none;color:var(--fg);font-size:15.5px;height:40px;padding:0}
-.side-search input::placeholder{color:var(--text)}
-.side-search input:focus::placeholder{color:var(--faint)}
+.side-search input::placeholder{color:var(--muted)}
 .side-search input::-webkit-search-cancel-button{filter:invert(1) opacity(.5)}
 
-.tabs{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:12px;scrollbar-width:thin;scrollbar-color:rgba(1,183,255,.25) transparent}
+.tabs{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:12px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.14) transparent}
 .tab-group{margin-top:22px}
-.tab-title{color:var(--muted);font-size:15px;padding:0 12px 6px}
-.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
-.list li{padding-left:24px}
+.tab-title{color:var(--muted);font-size:15px;padding:0 12px 8px}
+.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
 .list .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.list .d{position:absolute;left:10px;width:7px;height:7px;border-radius:50%;flex:none}
-.list .d.busy{background:var(--blue);animation:pulse 1.2s infinite}
+.list .d{order:2;width:7px;height:7px;border-radius:50%;flex:none}
+.list .d.busy{background:var(--fg);animation:pulse 1.2s infinite}
 .list .d.appr{background:var(--red)}
-.list .ren{opacity:0;background:none;border:0;color:var(--muted);padding:3px 5px;margin-right:-4px;font-size:13px;border-radius:8px}
-.list .ren:hover{color:var(--blue)}
+.list .ren{order:3;opacity:0;background:none;border:0;color:var(--muted);padding:3px 6px;margin-right:-6px;font-size:13px;border-radius:8px}
+.list .ren:hover{color:var(--fg);background:var(--hover)}
 .list li:hover .ren,.list li.active .ren{opacity:1}
 .empty{color:var(--muted)!important;font-size:14px!important;cursor:default!important}
 .empty:hover{background:none!important}
 @media (min-width:761px){#panels-wrap,#links-wrap{display:none!important}}
 
-.side-foot{flex:none;border-top:1px solid var(--line-soft);padding:8px 0 0}
-.link-sec{display:none}
-.link{display:flex;align-items:center;gap:10px;min-height:38px;padding:0 12px;border-radius:var(--r-row);text-decoration:none;color:var(--muted);font-size:14.5px}
+.side-foot{flex:none;border-top:1px solid var(--hair);padding:8px 0 0}
+.link{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:var(--r-row);text-decoration:none;color:var(--fg);font-size:15px}
 .link::after{content:"↗";margin-left:auto;color:var(--faint)}
-.link:hover{color:var(--fg);background:var(--hover)}
-.link:hover::after{color:var(--blue)}
+.link:hover{background:var(--hover)}
 .link small{display:none}
+.link-sec{display:none}
 
 /* ───────── Conversation ───────── */
 #main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
-#topbar{display:flex;align-items:center;gap:10px;height:60px;padding:0 16px 0 28px;flex:none}
-.title{flex:0 1 auto;min-width:0;font-weight:600;font-size:16px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.busy-dot{width:8px;height:8px;border-radius:50%;background:var(--blue);animation:pulse 1.2s infinite;flex:none}
+/* Ordinateur : la barre du haut est posée dans la bande noire, au-dessus du rail et de la carte. */
+#topbar{display:flex;align-items:center;gap:2px;position:fixed;z-index:10;top:0;left:0;right:0;height:44px;padding:0 10px 0 18px;background:var(--bg)}
+#topbar .brand{font-size:17px;margin-right:12px}
+#topbar .icon-btn,#topbar .docs-btn{height:32px;min-width:32px;padding:0 6px;border-radius:8px}
+#topbar .ico{width:19px;height:19px}
+.title{flex:0 1 auto;min-width:0;padding:0 8px;font-weight:500;font-size:15px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-sep{width:1px;height:18px;background:var(--hair2);margin:0 8px 0 6px;flex:none}
+/* « Nouveau chat » est déjà dans la barre latérale : dans la bande du haut seulement quand elle est repliée. */
+.busy-dot{width:8px;height:8px;border-radius:50%;background:var(--fg);animation:pulse 1.2s infinite;flex:none}
 #topbar::after{content:"";flex:1;order:8}
 #topbar .docs-btn{order:9}
-.icon-btn,.docs-btn{display:flex;align-items:center;justify-content:center;gap:6px;height:38px;min-width:38px;padding:0 9px;border:1px solid transparent;border-radius:12px;background:none;color:var(--muted);flex:none}
-.icon-btn{display:none}
+.icon-btn,.docs-btn{display:flex;align-items:center;justify-content:center;gap:6px;height:38px;min-width:38px;padding:0 9px;border:0;border-radius:10px;background:none;color:#b4b4b4;flex:none}
+#menu-btn{display:none}
 .icon-btn:hover,.docs-btn:hover{background:var(--hover);color:var(--fg)}
-.docs-btn[aria-expanded="true"]{border-color:var(--blue);color:var(--blue)}
-.count{min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--blue);color:#000;font-size:11.5px;font-weight:700;line-height:19px;text-align:center}
-.banner{margin:0 24px 6px;padding:9px 16px;border:1px solid var(--red);border-radius:14px;color:var(--red);font-size:14px;flex:none}
-.banner.info{border-color:var(--blue);color:var(--blue)}
+.docs-btn[aria-expanded="true"]{background:none;color:var(--fg)}
+.count{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--l4);color:var(--fg);font-size:11.5px;font-weight:600;line-height:18px;text-align:center}
+.banner{margin:0 24px 6px;padding:9px 16px;border:1px solid rgba(242,92,92,.5);border-radius:14px;color:var(--red);font-size:14px;flex:none}
+.banner.info{border-color:var(--hair2);color:var(--text)}
 
 .stage{flex:1;min-height:0;display:flex;position:relative}
 #chat{flex:1;min-width:0;display:flex;flex-direction:column}
-#panel-view{flex:1;min-width:0;margin:0 12px 12px;border:1px solid var(--line-soft);border-radius:var(--r-card);overflow:hidden;background:#000}
+#panel-view{flex:1;min-width:0;margin:10px 12px 12px;border:1px solid var(--hair);border-radius:var(--r-card);overflow:hidden;background:#000}
 #panel-frame{width:100%;height:100%;border:0;background:#000;display:block}
 
-/* Volet Documents : carte flottante arrondie (comme « Outputs / Sources » de Codex) */
-#portal-inspector{width:330px;flex:none;align-self:flex-start;max-height:calc(100% - 12px);overflow-y:auto;margin:0 16px 0 0;
-  border:1px solid var(--edge);border-radius:var(--r-card);background:var(--l2);padding:6px 12px 12px}
+/* Volet Documents : carte grise flottante */
+#portal-inspector{width:330px;flex:none;align-self:flex-start;max-height:calc(100% - 20px);overflow-y:auto;margin:10px 10px 0 0;
+  border:1px solid var(--hair);border-radius:var(--r-card);background:var(--l2);padding:6px 10px 10px}
 .insp-head{display:flex;align-items:center;justify-content:space-between;height:44px;padding:0 6px;color:var(--fg);font-weight:600;font-size:15px}
 .icon-x{background:none;border:0;color:var(--muted);font-size:22px;line-height:1;width:32px;height:32px;border-radius:10px}
-.icon-x:hover{color:var(--blue);background:var(--l3)}
-.insp-sec{padding:12px 14px;margin-top:8px;border-radius:14px;background:var(--l3)}
-.insp-sec h2{margin:0 0 6px;font-size:15px;font-weight:500;color:var(--text)}
-.insp-sec p{margin:0;color:var(--faint);font-size:14px}
-.insp-sec a{display:block;padding:6px 10px;margin:0 -10px;border-radius:10px;font-size:14.5px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.insp-sec a:hover{background:var(--l4)}
+.icon-x:hover{color:var(--fg);background:var(--hover)}
+.insp-sec{padding:12px 14px;margin-top:12px;border-radius:12px;background:var(--l3)}
+.insp-sec h2{margin:0 0 6px;font-size:15px;font-weight:500;color:var(--fg)}
+.insp-sec p{margin:0;color:var(--muted);font-size:14px}
+.insp-sec a{display:block;padding:6px 10px;margin:0 -10px;border-radius:8px;font-size:14.5px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.insp-sec a:hover{background:var(--hover)}
 
-#messages{flex:1;overflow-y:auto;overflow-x:hidden;padding:8px 28px 8px;scroll-behavior:auto;scrollbar-width:thin;scrollbar-color:rgba(1,183,255,.25) transparent}
-#thread,.welcome,.working,#more{max-width:860px;margin:0 auto}
-.welcome{padding:20vh 0 0}
+#messages{flex:1;overflow-y:auto;overflow-x:hidden;padding:24px 28px 8px;scroll-behavior:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.14) transparent}
+#thread,.welcome,.working,#more{max-width:800px;margin:0 auto}
+.welcome{padding:20vh 0 0;text-align:center}
 .welcome-name{display:none}
-.welcome-tag{font-size:32px;font-weight:600;line-height:1.25;color:var(--fg);letter-spacing:-.4px}
-.welcome-tag::after{content:"";display:block;width:48px;height:2px;border-radius:2px;background:var(--blue);margin-top:20px}
+.welcome-tag{font-size:28px;font-weight:500;line-height:1.3;color:var(--fg);letter-spacing:-.3px}
 #more{display:block;margin-bottom:16px}
 .msg{display:flex;margin:22px 0}
 .msg.user{justify-content:flex-end}
 .bubble{min-width:0;overflow-wrap:anywhere;color:var(--text)}
-.msg.user .bubble{border:2px solid var(--blue);background:var(--l2);border-radius:24px;padding:11px 20px;max-width:min(80%,700px);white-space:pre-wrap;color:var(--fg);line-height:1.55}
-.msg.user.steer .bubble{border-style:dashed}
-.msg.assistant .bubble{max-width:100%;width:100%}
-.bubble.live::after{content:"▍";color:var(--blue);animation:pulse 1s infinite}
+.msg.user .bubble{background:var(--l4);border-radius:20px;padding:10px 18px;max-width:min(72%,620px);white-space:pre-wrap;color:var(--fg);line-height:1.55}
+.msg.user.steer .bubble{box-shadow:inset 0 0 0 1px var(--hair2);background:var(--l3)}
+.msg.assistant .bubble{max-width:100%;width:100%;font-size:16.5px;line-height:1.7}
+.bubble.live::after{content:"●";color:var(--fg);font-size:.8em;margin-left:2px;animation:pulse 1s infinite}
 .bubble>:first-child{margin-top:0}.bubble>:last-child{margin-bottom:0}
-.bubble p{margin:.7em 0}.bubble strong{color:var(--fg);font-weight:650}
-.bubble h1,.bubble h2,.bubble h3,.bubble h4{margin:1.1em 0 .4em;color:var(--fg);line-height:1.3}
-.bubble h1{font-size:1.35em}.bubble h2{font-size:1.18em}.bubble h3,.bubble h4{font-size:1.04em}
-.bubble ul,.bubble ol{margin:.5em 0;padding-left:1.4em}
-.bubble li{margin:.2em 0}
-.bubble li::marker{color:var(--blue)}
-.bubble blockquote{margin:.7em 0;padding:2px 16px;border-left:2px solid var(--blue);color:var(--muted)}
-.bubble hr{border:0;border-top:1px solid var(--line-soft);margin:1.1em 0}
-.bubble code{font-family:var(--mono);font-size:.86em;background:var(--l3);border:0;border-radius:7px;padding:1px 6px;color:var(--fg)}
-.bubble a{text-underline-offset:3px}
-.codeblock{margin:.8em 0;border:1px solid var(--line-soft);border-radius:14px;overflow:hidden;background:var(--l2)}
-.codehead{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;background:var(--l3);color:var(--muted);font-size:12.5px}
-.codehead button{background:none;border:1px solid var(--line-soft);color:var(--blue);border-radius:8px;font-size:12.5px;padding:2px 10px}
-.codehead button:hover{border-color:var(--blue)}
-.codeblock pre{margin:0;padding:14px;overflow-x:auto;font-family:var(--mono);font-size:13.5px;line-height:1.55}
+.bubble p{margin:.75em 0}.bubble strong{color:var(--fg);font-weight:600}
+.bubble h1,.bubble h2,.bubble h3,.bubble h4{margin:1.3em 0 .5em;color:var(--fg);line-height:1.3;font-weight:600}
+.bubble h1{font-size:1.45em}.bubble h2{font-size:1.25em}.bubble h3,.bubble h4{font-size:1.08em}
+.bubble ul,.bubble ol{margin:.5em 0;padding-left:1.5em}
+.bubble li{margin:.25em 0}
+.bubble li::marker{color:var(--muted)}
+.bubble blockquote{margin:.8em 0;padding:2px 16px;border-left:3px solid var(--hair2);color:var(--muted)}
+.bubble hr{border:0;border-top:1px solid var(--hair2);margin:1.4em 0}
+.bubble code{font-family:var(--mono);font-size:.86em;background:var(--l3);border:0;border-radius:6px;padding:2px 6px;color:var(--fg)}
+.bubble a{color:var(--fg);text-decoration:underline;text-decoration-color:rgba(255,255,255,.4);text-underline-offset:3px}
+.bubble a:hover{text-decoration-color:var(--fg)}
+.codeblock{margin:.9em 0;border:0;border-radius:16px;overflow:hidden;background:#171717}
+.codehead{display:flex;justify-content:space-between;align-items:center;padding:8px 16px;background:transparent;color:var(--muted);font-size:12.5px}
+.codehead button{background:none;border:0;color:var(--muted);border-radius:8px;font-size:12.5px;padding:3px 8px}
+.codehead button:hover{color:var(--fg);background:var(--hover)}
+.codeblock pre{margin:0;padding:2px 16px 16px;overflow-x:auto;font-family:var(--mono);font-size:13.5px;line-height:1.6}
 .codeblock pre code{background:none;border:0;padding:0;font-size:inherit}
-.tablewrap{overflow-x:auto;margin:.8em 0;border:1px solid var(--line-soft);border-radius:14px;background:var(--l2)}
-table{border-collapse:collapse;font-size:14.5px;width:100%}
-th,td{border-bottom:1px solid var(--line-soft);padding:8px 14px;text-align:left}
+.tablewrap{overflow-x:auto;margin:1em 0;border:0;background:none}
+table{border-collapse:collapse;font-size:15px;width:100%}
+th,td{border-bottom:1px solid var(--hair);padding:9px 14px 9px 0;text-align:left;vertical-align:top}
 tr:last-child td{border-bottom:0}
-th{color:var(--fg);font-weight:600;background:var(--l3);border-bottom-color:var(--line-soft)}
+th{color:var(--fg);font-weight:600;border-bottom-color:var(--hair2)}
 
-/* Actions de W.Alter : lignes discrètes (comme « Read files, ran commands »), détail au clic */
+/* Actions de W.Alter : lignes discrètes, détail au clic */
 .card{border:1px solid transparent;border-radius:14px;margin:2px 0;background:transparent}
 .card.tool>summary{list-style:none;padding:0 12px;min-height:36px;cursor:pointer;display:flex;align-items:center;gap:10px;min-width:0;border-radius:12px;color:var(--muted)}
 .card.tool>summary::before{content:"";width:16px;height:16px;flex:none;background:currentColor;opacity:.8;
@@ -161,81 +187,314 @@ th{color:var(--fg);font-weight:600;background:var(--l3);border-bottom-color:var(
           mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='4' width='17' height='16' rx='3'/%3E%3Cpath d='m8 10 3 2.5L8 15M13 15h3'/%3E%3C/svg%3E") center/contain no-repeat}
 .card.tool>summary::-webkit-details-marker{display:none}
 .card.tool>summary:hover{background:var(--hover);color:var(--text)}
-.card.tool[open]{background:var(--l2)}
-.card.tool[open]>summary:hover{background:var(--l3)}
+.card.tool[open]{background:#171717}
 .card .nm{font-size:14.5px;color:var(--text);flex:none}
 .card .ar{font-family:var(--mono);color:var(--faint);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
 .card .st{flex:none;font-size:13px;color:var(--muted)}
-.card .st.ok{color:var(--blue)}.card .st.ko{color:var(--red)}
+.card .st.ok{color:var(--muted)}.card .st.ko{color:var(--red)}
 .card pre{margin:0;padding:10px 14px 12px;font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;color:var(--muted)}
 .card.tool+.msg,.msg+.card.tool{margin-top:16px}
-.card.approval{border-color:var(--red);background:var(--l2);margin:14px 0;border-radius:var(--r-card)}
+.card.approval{border-color:rgba(242,92,92,.45);background:var(--l2);margin:14px 0;border-radius:var(--r-card)}
 .card.approval .body{padding:14px 18px;display:grid;gap:4px}
 .card.approval .body>div:first-child{color:var(--red);font-weight:600;font-size:14px}
-.card.approval .nm{font-family:var(--mono);color:var(--blue);font-size:13px}
+.card.approval .nm{font-family:var(--mono);color:var(--fg);font-size:13px}
 .card.approval .acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .card.approval .res{color:var(--muted);margin-top:6px;font-size:14px}
-.card.deliv{border-color:var(--edge);background:var(--l2);margin:14px 0;width:fit-content;max-width:100%;border-radius:var(--r-card)}
+.card.deliv{border-color:var(--hair);background:var(--l2);margin:14px 0;width:fit-content;max-width:100%;border-radius:var(--r-card)}
 .card.deliv a{display:flex;gap:10px;align-items:center;padding:12px 18px;text-decoration:none;color:var(--fg)}
-.card.deliv a:hover{color:var(--blue)}
+.card.deliv:hover{background:var(--l3)}
 .notice{color:var(--muted);font-size:14px;text-align:center;margin:12px 0}
 .endnote{color:var(--faint);font-size:13px;text-align:center;margin:10px 0}
 .working{display:flex;align-items:center;gap:10px;color:var(--muted);padding:12px 0;font-size:15px}
-.spinner{display:inline-block;width:13px;height:13px;border:2px solid var(--line-soft);border-top-color:var(--blue);border-radius:50%;animation:spin .8s linear infinite;flex:none}
+.spinner{display:inline-block;width:13px;height:13px;border:2px solid var(--hair2);border-top-color:var(--fg);border-radius:50%;animation:spin .8s linear infinite;flex:none}
 
-/* Saisie : grande carte arrondie, cadre 2px, bouton rond */
-#composer{display:flex;flex-direction:column;gap:6px;margin:8px auto 18px;width:calc(100% - 56px);max-width:860px;border:2px solid var(--blue);border-radius:26px;padding:16px 14px 12px 22px;background:var(--l2);flex:none}
-#input{width:100%;resize:none;background:none;border:0;outline:none;padding:0;min-height:26px;max-height:40vh;line-height:1.55;font-size:16px;color:var(--fg)}
+/* Saisie : pilule grise, bouton rond bleu */
+/* Saisie sur une ligne (capture de Monsieur 28/11) : texte à gauche, bouton rond à droite ; elle grandit en hauteur avec le texte. */
+#composer{display:flex;flex-direction:row;align-items:flex-end;gap:10px;margin:6px auto 18px;width:calc(100% - 56px);max-width:800px;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:9px 9px 9px 22px;background:var(--l3);flex:none;box-shadow:0 4px 24px rgba(0,0,0,.35)}
+#input{flex:1;width:auto;align-self:center;resize:none;background:none;border:0;outline:none;padding:5px 0;min-height:28px;max-height:40vh;line-height:1.55;font-size:16px;color:var(--fg)}
 #input::placeholder{color:var(--muted)}
-.composer-row{display:flex;align-items:center;gap:10px}
-.hint{flex:1;color:var(--faint);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.send{width:40px;height:40px;border-radius:50%;border:0;background:var(--blue);color:transparent;font-size:0;flex:none;position:relative}
-.send::before{content:"";position:absolute;inset:0;background:#000;
-  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/svg%3E") center/20px no-repeat;
-          mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/svg%3E") center/20px no-repeat}
+.composer-row{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none}
+#model-bar{grid-column:2;grid-row:3;display:flex;align-items:center;justify-content:flex-end;min-width:0;padding-right:24px;font-size:15px;color:var(--fg);white-space:nowrap;overflow:hidden}
+#model-name.auto{color:var(--muted)}
+.hint{display:none}
+.send{width:36px;height:36px;border-radius:50%;border:0;background:var(--blue);color:transparent;font-size:0;flex:none;position:relative}
+.send::before{content:"";position:absolute;inset:0;background:#fff;
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/svg%3E") center/19px no-repeat;
+          mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/svg%3E") center/19px no-repeat}
 .send.steer::before{-webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E");
           mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E")}
 .send:hover{filter:brightness(1.1)}
-.send:disabled{opacity:.5;cursor:default}
+.send:disabled{opacity:.4;cursor:default}
+/* Arrêter : rond clair avec un carré, comme ChatGPT pendant une réponse */
+#stop{width:36px;height:36px;padding:0;border:0;border-radius:50%;background:var(--fg);color:transparent;font-size:0;position:relative;flex:none}
+#stop::before{content:"";position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:2px;background:#0e0e0e}
+#stop:hover{background:#fff}
 
-.btn{border:1px solid var(--blue);background:transparent;border-radius:12px;padding:7px 16px;color:var(--blue);font-size:14.5px;font-weight:500}
+.btn{border:1px solid var(--hair2);background:transparent;border-radius:999px;padding:7px 16px;color:var(--fg);font-size:14.5px;font-weight:500}
 .btn:hover{background:var(--hover)}
-.btn.primary{background:var(--blue);color:#000;font-weight:600;border-color:var(--blue)}
-.btn.primary:hover{filter:brightness(1.08)}
-.btn.danger{border-color:var(--red);color:var(--red);border-radius:20px;height:40px}
-.btn.danger:hover{background:rgba(255,90,106,.1)}
+.btn.primary{background:var(--fg);color:#0e0e0e;font-weight:600;border-color:var(--fg)}
+.btn.primary:hover{background:#fff}
+.btn.danger{border-color:rgba(242,92,92,.5);color:var(--red)}
+.btn.danger:hover{background:rgba(242,92,92,.1)}
 .btn:disabled{opacity:.5;cursor:default}
-.btn.sm{padding:5px 12px;font-size:13.5px;border-radius:10px;height:auto}
+.btn.sm{padding:5px 14px;font-size:13.5px;height:auto}
 
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes pulse{50%{opacity:.35}}
 ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track{background:transparent}
-::-webkit-scrollbar-thumb{background:rgba(1,183,255,.22);border-radius:4px}::-webkit-scrollbar-thumb:hover{background:rgba(1,183,255,.4)}
-#scrim{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:20}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:4px}::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.22)}
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:20}
+
+/* Conversation vide (ordinateur) : la question d'accueil et la saisie au centre de l'écran, comme ChatGPT */
+@media (min-width:761px){
+  #chat:has(#welcome:not([hidden])){justify-content:center;padding-bottom:12vh}
+  #chat:has(#welcome:not([hidden])) #messages{flex:none;overflow:visible;padding-bottom:0}
+  #chat:has(#welcome:not([hidden])) .welcome{padding:0 0 26px}
+}
 
 /* Écran moyen : le volet Documents passe par-dessus la conversation */
 @media (max-width:1180px){
-  #portal-inspector{position:absolute;right:14px;top:0;z-index:5;width:min(330px,calc(100% - 28px))}
+  #portal-inspector{position:absolute;right:12px;top:12px;z-index:5;width:min(330px,calc(100% - 24px));max-height:calc(100% - 24px)}
+  :root{--side:290px}
 }
 
-/* Téléphone : plein écran, la barre latérale devient un tiroir arrondi */
+/* Téléphone : plein écran, la barre latérale devient un tiroir */
 @media (max-width:760px){
   #app{display:flex}
-  #chrome,#rail{display:none}
-  .side-head{display:flex}
-  #workspace{flex:1;margin:0;border:0;border-radius:0}
+  #rail{display:none}
+  #workspace{flex:1;margin:0;border-radius:0;box-shadow:none}
   body.side-closed #sidebar{display:flex}
-  #sidebar{position:fixed;z-index:30;left:8px;top:8px;bottom:8px;width:min(84vw,320px);background:var(--l1s);border:1px solid var(--l2);border-radius:var(--r-frame);
-    padding:max(10px,env(safe-area-inset-top)) 10px max(10px,env(safe-area-inset-bottom));transform:translateX(calc(-100% - 16px));transition:transform .22s}
+  #sidebar{position:fixed;z-index:30;left:0;top:0;bottom:0;margin:0;width:min(84vw,330px);border-radius:0 var(--r-card) var(--r-card) 0;border-left:0;
+    padding:max(10px,env(safe-area-inset-top)) 10px max(10px,env(safe-area-inset-bottom));transform:translateX(-102%);transition:transform .22s}
   body.drawer #sidebar{transform:none}
   .list .ren{opacity:1}
-  #topbar{padding:env(safe-area-inset-top) 8px 0;height:calc(56px + env(safe-area-inset-top))}
-  .icon-btn{display:flex}
+  #topbar{position:static;flex:none;background:none;padding:env(safe-area-inset-top) 8px 0;height:calc(54px + env(safe-area-inset-top))}
+  #topbar .icon-btn,#topbar .docs-btn{height:38px;min-width:38px;padding:0 9px;border-radius:10px}
+  #topbar .ico{width:20px;height:20px}
+  .side-head{display:flex}
+  #menu-btn{display:flex}
+  .top-only{display:none!important}
+  #portal-new-top{order:10}
+  #title{text-align:center;flex:1;order:5;font-size:16px}
+  #topbar::after{display:none}
   #messages{padding:4px 16px 6px}
-  .welcome{padding-top:10vh}
-  .welcome-tag{font-size:26px}
-  #composer{width:calc(100% - 20px);margin:4px auto max(10px,env(safe-area-inset-bottom));border-radius:24px;padding:14px 10px 10px 18px}
-  .hint{visibility:hidden}
-  .msg.user .bubble{max-width:88%}
+  #portal-inspector{margin:0}
+  .welcome{padding-top:22vh}
+  .welcome-tag{font-size:24px}
+  #composer{width:calc(100% - 20px);margin:4px auto max(10px,env(safe-area-inset-bottom));border-radius:24px;padding:8px 8px 8px 18px}
+  #model-bar{display:none}
+  .msg.user .bubble{max-width:85%}
   #panel-view{margin:0;border-radius:0;border-left:0;border-right:0}
 }
+
+/* Monsieur 28/11 : « Nouveau chat » seulement dans la bande du haut (le bouton du volet reste pour app.js, caché) ;
+   icônes de la bande du haut directement sur le noir, sans bulle grise ; compteur des documents sans pastille. */
+.side-actions{display:none}
+#sidebar .side-head #portal-search-btn,#sidebar .side-head .side-search{flex:1;min-width:0;width:auto}
+#topbar .icon-btn:hover,#topbar .docs-btn:hover{background:none;color:#fff}
+#topbar .count{background:none;min-width:0;padding:0;color:var(--muted)}
+@media (max-width:760px){
+  #sidebar .side-head{flex-wrap:wrap;height:auto;padding:0;margin:0 0 6px}
+  #sidebar .side-head .brand{flex:1 0 100%;height:48px;line-height:48px;padding-left:12px}
+}
+
+/* Documents (Monsieur 28/11) : pas de titre ni de compteur, pas de carte autour ; les blocs Livrables / Sources
+   sont en noir profond directement sur le fond de la conversation. */
+#portal-inspector{border:0;background:none;padding:0;border-radius:0}
+#portal-inspector .insp-sec{background:var(--bg)}
+#portal-inspector .insp-sec:first-child{margin-top:0}
+@media (max-width:1180px){#portal-inspector{background:var(--ws);padding:0 0 8px}}
+
+/* Défilement (Monsieur 28/11) : une seule barre de défilement, tout à droite de la zone, même avec Documents ouvert
+   (le volet se pose par-dessus, la conversation lui laisse la place) ; le texte glisse derrière la saisie, qui flotte
+   en bas avec un fondu, au lieu d'être coupé net. --composer-h est tenu à jour par portal.js. */
+@media (min-width:761px){
+  #chat{position:relative}
+  #messages{padding-bottom:calc(var(--composer-h,64px) + 44px);padding-right:calc(28px + var(--insp,0px))}
+  #composer{position:absolute;z-index:3;bottom:18px;left:28px;right:calc(28px + var(--insp,0px));width:auto;margin:0 auto}
+  #chat::after{content:"";position:absolute;z-index:2;left:0;right:10px;bottom:0;height:calc(var(--composer-h,64px) + 52px);
+    background:linear-gradient(to bottom,transparent,var(--ws) 34px);pointer-events:none}
+  #chat:has(#welcome:not([hidden])) #composer{position:static;width:calc(100% - 56px);margin:6px auto 18px}
+  #chat:has(#welcome:not([hidden]))::after{display:none}
+}
+@media (min-width:1181px){
+  #portal-inspector{position:absolute;z-index:5;right:12px;top:12px;margin:0;max-height:calc(100% - 24px)}
+  .stage:has(#portal-inspector:not([hidden])){--insp:344px}
+}
+@media (min-width:761px){
+  #chat:has(#welcome:not([hidden])){padding-right:var(--insp,0px)}
+  #chat:has(#welcome:not([hidden])) #messages{padding-right:28px}
+}
+
+/* Cartes latérales (barre latérale, blocs Documents) : 12 px partout, avec les bords de la zone et entre elles. Monsieur 28/11. */
+
+/* Étapes de la conversation (comme ChatGPT, Monsieur 28/11) : un tiret par message de Monsieur, à gauche de la
+   conversation ; l'étape lue est plus claire ; au survol, les tirets s'allongent
+   progressivement autour de la souris (le plus proche en blanc) ; aperçu (question + début de la réponse) ; clic = y aller.
+   La conversation garde 52 px de chaque côté pour que les tirets ne touchent jamais le texte. */
+#portal-steps,#portal-step-preview{display:none}
+@media (min-width:761px){
+  #messages{padding-left:52px;padding-right:calc(52px + var(--insp,0px))}
+  #composer{left:52px;right:calc(52px + var(--insp,0px))}
+  #chat:has(#welcome:not([hidden])) #messages{padding-right:52px}
+  #portal-steps{display:flex;flex-direction:column;align-items:flex-start;position:absolute;z-index:4;left:12px;top:50%;
+    transform:translateY(-50%);max-height:62%;overflow:hidden;padding:4px 0}
+  #portal-steps[hidden]{display:none}
+  .step{display:block;flex:none;width:30px;height:10px;padding:0;border:0;background:none;cursor:pointer;position:relative}
+  .step::before{content:"";position:absolute;left:0;top:4px;height:2px;width:var(--w,12px);border-radius:1px;background:rgba(255,255,255,.26);
+    transition:background .15s ease-out,width .18s ease-out}
+  .step.current::before{background:rgba(255,255,255,.62)}
+  .step.hot::before{background:#fff}
+  #portal-step-preview{position:absolute;z-index:6;left:48px;width:min(400px,calc(100% - 70px));padding:12px 16px 13px;
+    background:var(--l3);border:1px solid var(--hair);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.45);pointer-events:none}
+  #portal-step-preview:not([hidden]){display:block}
+  .sp-q{font-size:15px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sp-a{margin-top:6px;color:var(--muted);font-size:14.5px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  .sp-a b,.sp-a strong{color:#d0d0d0;font-weight:600}
+  .sp-a a{color:inherit;text-decoration:none}
+}
+@media (min-width:761px){#chat:has(#welcome:not([hidden])) #composer{width:calc(100% - 104px)}}
+
+/* Travail de W.Alter regroupé par échange (portal.js groupWork) : une ligne discrète, dépliable avec une ouverture
+   en douceur ; ouvert et animé pendant le tour, refermé à la fin. Monsieur 28/11. */
+.work{margin:10px 0 16px}
+.work-sum{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:4px 0;border:0;background:none;color:var(--muted);
+  font-size:14.5px;cursor:pointer;text-align:left}
+.work-sum:hover{color:var(--fg)}
+.work-txt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.work-sum .chev{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .22s ease}
+.work.open .work-sum .chev{transform:rotate(90deg)}
+.work-sum .spinner{display:none;width:12px;height:12px}
+.work.live .work-sum .spinner{display:inline-block}
+.work-body{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s ease}
+.work.open .work-body{grid-template-rows:1fr}
+.work-in{overflow:hidden;min-height:0;margin-left:2px;padding-left:0;opacity:0;transition:opacity .25s ease}
+.work.open .work-in{opacity:1}
+.work-in>:first-child{margin-top:8px}
+.work-in .msg{margin:10px 0}
+.work-in .msg.assistant .bubble{color:var(--muted);font-size:15px;line-height:1.6}
+#messages:has(.work.live) #working{display:none}
+
+/* Réflexion du modèle + arborescence réflexion → actions dans le groupe de travail (Monsieur 28/11).
+   Nœud = réflexion (point plein) ou message intermédiaire (point creux) ; appels en dessous (niveau 1), appels faits
+   depuis une cellule Python au niveau 2 ; traits dessinés en dégradés d'un seul pseudo-élément. */
+.work-in{--tl:#3a3a3a}
+.think{position:relative;padding:6px 0 6px 22px;color:#a3a3a3;font-size:14px;line-height:1.55}
+.think::before{content:"";position:absolute;left:0;top:13px;width:7px;height:7px;border-radius:50%;background:#6b6b6b}
+.think.live::before{background:#cfcfcf;animation:think-pulse 1.2s ease-in-out infinite}
+@keyframes think-pulse{50%{opacity:.35}}
+.think-body p{margin:0 0 6px}
+.think-body p:last-child{margin-bottom:0}
+.think-body strong{color:#d6d6d6;font-weight:600}
+.think.live .think-body{font-style:italic}
+.work:not(.live) .think:not(.full) .think-body{max-height:4.7em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent);mask-image:linear-gradient(#000 55%,transparent)}
+.work:not(.live) .think.long{cursor:pointer}
+.work-in .msg.assistant{position:relative;padding-left:22px}
+.work-in .msg.assistant::before{content:"";position:absolute;left:0;top:11px;width:7px;height:7px;border-radius:50%;border:1px solid #6b6b6b;box-sizing:border-box}
+.work-in .tw-node::after{content:"";position:absolute;left:3px;top:24px;bottom:0;border-left:1px solid var(--tl)}
+.work-in .card.tool{position:relative;margin:0}
+.work-in .card.tool.tw-1{margin-left:22px}
+.work-in .card.tool.tw-2{margin-left:63px}
+.work-in .card.tool.tw-1::before,.work-in .card.tool.tw-2::before{content:"";position:absolute;top:0;bottom:0;pointer-events:none;
+  background:linear-gradient(var(--tl),var(--tl)) var(--x,0) 0/1px var(--vh,100%) no-repeat,
+             linear-gradient(var(--tl),var(--tl)) var(--x,0) 18px/12px 1px no-repeat,
+             linear-gradient(var(--tl),var(--tl)) 0 0/var(--cw,0px) 100% no-repeat}
+.work-in .card.tool.tw-1::before{left:-19px;width:12px}
+.work-in .card.tool.tw-2::before{left:-60px;width:53px;--x:41px}
+.work-in .card.tool.tw-end::before{--vh:19px}
+.work-in .card.tool.tw-cont::before{--cw:1px}
+
+/* Choix du modèle (Monsieur 29/11) : la bande du bas (ordinateur) ou la puce de la saisie (téléphone) ouvre
+   le menu Auto / GPT web ; GPT web = le message part tel quel à ChatGPT. */
+#model-name{background:none;border:0;padding:4px 8px;margin:-4px -8px;border-radius:8px;font:inherit;color:inherit;cursor:pointer}
+#model-name:hover{background:var(--hover)}
+#model-name.auto{color:var(--muted)}
+#model-name.web::after,.route-chip.web::after{content:"";display:inline-block;width:6px;height:6px;margin-left:7px;border-radius:50%;background:var(--green);vertical-align:2px}
+.route-chip{display:none;margin-right:auto;background:var(--l3);border:0;border-radius:999px;padding:5px 12px;font:inherit;font-size:13.5px;color:var(--muted);cursor:pointer}
+.route-chip.web{color:var(--fg)}
+#model-menu{position:fixed;z-index:60;min-width:260px;max-width:calc(100vw - 16px);padding:6px;background:var(--l2);border:1px solid var(--hair2);border-radius:14px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+#model-menu[hidden]{display:none}
+#model-menu button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:9px 12px 9px 34px;position:relative;background:none;border:0;border-radius:10px;color:var(--fg);font:inherit;text-align:left;cursor:pointer}
+#model-menu button:hover,#model-menu button:focus-visible{background:var(--hover);outline:none}
+#model-menu button[aria-checked="true"]::before{content:"✓";position:absolute;left:12px;top:9px;color:var(--fg)}
+#model-menu .mm-t{font-size:15px}
+#model-menu .mm-d{font-size:12.5px;color:var(--muted)}
+/* réponse GPT web : images en place, petite mention de la provenance */
+.bubble .md-img{display:inline-block;max-width:100%;margin:6px 0}
+.bubble .md-img img{display:block;max-width:min(100%,520px);max-height:520px;border-radius:12px}
+.msg.assistant.via-web .bubble::before{content:"ChatGPT";display:block;font-size:12.5px;color:var(--faint);margin-bottom:4px;letter-spacing:.02em}
+@media (max-width:760px){
+  .route-chip{display:inline-block}
+}
+/* GPT web: the reply as ChatGPT shows it, in its frame */
+.msg.rich .bubble{line-height:normal}
+.bubble .rich-frame{display:block;width:100%;height:240px;border:0;background:transparent;color-scheme:dark}
+/* GPT web interactif (29/11/2026) : réponse écrite en direct, visionneuse, carte réelle, sources */
+.live-prog{color:var(--muted);animation:livep 1.6s ease-in-out infinite}
+@keyframes livep{50%{opacity:.45}}
+.msg.rich-pending{height:0;overflow:hidden;margin:0;padding:0}
+.rich-wrap{position:relative}
+.rich-map{position:absolute;overflow:hidden;background:#e8eaed;z-index:2;border-radius:16px}
+.rich-map:not(.ready){background:transparent;pointer-events:none}
+.rich-map .map-area{position:absolute;inset:0;background:#e8eaed;border-radius:inherit}
+.rich-map:not(.ready) .map-area{visibility:hidden}
+.rich-map.full{position:fixed;inset:0;border-radius:0;z-index:60}
+.map-full{position:absolute;right:10px;bottom:10px;z-index:1000;width:34px;height:34px;border-radius:10px;border:0;
+  background:#fff;color:#1f1f1f;display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.map-full:hover{background:#f1f3f4}
+.rich-map .leaflet-container{background:#e8eaed;font:13px/1.4 var(--sans)}
+.rich-map .leaflet-bar a{background:#212121;color:var(--fg);border-color:var(--hair2)}
+.rich-map .leaflet-bar a:hover{background:var(--l4)}
+.rich-map .leaflet-control-attribution{background:rgba(0,0,0,.55);color:var(--faint)}
+.rich-map .leaflet-control-attribution a{color:var(--muted)}
+.rich-map .osm-dark{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.6)}
+.rich-map .leaflet-marker-icon.map-pin{display:flex!important;align-items:center;gap:6px;white-space:nowrap;width:auto!important;height:auto!important}
+.map-pin .dot{display:block;width:18px;height:18px;flex:none;border-radius:50%;background:var(--blue);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.map-pin .tag{background:#fff;color:#1f1f1f;padding:3px 8px;border-radius:8px;font-weight:600;font-size:12.5px;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.map-pin .tag b{color:#b06000;font-weight:600}
+.rich-map .leaflet-popup-content-wrapper,.rich-map .leaflet-popup-tip{background:#fff;color:#1f1f1f}
+.map-pop{display:flex;flex-direction:column;gap:4px}
+.map-pop span{color:#b06000}
+.map-pop a{color:#1a73e8;text-decoration:none}
+.viewer{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.9);display:flex;align-items:center;justify-content:center;touch-action:pan-y}
+.viewer[hidden]{display:none}
+.viewer figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:10px;max-width:92vw}
+.viewer img{display:block;width:min(92vw,80vh);height:auto;max-height:84vh;object-fit:contain;border-radius:12px;background:#111}
+.viewer figcaption{color:var(--muted);font-size:14px;text-align:center}
+.viewer figcaption:empty{display:none}
+.viewer button{position:absolute;border:0;background:rgba(255,255,255,.1);color:#fff;width:44px;height:44px;border-radius:50%;font-size:26px;line-height:1;display:grid;place-items:center}
+.viewer button:hover{background:rgba(255,255,255,.2)}
+.vw-close{top:16px;right:16px}
+.vw-prev{left:16px;top:50%;transform:translateY(-50%)}
+.vw-next{right:16px;top:50%;transform:translateY(-50%)}
+.viewer.single .vw-prev,.viewer.single .vw-next{display:none}
+.vw-count{position:absolute;top:26px;left:50%;transform:translateX(-50%);color:var(--muted);font-size:13px}
+@media (max-width:640px){.vw-prev,.vw-next{top:auto;bottom:20px;transform:none}.vw-prev{left:calc(50% - 60px)}.vw-next{right:calc(50% - 60px)}}
+.src-pop{position:fixed;z-index:70;width:min(360px,calc(100vw - 16px));max-height:min(420px,70vh);overflow:auto;background:#212121;
+  border:1px solid var(--hair2);border-radius:16px;box-shadow:0 10px 32px rgba(0,0,0,.55);padding:6px}
+.src-pop[hidden]{display:none}
+.src-pop:focus{outline:none}
+.src-pop.sheet{left:0;right:0;bottom:0;top:auto;width:100%;max-height:70vh;border-radius:18px 18px 0 0;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+.src-head{color:var(--muted);font-size:13px;padding:6px 10px 4px}
+.src-item{display:block;padding:9px 10px;border-radius:10px;text-decoration:none;color:var(--fg)}
+a.src-item:hover{background:var(--hover)}
+.src-site{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12.5px}
+.src-site img{width:16px;height:16px;border-radius:4px}
+.src-title{font-weight:600;font-size:14px;line-height:1.35;margin-top:3px}
+.src-sub{font-size:13.5px;line-height:1.35;margin-top:2px}
+.src-snip{color:var(--muted);font-size:13px;line-height:1.4;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* Google Maps (owner 2026-11-30): light map, same pins, light info bubble, rounded, no zoom buttons */
+.map-pin.gm{position:absolute;display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;z-index:1}
+.map-pin.gm:hover{z-index:2}
+.rich-map .gm-style{font:13px/1.4 var(--sans)}
+.rich-map .gm-style .gm-style-iw-c{background:#fff;color:#1f1f1f;padding:12px 14px!important;border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.25)}
+.rich-map .gm-style .gm-style-iw-d{overflow:auto!important;color:#1f1f1f}
+.rich-map .gm-style .gm-style-iw-tc::after{background:#fff}
+.rich-map .gm-style .gm-style-iw-chr{position:absolute;top:0;right:0}
+.rich-map .gm-style .gm-style-iw-chr button{opacity:.7}
+/* Monsieur 2026-11-30: no grey credit bar (Google logo kept) */
+.rich-map .gm-style .gm-style-cc{display:none!important}
+/* the map's GPU tiles ignore overflow+radius: clip them (Monsieur 2026-11-30: rounded corners) */
+.rich-map{clip-path:inset(0 round 16px)}
+.rich-map.full{clip-path:none}
+.map-pop strong{color:#1f1f1f}

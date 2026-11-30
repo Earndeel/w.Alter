@@ -39,6 +39,29 @@ from .api import ApiError, EngineApi, ensure_token, same
 
 log = logging.getLogger("walter_engine.server")
 UI = Path(__file__).parent / "ui"
+_MAPS: dict = {}
+
+
+def maps_key() -> str:
+    """The Portal's Google Maps browser key (owner 2026-11-30: GPT web maps on Google Maps; grant `google-maps`, reader
+    engine, restricted by Google to the Maps JavaScript API and the Portal's sites). Read through Walter Secrets, kept an
+    hour (a failed read is retried after 5 min); '' when not granted: the Portal then draws its OpenStreetMap map."""
+    hit = _MAPS.get("k")
+    if hit and time.time() - hit[0] < (3600 if hit[1] else 300):
+        return hit[1]
+    value = ""
+    try:
+        import subprocess
+        import sys
+        root = subprocess.run(["walter", "path", "secrets"], capture_output=True, text=True, timeout=30).stdout.strip()
+        if root and root not in sys.path:
+            sys.path.insert(0, root)
+        from walter_secrets import grants   # audits grant, field and reader, never the value
+        value = grants.env_value("GOOGLE_MAPS_BROWSER_KEY", "engine") or ""
+    except Exception:  # noqa: BLE001
+        value = ""
+    _MAPS["k"] = (time.time(), value)
+    return value
 MAX_BODY = 1 << 20
 COOKIE_PREFIXES = ("walter-auth-", "dsh-auth-")     # dsh-auth-: cookies minted before the switch (same secret)
 WEB_OPS = {"health", "session.open", "session.list", "turn.submit", "turn.queue", "turn.steer", "turn.result",
@@ -122,8 +145,9 @@ def api_app(api: EngineApi, token: str) -> Starlette:
             if not authorised(request):
                 raise ApiError(401, "unauthorised")
             body = await _json(request)
-            if body.get("op") in ("session.history", "session.rename"):
-                raise ApiError(400, "unknown_op")          # web-only additions
+            if body.get("op") == "session.rename":
+                raise ApiError(400, "unknown_op")          # web-only addition (session.history: read-only, also the
+                                                           # voice door's opening context, 29/11)
             return JSONResponse(await api.op(body), headers={"Cache-Control": "no-store"})
         except Exception as e:  # noqa: BLE001
             return err(e)
@@ -319,7 +343,8 @@ def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) ->
         return JSONResponse({"name": settings.web_name, "tagline": settings.web_tagline,
                              "panels": [{"id": p["id"], "label": p.get("label") or p["id"], "path": p["path"]} for p in panels],
                              "links": [{k: v for k, v in link.items() if k in ("id", "label", "description", "url", "section",
-                                                                                 "section_label")} for link in settings.links]},
+                                                                                 "section_label")} for link in settings.links],
+                             **({"maps": {"google": key}} if (key := await asyncio.to_thread(maps_key)) else {})},
                             headers={"Cache-Control": "no-store"})
 
     async def v1(request: Request):
@@ -361,8 +386,14 @@ def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) ->
         if not row or Path(row["path"]).name != request.path_params["name"] or not Path(row["path"]).is_file():
             return PlainTextResponse("not found", 404)
         mime = mimetypes.guess_type(row["path"])[0] or "application/octet-stream"
-        return FileResponse(row["path"], media_type=mime, headers={"Cache-Control": "no-store",
-                                                                   "Content-Disposition": f'inline; filename="{Path(row["path"]).name}"'})
+        headers = {"Cache-Control": "no-store", "Content-Disposition": f'inline; filename="{Path(row["path"]).name}"'}
+        if mime == "text/html" and Path(row["path"]).is_relative_to(engine.s.state / "gpt-web"):
+            # a ChatGPT reply frozen by Browse (2026-11-29): shown in the Portal, never run (no script, no form, no
+            # request out of the engine), even when opened on its own
+            headers["Content-Security-Policy"] = ("sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; "
+                                                  "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+                                                  "font-src data:; base-uri 'none'; form-action 'none'")
+        return FileResponse(row["path"], media_type=mime, headers=headers)
 
     def panel_route(p: dict):
         base = p["upstream"].rstrip("/")

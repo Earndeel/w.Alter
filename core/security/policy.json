@@ -73,7 +73,8 @@
     "record": [
       "mcp__walter__task_create",
       "mcp__walter__walter_plans",
-      "mcp__walter__devboard_correct"
+      "mcp__walter__devboard_correct",
+      "mcp__walter__voice_call"
     ],
     "write_local": [
       "write",

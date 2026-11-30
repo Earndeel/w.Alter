@@ -19,6 +19,9 @@ export function inline(src) {
   const stash = [];
   const put = (h) => '\u0000' + (stash.push(h) - 1) + '\u0000';
   let s = String(src).replace(/`([^`\n]+)`/g, (m, c) => put('<code>' + esc(c) + '</code>'));
+  // images served by the engine only (/files/…): a GPT web answer shows its pictures in place, never a hot-link
+  s = s.replace(/!\[([^\]\n]*)\]\((\/files\/[A-Za-z0-9]+\/[\w.%-]+)\)/g, (m, alt, url) =>
+    put('<a class="md-img" href="' + url + '" target="_blank" rel="noopener"><img src="' + url + '" alt="' + esc(alt) + '" loading="lazy"></a>'));
   s = esc(s);
   s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, label, url) =>
     put('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + emph(label) + '</a>'));
@@ -140,9 +143,9 @@ function main() {
     sessions: [], sid: null, busy: false, lastSeq: 0, firstSeq: 0,
     es: null, esTries: 0, esTimer: null,
     tools: new Map(), approvals: new Map(), pending: new Map(), // request_id -> session_id
-    live: null, liveText: '', liveRaf: 0, panel: null, opening: 0,
+    live: null, liveText: '', liveRaf: 0, think: null, thinkText: '', thinkRaf: 0, panel: null, opening: 0,
   };
-  const EVENT_TYPES = ['turn.started', 'turn.ended', 'message.user', 'message.delta', 'message.assistant',
+  const EVENT_TYPES = ['turn.started', 'turn.ended', 'message.user', 'message.delta', 'message.live', 'reasoning.delta', 'message.assistant',
     'tool.called', 'tool.result', 'notice', 'approval.requested', 'approval.answered', 'deliverable', 'session.title'];
 
   /* API */
@@ -182,6 +185,310 @@ function main() {
     if (html != null) b.innerHTML = html; // html toujours issu de renderMarkdown/esc
     m.appendChild(b);
     return [m, b];
+  }
+  // A frozen ChatGPT reply (GPT web): its own page in an inert frame (sandbox without scripts; the engine also serves
+  // it with a CSP sandbox), as tall as its content, followed as it lays out (fonts, images). The Portal makes it
+  // interactive from outside (owner 2026-11-29, « la carte n'est pas interactive… quand je clique sur les images elles
+  // grossissent pas »): images open in a viewer, each map becomes a real map with its places, each citation pill
+  // lists its sources. The page itself never runs code; what it carries (places, sources) is read as text.
+  function richFrame(url, onReady) {
+    const wrap = el('div', 'rich-wrap');
+    const f = document.createElement('iframe');
+    f.className = 'rich-frame'; f.loading = 'lazy'; f.title = 'Réponse de ChatGPT';
+    f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+    f.src = url;
+    wrap.appendChild(f);
+    f.addEventListener('load', () => {
+      let doc; try { doc = f.contentDocument; } catch (e) { return; }
+      if (!doc || !doc.documentElement) return;
+      const maps = [];
+      const place = () => maps.forEach(m => m.place());
+      const fit = () => { const h = Math.ceil(doc.documentElement.scrollHeight); if (h && Math.abs(h - f.offsetHeight) > 1) f.style.height = h + 'px'; place(); };
+      fit();
+      try { new ResizeObserver(fit).observe(doc.body || doc.documentElement); } catch (e) { }
+      doc.querySelectorAll('img').forEach(i => { if (!i.complete) i.addEventListener('load', fit, { once: true }); });
+      try { richClicks(doc, f); } catch (e) { }
+      doc.querySelectorAll('[data-wc-map]').forEach(box => { try { const m = richMap(box, wrap); if (m) maps.push(m); } catch (e) { } });
+      place();
+      if (onReady) onReady();
+    }, { once: true });
+    return wrap;
+  }
+  const json = (s) => { try { return JSON.parse(s); } catch (e) { return null; } };
+  const safeHref = (h) => (typeof h === 'string' && /^https?:\/\/[^\s"'<>]+$/i.test(h)) ? h : '';
+
+  /* clicks in the frozen page: what lies under the pointer, whatever covers it (ChatGPT lays an empty overlay on its
+     place cards): a citation pill lists its sources, an image opens in the viewer */
+  function richClicks(doc, frame) {
+    const isPic = (i) => i.tagName === 'IMG' && !i.closest('[data-wc-map],[data-wc-src]') &&
+      /^(\/files\/|data:image\/)/.test(i.getAttribute('src') || '') && Math.min(i.offsetWidth, i.offsetHeight) >= 48;
+    const under = (e) => {
+      const stack = doc.elementsFromPoint(e.clientX, e.clientY);
+      const pill = stack.map(n => n.closest && n.closest('[data-wc-src]')).find(Boolean);
+      if (pill) return { pill };
+      const a = stack.find(n => n.closest && n.closest('a[href]'));
+      const pic = stack.find(isPic);
+      // a link above the image keeps its link (a card's title), an image alone or under an overlay opens the viewer
+      if (pic && (!a || a === pic || a.contains(pic) || !a.closest('a[href]').textContent.trim())) return { pic };
+      return {};
+    };
+    doc.addEventListener('click', (e) => {
+      const u = under(e);
+      if (u.pill) {
+        const list = json(u.pill.getAttribute('data-wc-src'));
+        if (!Array.isArray(list) || !list.length) return;
+        e.preventDefault(); e.stopPropagation(); sources(list, u.pill, frame);
+      } else if (u.pic) {
+        e.preventDefault(); e.stopPropagation();
+        const list = [...doc.querySelectorAll('img')].filter(isPic);
+        const srcs = [...new Set(list.map(x => x.getAttribute('src')))];
+        viewer(srcs.map(s => ({ src: s, alt: (list.find(x => x.getAttribute('src') === s) || {}).alt || '' })), srcs.indexOf(u.pic.getAttribute('src')));
+      }
+    }, true);
+    let raf = 0, last = null;
+    doc.addEventListener('mousemove', (e) => {
+      last = e; if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; const u = under(last); doc.documentElement.style.cursor = u.pill ? 'pointer' : u.pic ? 'zoom-in' : ''; });
+    }, { passive: true });
+  }
+  let VW = null;
+  function viewer(items, at) {
+    if (!VW) {
+      VW = el('div', 'viewer'); VW.hidden = true;
+      VW.innerHTML = '<button class="vw-close" aria-label="Fermer">×</button><button class="vw-prev" aria-label="Précédente">‹</button>' +
+        '<figure><img alt=""><figcaption></figcaption></figure><button class="vw-next" aria-label="Suivante">›</button><div class="vw-count"></div>';
+      document.body.appendChild(VW);
+      const close = () => { VW.hidden = true; VW.querySelector('img').removeAttribute('src'); };
+      const go = (d) => { if (VW.items.length > 1) { VW.at = (VW.at + d + VW.items.length) % VW.items.length; show(); } };
+      const show = () => {
+        const it = VW.items[VW.at]; VW.querySelector('img').src = it.src; VW.querySelector('img').alt = it.alt;
+        VW.querySelector('figcaption').textContent = it.alt;
+        VW.querySelector('.vw-count').textContent = VW.items.length > 1 ? (VW.at + 1) + ' / ' + VW.items.length : '';
+        VW.classList.toggle('single', VW.items.length < 2);
+      };
+      VW.show = show;
+      VW.addEventListener('click', (e) => { if (e.target === VW || e.target.tagName === 'FIGURE') close(); });
+      VW.querySelector('.vw-close').onclick = close;
+      VW.querySelector('.vw-prev').onclick = () => go(-1);
+      VW.querySelector('.vw-next').onclick = () => go(1);
+      document.addEventListener('keydown', (e) => {
+        if (VW.hidden) return;
+        if (e.key === 'Escape') close(); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'ArrowRight') go(1); else return;
+        e.preventDefault();
+      });
+      let x0 = null;
+      VW.addEventListener('pointerdown', (e) => { x0 = e.clientX; });
+      VW.addEventListener('pointerup', (e) => { if (x0 != null && Math.abs(e.clientX - x0) > 50) go(e.clientX < x0 ? 1 : -1); x0 = null; });
+    }
+    VW.items = items; VW.at = Math.max(0, at); VW.show(); VW.hidden = false;
+    VW.querySelector('.vw-close').focus({ preventScroll: true });   // keys go to the Portal, not the frame clicked
+  }
+
+  /* citation pills → their sources */
+  let SRC = null;
+  // an element's box, or its visible content's when it has none of its own (ChatGPT's pills are display: contents)
+  function boxOf(n) {
+    const r = n.getBoundingClientRect(); if (r.width && r.height) return r;
+    const rs = [...n.querySelectorAll('*')].map(c => c.getBoundingClientRect()).filter(x => x.width && x.height);
+    if (!rs.length) return r;
+    const left = Math.min(...rs.map(x => x.left)), top = Math.min(...rs.map(x => x.top));
+    const right = Math.max(...rs.map(x => x.right)), bottom = Math.max(...rs.map(x => x.bottom));
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
+  }
+  function sources(list, pill, frame) {
+    if (!SRC) {
+      SRC = el('div', 'src-pop'); SRC.hidden = true; SRC.tabIndex = -1; document.body.appendChild(SRC);
+      const close = () => { SRC.hidden = true; SRC.owner = null; };
+      SRC.close = close;
+      document.addEventListener('pointerdown', (e) => { if (!SRC.hidden && !SRC.contains(e.target)) close(); }, true);
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !SRC.hidden) close(); });
+      window.addEventListener('resize', close);
+      msgs.addEventListener('scroll', () => { if (!SRC.hidden && !SRC.matches('.sheet')) close(); }, { passive: true });
+    }
+    if (!SRC.hidden && SRC.owner === pill) { SRC.close(); return; }
+    SRC.replaceChildren();
+    const head = el('div', 'src-head', list.length > 1 ? list.length + ' sources' : 'Source');
+    SRC.appendChild(head);
+    for (const s of list.slice(0, 12)) {
+      const t = Array.isArray(s.t) ? s.t.map(x => String(x || '')) : [];
+      const href = safeHref(s.h);
+      const it = el(href ? 'a' : 'div', 'src-item');
+      if (href) { it.href = href; it.target = '_blank'; it.rel = 'noopener noreferrer'; }
+      const site = el('div', 'src-site');
+      if (s.d && /^[a-z0-9.-]+$/i.test(s.d)) {
+        const fav = el('img'); fav.alt = ''; fav.loading = 'lazy'; fav.referrerPolicy = 'no-referrer';
+        fav.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(s.d) + '&sz=32';
+        site.appendChild(fav);
+      }
+      site.appendChild(el('span', '', s.d || ''));
+      it.appendChild(site);
+      if (t[0]) it.appendChild(el('div', 'src-title', t[0]));
+      if (t[1]) it.appendChild(el('div', 'src-sub', t[1]));
+      if (t[2]) it.appendChild(el('div', 'src-snip', t[2]));
+      SRC.appendChild(it);
+    }
+    SRC.owner = pill; SRC.hidden = false; SRC.focus({ preventScroll: true });
+    const phone = window.innerWidth < 640;
+    SRC.classList.toggle('sheet', phone);
+    if (phone) { SRC.style.left = SRC.style.top = ''; return; }
+    const fr = frame.getBoundingClientRect(), r = boxOf(pill);
+    const w = SRC.offsetWidth, h = SRC.offsetHeight;
+    let top = fr.top + r.bottom + 6; if (top + h > window.innerHeight - 8) top = Math.max(8, fr.top + r.top - h - 6);
+    SRC.style.top = top + 'px';
+    SRC.style.left = Math.min(Math.max(8, fr.left + r.left), window.innerWidth - w - 8) + 'px';
+  }
+
+  /* maps → a real map with the places (Leaflet, dark tiles) */
+  let LEAFLET = null;
+  function leaflet() {
+    if (window.L) return Promise.resolve(window.L);
+    if (!LEAFLET) LEAFLET = new Promise((res, rej) => {
+      const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = '/ui/leaflet.css?v=1.9.4'; document.head.appendChild(css);
+      const js = document.createElement('script'); js.src = '/ui/leaflet.js?v=1.9.4';
+      js.onload = () => res(window.L); js.onerror = () => { LEAFLET = null; rej(new Error('leaflet')); };
+      document.head.appendChild(js);
+    });
+    return LEAFLET;
+  }
+  const gmKey = () => ((S.config.maps || {}).google || '');
+  let GMAPS = null; const GM_FALLBACK = [];
+  function gmaps() {
+    if (GMAPS) return GMAPS;
+    GMAPS = new Promise((res, rej) => {
+      // Google calls this when it refuses the key (quota, referrer): every Google map falls back to OpenStreetMap
+      window.gm_authFailure = () => { S.config.maps = {}; GMAPS = Promise.reject(new Error('gm auth')); GMAPS.catch(() => {}); GM_FALLBACK.splice(0).forEach(f => f()); };
+      window.__walterGmaps = async () => {
+        try {
+          const [mp, core] = await Promise.all([google.maps.importLibrary('maps'), google.maps.importLibrary('core')]);
+          res({ ...mp, ...core, event: google.maps.event });
+        } catch (e) { rej(e); }
+      };
+      const js = document.createElement('script');
+      js.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(gmKey()) + '&v=weekly&language=fr&region=FR&loading=async&callback=__walterGmaps';
+      js.async = true; js.onerror = () => { GMAPS = null; rej(new Error('gmaps')); };
+      document.head.appendChild(js);
+    });
+    return GMAPS;
+  }
+  // light Google map (owner 2026-11-30); the reply's places stand out: no shops, no POI or transit icons (landmark names stay)
+  const GM_STYLE = [
+    { featureType: 'poi.business', stylers: [{ visibility: 'off' }] },
+    { featureType: 'poi', elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
+    { featureType: 'transit', elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
+  ];
+  let GM_PIN = null;
+  function gmPin(g) {
+    if (GM_PIN) return GM_PIN;
+    GM_PIN = class extends g.OverlayView {
+      constructor(pos, html, onClick) {
+        super(); this.pos = pos; this.div = el('div', 'map-pin gm'); this.div.innerHTML = html; this.div.title = 'Ouvrir dans Google Maps';
+        this.div.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+        g.OverlayView.preventMapHitsAndGesturesFrom(this.div);
+      }
+      onAdd() { this.getPanes().overlayMouseTarget.appendChild(this.div); }
+      draw() {
+        const p = this.getProjection().fromLatLngToDivPixel(this.pos);
+        if (p) { this.div.style.left = (p.x - 9) + 'px'; this.div.style.top = (p.y - 9) + 'px'; }
+      }
+      onRemove() { this.div.remove(); }
+    };
+    return GM_PIN;
+  }
+  function richMap(box, wrap) {
+    const pts = (json(box.getAttribute('data-wc-map')) || []).filter(p => p && isFinite(p.lat) && isFinite(p.lng)).slice(0, 60);
+    if (!pts.length) return null;
+    // a reply frozen while ChatGPT's map picture failed has a collapsed box: give the live map its room back
+    const br = box.getBoundingClientRect();
+    if (br.height < 120) box.style.height = Math.round(Math.min(420, Math.max(300, br.width * 0.5))) + 'px';
+    const host = el('div', 'rich-map');
+    const full = el('button', 'map-full'); full.type = 'button'; full.title = 'Agrandir'; full.setAttribute('aria-label', 'Agrandir la carte');
+    full.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+    const area = el('div', 'map-area');
+    host.append(area, full);
+    wrap.appendChild(host);
+    let map = null;
+    const m = {
+      place() {
+        if (host.classList.contains('full')) return;
+        const r = box.getBoundingClientRect();
+        if (r.width < 40 || r.height < 40) { host.hidden = true; return; }
+        host.hidden = false;
+        // ChatGPT's square map picture underneath would show in the rounded corners
+        box.style.visibility = host.classList.contains('ready') ? 'hidden' : '';
+        Object.assign(host.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+        const cs = box.ownerDocument.defaultView.getComputedStyle(box);
+        host.style.borderRadius = parseFloat(cs.borderRadius) >= 12 ? cs.borderRadius : '16px';
+        if (map) map.invalidateSize();
+      },
+    };
+    const label = (p) => {
+      const lines = (Array.isArray(p.label) ? p.label : []).map(x => String(x || '').trim()).filter(Boolean);
+      const rating = lines.find(x => /^\d+([.,]\d)?$/.test(x)) || '';
+      const name = lines.filter(x => x !== rating).sort((a, b) => b.length - a.length)[0] || '';
+      return { name, rating };
+    };
+    // one click on a place opens it in Google Maps (Monsieur 2026-11-30: no bubble in between): its name searched where it is
+    const placeUrl = (p, name) => name
+      ? 'https://www.google.com/maps/search/' + encodeURIComponent(name) + '/@' + p.lat + ',' + p.lng + ',17z'
+      : 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(p.lat + ',' + p.lng);
+    const openPlace = (p, name) => window.open(placeUrl(p, name), '_blank', 'noopener,noreferrer');
+    full.onclick = () => {
+      const on = !host.classList.contains('full');
+      host.classList.toggle('full', on);
+      if (on) { host.style.left = host.style.top = host.style.width = host.style.height = ''; host.style.borderRadius = ''; }
+      full.title = on ? 'Réduire' : 'Agrandir';
+      if (!on) m.place();
+      if (map) setTimeout(() => { map.invalidateSize(); if (map.full) map.full(on); }, 50);
+    };
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && host.classList.contains('full')) full.onclick(); });
+    const osm = () => leaflet().then((L) => {
+      map = L.map(area, { zoomControl: false, attributionControl: false, scrollWheelZoom: false, tap: true });
+      // OpenStreetMap tiles (no key; CARTO's now asks for one), darkened by the Portal's CSS
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>' }).addTo(map);
+      const ll = [];
+      pts.forEach((p) => {
+        const { name, rating } = label(p);
+        const icon = L.divIcon({ className: 'map-pin', iconSize: null, iconAnchor: [9, 9],
+          html: '<span class="dot"></span>' + (name ? '<span class="tag">' + esc(name) + (rating ? ' <b>★ ' + esc(rating) + '</b>' : '') + '</span>' : '') });
+        const mk = L.marker([p.lat, p.lng], { icon, title: name, riseOnHover: true }).addTo(map);
+        mk.on('click', () => openPlace(p, name));
+        ll.push([p.lat, p.lng]);
+      });
+      if (ll.length > 1) map.fitBounds(ll, { padding: [48, 48], maxZoom: 16 }); else map.setView(ll[0], 15);
+      // the page scrolls over the map until it is used, like on ChatGPT
+      map.on('click focus', () => map.scrollWheelZoom.enable());
+      area.addEventListener('mouseleave', () => { if (!host.classList.contains('full')) map.scrollWheelZoom.disable(); });
+      host.classList.add('ready');
+      m.place();
+    });
+    const pinHtml = (name, rating) => '<span class="dot"></span>' + (name ? '<span class="tag">' + esc(name) + (rating ? ' <b>★ ' + esc(rating) + '</b>' : '') + '</span>' : '');
+    // Google Maps when the Portal has its key (owner 2026-11-30), OpenStreetMap otherwise or if Google refuses the key
+    const gmap = () => gmaps().then((g) => {
+      area.textContent = '';
+      const gm = new g.Map(area, { center: { lat: pts[0].lat, lng: pts[0].lng }, zoom: 15, styles: GM_STYLE, backgroundColor: '#e8eaed',
+        disableDefaultUI: true, zoomControl: false, keyboardShortcuts: false, clickableIcons: false, gestureHandling: 'cooperative' });
+      const bounds = new g.LatLngBounds();
+      pts.forEach((p) => {
+        const { name, rating } = label(p);
+        const pos = new g.LatLng(p.lat, p.lng);
+        new (gmPin(g))(pos, pinHtml(name, rating), () => openPlace(p, name)).setMap(gm);
+        bounds.extend(pos);
+      });
+      const fit = () => {
+        if (pts.length > 1) gm.fitBounds(bounds, 48); else gm.setCenter(bounds.getCenter());
+        g.event.addListenerOnce(gm, 'idle', () => { if (gm.getZoom() > 16) gm.setZoom(16); });
+      };
+      fit();
+      gm.addListener('click', () => { gm.setOptions({ gestureHandling: 'greedy' }); });
+      area.addEventListener('mouseleave', () => { if (!host.classList.contains('full')) gm.setOptions({ gestureHandling: 'cooperative' }); });
+      map = { invalidateSize: () => setTimeout(fit, 120), full: (on) => gm.setOptions({ gestureHandling: on ? 'greedy' : 'cooperative' }) };
+      GM_FALLBACK.push(() => { map = null; area.textContent = ''; host.classList.remove('ready'); osm().catch(() => host.remove()); });
+      host.classList.add('ready');
+      m.place();
+    });
+    (gmKey() ? gmap().catch((e) => { console.warn('google maps → osm', e); return osm(); }) : osm()).catch(() => { host.remove(); box.style.visibility = ''; });
+    return m;
   }
   function shorten(v, n) {
     let s = typeof v === 'string' ? v : JSON.stringify(v);
@@ -226,6 +533,14 @@ function main() {
 
   function dropLive() {
     if (S.live) { S.live.remove(); S.live = null; S.liveText = ''; }
+    if (S.think) { S.think.remove(); S.think = null; S.thinkText = ''; }
+  }
+  // Réflexion du modèle (résumé fourni par le fournisseur), un bloc par pas, avant ses appels (28/11/2026)
+  function thinkBlock(md, step) {
+    const t = el('div', 'think');
+    if (step != null) t.dataset.step = step;
+    const b = el('div', 'think-body'); b.innerHTML = renderMarkdown(md || '');
+    t.appendChild(b); return t;
   }
   function setBusy(b) {
     S.busy = b;
@@ -252,6 +567,7 @@ function main() {
       case 'message.user': {
         const [m, b] = bubble('user', null, ev.source === 'steer' ? 'steer' : '');
         b.textContent = ev.text || '';
+        if (ev.route) m.dataset.route = ev.route;
         parent.appendChild(m); break;
       }
       case 'message.delta': {
@@ -264,17 +580,55 @@ function main() {
         });
         break;
       }
+      case 'message.live': {   // GPT web: the reply as ChatGPT writes it, whole each time (owner 2026-11-29)
+        if (!live || !S.busy) break;
+        if (!S.live) { const [m, b] = bubble('assistant', ''); b.classList.add('live'); m.classList.add('via-web'); parent.appendChild(m); S.live = m; }
+        S.liveText = ev.text || ''; S.liveProg = ev.progress || '';
+        if (!S.liveRaf) S.liveRaf = requestAnimationFrame(() => {
+          S.liveRaf = 0;
+          if (S.live) withScroll(() => {
+            S.live.firstChild.innerHTML = S.liveText ? renderMarkdown(S.liveText)
+              : '<span class="live-prog">' + esc(S.liveProg || 'Réflexion…') + '</span>';
+          });
+        });
+        break;
+      }
+      case 'reasoning.delta': {
+        if (!live || !S.busy) break;
+        if (!S.think) { S.think = thinkBlock(''); S.think.classList.add('live'); parent.appendChild(S.think); S.thinkText = ''; }
+        S.thinkText += ev.text || '';
+        if (!S.thinkRaf) S.thinkRaf = requestAnimationFrame(() => {
+          S.thinkRaf = 0;
+          if (S.think) withScroll(() => { S.think.firstChild.innerHTML = renderMarkdown(S.thinkText); });
+        });
+        break;
+      }
       case 'message.assistant': {
+        // GPT web: the written reply stays until its frozen page has laid out, then gives way (no blank flash)
+        const prev = live && ev.rich_url && S.live ? S.live : null;
+        if (prev) S.live = null;
         if (live) dropLive();
-        if (ev.text && ev.text.trim()) {
+        if (ev.reasoning && ev.reasoning.trim()) parent.appendChild(thinkBlock(ev.reasoning, ev.step));
+        if (ev.rich_url && /^\/files\/[0-9a-f]+\/[\w.-]+$/.test(ev.rich_url)) {   // GPT web: the reply as ChatGPT shows it
+          const [m, b] = bubble('assistant', null, 'via-web rich');
+          if (ev.model) b.title = ev.model;
+          if (prev) { prev.firstChild.classList.remove('live'); m.classList.add('rich-pending'); }
+          b.appendChild(richFrame(ev.rich_url, () => { m.classList.remove('rich-pending'); if (prev) withScroll(() => prev.remove()); }));
+          if (prev) prev.after(m); else parent.appendChild(m);
+        } else if (ev.text && ev.text.trim()) {
           const [m, b] = bubble('assistant', renderMarkdown(ev.text));
           if (ev.model) b.title = ev.model;
+          if (ev.step != null) m.dataset.step = ev.step;
+          if (ev.via === 'gpt-web') m.classList.add('via-web');
           parent.appendChild(m);
         }
         break;
       }
       case 'tool.called': {
-        const t = toolCard(ev); S.tools.set(ev.call_id, t); parent.appendChild(t.d); break;
+        const t = toolCard(ev); S.tools.set(ev.call_id, t);
+        if (ev.step != null) t.d.dataset.step = ev.step;
+        if (ev.nested) t.d.classList.add('nested');
+        parent.appendChild(t.d); break;
       }
       case 'tool.result': {
         const t = S.tools.get(ev.call_id);
@@ -458,8 +812,10 @@ function main() {
         history.replaceState(null, '', '#/c/' + S.sid);
         $('welcome').hidden = true; renderSessions(); openEs(S.sid);
       }
-      const op = S.busy && !created ? 'turn.steer' : 'turn.submit';
-      await api({ op, session_id: S.sid, message: { text }, idempotency_key: uuid() });
+      // GPT web (Monsieur 29/11) : le message part tel quel à ChatGPT ; jamais en pilotage d'un tour en cours
+      const route = document.body.dataset.route === 'gpt-web' ? 'gpt-web' : null;
+      const op = S.busy && !created && !route ? 'turn.steer' : 'turn.submit';
+      await api({ op, session_id: S.sid, message: { text }, idempotency_key: uuid(), ...(route ? { route } : {}) });
       input.value = ''; autogrow();
       if (op === 'turn.submit') setBusy(true);
     } catch (err) { fail(err); }

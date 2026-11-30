@@ -76,7 +76,7 @@ class Client:
 
     async def chat(self, *, messages: list[dict], tools: list[dict] | None, model: str, run_id: str | None,
                    task_id: str | None = None, on_delta=None, max_tokens: int | None = None,
-                   cancel: asyncio.Event | None = None, extra: dict | None = None) -> Answer:
+                   cancel: asyncio.Event | None = None, extra: dict | None = None, on_reasoning=None) -> Answer:
         body: dict = {"model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
         if extra:                                  # e.g. reasoning_effort for a sub-agent: walter-llm maps it per provider
             body.update({k: v for k, v in extra.items() if k not in ("model", "messages", "stream", "tools")})
@@ -95,7 +95,7 @@ class Client:
             attempt += 1
             started = False
             try:
-                return await self._stream(body, headers, on_delta, cancel, lambda: started)
+                return await self._stream(body, headers, on_delta, cancel, lambda: started, on_reasoning)
             except _Started as s:
                 raise s.error from None
             except LLMError as e:
@@ -104,7 +104,7 @@ class Client:
                     raise
                 await asyncio.sleep(1.5 * attempt)
 
-    async def _stream(self, body, headers, on_delta, cancel, _started) -> Answer:
+    async def _stream(self, body, headers, on_delta, cancel, _started, on_reasoning=None) -> Answer:
         t0 = time.monotonic()
         ans = Answer()
         calls: dict[int, dict] = {}
@@ -158,6 +158,11 @@ class Client:
                         if isinstance(rs, str) and rs:
                             got_any = True
                             ans.reasoning += rs
+                            if on_reasoning is not None:      # the web interface shows it live (28/11/2026)
+                                try:
+                                    on_reasoning(rs)
+                                except Exception:  # noqa: BLE001
+                                    pass
                         for tc in delta.get("tool_calls") or []:
                             got_any = True
                             if ans.first_token_ms is None:
