@@ -243,21 +243,25 @@ def parse_walter(d: dict, idx: int, st: dict) -> list[dict]:
             "occurred_at": datetime.fromtimestamp(ms / 1000, tz=timezone.utc) if ms else None}
     chat = {"id": sid, "type": "agent", "network": "walter", "door": st.get("door")}
     ref = f"{sid}:{d.get('seq', idx)}"
-    if kind == "user/message" and (data.get("source") or {}).get("kind") == "user":
+    src = data.get("source") or {}
+    if kind == "user/message" and src.get("kind") == "user":
         text = (data.get("text") or "").strip()
-        if not text:
+        if not text or src.get("relay"):
+            # relay (2026-11-29): a request the voice model worded for him during a call — his own words are the
+            # call's recorded lines, never this paraphrase
             return []
         st["last_user"] = f"msg:{ref}"
         return [{**base, "event_type": "message.sent", "source_id": f"msg:{ref}", "content": text,
                  "actor": {**MONSIEUR, "account": "vm"},
                  "payload": {"chat": chat, "session_id": sid, "message_id": ref, "role": "user", "cwd": st.get("cwd"),
-                             "attachments": []}}]
+                             "attachments": [], **({"via": src["via"]} if src.get("via") else {})}}]
     if kind == "assistant/message":
         text = (data.get("text") or "").strip()
         return [{**base, "event_type": "message.received", "source_id": f"msg:{ref}", "content": text,
                  "reply_to": st.get("last_user"), "actor": {**AGENTS["walter"], "account": "vm"},
                  "payload": {"chat": chat, "session_id": sid, "message_id": ref, "role": "assistant",
-                             "model": data.get("model"), "served_by": data.get("route"), "attachments": []}}] if text else []
+                             "model": data.get("model"), "served_by": data.get("route"), "attachments": [],
+                             **({"via": data["via"]} if data.get("via") else {})}}] if text else []
     return []
 
 
