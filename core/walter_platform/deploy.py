@@ -40,6 +40,7 @@ TOLERANCE_S = 2.0
 RESTART_EVERY_S = 3600              # one restart per service per hour
 TURN_MAX_S = 1800                   # an open engine run older than this is not a turn in flight
 ENGINE_UNITS = {'walter-engine', 'dsh-web', 'walter-telegram'}   # interrupting them drops a running owner turn
+CALL_UNITS = {'walter-voice'}   # interrupting it cuts a live Telegram call (2026-11-29)
 ENGINE_RUNTIMES = {'walter', 'dsh'}   # Memory run plane: native engine (17/11) and the DSH rollback
 PYTHON = re.compile(r'(^|/)(python3?(\.\d+)?|walter-python)$')
 
@@ -449,7 +450,21 @@ def decide(row, last_restart=None, busy=None, now=None, enabled=True):
         return 'defer:rate_limited'
     if row['unit'] in ENGINE_UNITS and busy != 0:
         return 'defer:turn_in_flight' if busy else 'defer:engine_state_unknown'
+    if row['unit'] in CALL_UNITS and call_in_progress():
+        return 'defer:call_in_progress'
     return 'restart'
+
+
+def call_in_progress(runner=subprocess.run):
+    """True while the voice door has a call (its public CLI says so); unknown counts as a call."""
+    try:
+        r = runner(['walter-voice', 'status', '--json'], capture_output=True, text=True, timeout=30)
+        d = json.loads(r.stdout or '{}')
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return True
+    if d.get('reason') in ('service_unreachable', 'service_never_started'):
+        return False
+    return bool(d.get('call')) or 'status' not in d
 
 
 def plan(report, *, history=None, busy=None, now=None, enabled=None):

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Walter voice door (core/interfaces/voice): serve | status | call | hangup | login | logout
+M="$(walter path core)/interfaces/voice"
+PYTHONPATH="$M${PYTHONPATH:+:$PYTHONPATH}" exec "$M/venv/bin/python" -m walter_voice "$@"

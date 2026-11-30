@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://walter.local/contracts/core/engine/engine-api.v1.json",
   "title": "Engine API v1",
-  "description": "Requests an interface (web, Telegram, API, MCP, command, schedule, webhook, Lab) sends to the Walter engine. Status: IMPLEMENTED (lot E4, 2026-11-10) by core/interfaces/api (host plugin of the engine). Transport: POST /v1 with this envelope, GET /v1/health, GET /v1/events?session_id=&since_seq=[&progress=1] (SSE; progress=1, additive 2026-11-27: also `tool.called` with `nested: true` and an optional `task` poste for capabilities called inside a Python cell, and live `message.delta` text, for doors that show progress), loopback only, agent token in the Authorization header; the same execution policy applies whatever the door. Kernel sessions, the Run Plane and the bus are reused, never duplicated.",
+  "description": "Requests an interface (web, Telegram, API, MCP, command, schedule, webhook, Lab) sends to the Walter engine. Status: IMPLEMENTED (lot E4, 2026-11-10) by core/interfaces/api (host plugin of the engine). Transport: POST /v1 with this envelope, GET /v1/health, GET /v1/events?session_id=&since_seq=[&progress=1] (SSE; progress=1, additive 2026-11-27: also `tool.called` with `nested: true` and an optional `task` poste for capabilities called inside a Python cell, and live `message.delta` text, for doors that show progress), loopback only, agent token in the Authorization header; the same execution policy applies whatever the door. Kernel sessions, the Run Plane and the bus are reused, never duplicated. Additive 2026-11-29 (Telegram calls): `turn.record` journals exchanges already spoken through a door (a call) as a recorded turn — no model called, owner/test conversations only, idempotent by `idempotency_key`; `turn.submit` may carry `via: \"voice\"` (a request the voice model relays for the owner, marked `relay`); client events of a recorded turn carry `recorded: true` and its messages `via`. Additive 2026-11-29 (GPT web): `turn.submit` may carry `route: \"gpt-web\"`; the assistant message of such a turn, on the web interface, carries `rich_url` (a /files/ page: the reply frozen as ChatGPT shows it, served sandboxed, no script; the Portal makes its images, maps and citation pills interactive from outside, reading `data-wc-map` / `data-wc-src` as text); while ChatGPT writes, the web SSE stream carries live-only `message.live` events (`text` = the whole reply so far as Markdown, or `progress` = ChatGPT's progress line), never journaled, replaced by the final message.",
   "type": "object",
   "required": [
     "version",
@@ -20,7 +20,9 @@
         "turn.steer",
         "turn.queue",
         "turn.result",
+        "turn.record",
         "turn.cancel",
+        "session.history",
         "approval.list",
         "approval.answer",
         "delegate",
@@ -228,6 +230,18 @@
             "minimum": 0,
             "maximum": 1800000,
             "description": "Wait for the end of the turn and return its result"
+          },
+          "via": {
+            "enum": [
+              "voice"
+            ],
+            "description": "The owner's request relayed by the voice model during a call (2026-11-29)"
+          },
+          "route": {
+            "enum": [
+              "gpt-web"
+            ],
+            "description": "Owner only (2026-11-29): the message goes verbatim to ChatGPT through walter-llm's web door (no intake, context, tools or run); always queued, never a steer; the reply is journaled as an assistant message with `via: \"gpt-web\"`"
           }
         }
       }
@@ -260,6 +274,70 @@
             "properties": {
               "text": {
                 "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "turn.record"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "session_id",
+          "idempotency_key",
+          "via",
+          "lines"
+        ],
+        "properties": {
+          "session_id": {
+            "$ref": "#/$defs/session_id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 200
+          },
+          "via": {
+            "enum": [
+              "voice"
+            ]
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:/-]{1,120}$",
+            "description": "The model that spoke Walter's lines (Router poste speech_to_speech)"
+          },
+          "lines": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "required": [
+                "role",
+                "text"
+              ],
+              "properties": {
+                "role": {
+                  "enum": [
+                    "user",
+                    "assistant"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "integer",
+                  "description": "epoch ms the line was spoken"
+                }
               }
             }
           }
@@ -414,6 +492,34 @@
           },
           "account": {
             "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "session.history"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "session_id"
+        ],
+        "properties": {
+          "session_id": {
+            "$ref": "#/$defs/session_id"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "before_seq": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

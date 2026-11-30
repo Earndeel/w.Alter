@@ -4,3 +4,4 @@ __pycache__/
 # nested module repositories (E9.6): each has its own git
 /identity/
 /security/secrets/
+/interfaces/voice/venv

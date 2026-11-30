@@ -58,7 +58,8 @@
     "walter-standby.timer",
     "walter-telegram.service",
     "walter-engine.service",
-    "beeper-server.service"
+    "beeper-server.service",
+    "walter-voice.service"
   ],
   "service_code": {
     "walter-engine": {
@@ -443,6 +444,28 @@
         }
       ],
       "vision_target": "core/interfaces/telegram"
+    },
+    {
+      "id": "interface-voice",
+      "path": "interfaces/voice",
+      "role": "Voice door (2026-11-29): private Telegram calls on Walter's own user account (MTProto/NTgCalls), speech-to-speech through walter-llm realtime (poste speech_to_speech), requests to the engine as turns of the owner's Telegram conversation (via voice), call policy, one-time sign-in page; service walter-voice",
+      "status": "active",
+      "readme": "interfaces/voice/README.md",
+      "interfaces": [
+        {
+          "transport": "cli",
+          "interface": "walter-voice serve|status|call|hangup|login|logout"
+        },
+        {
+          "transport": "http",
+          "interface": "control API 127.0.0.1:8892 (bearer @instance/bootstrap/voice/control.token): /health /status /call /hangup /login /logout"
+        },
+        {
+          "transport": "mcp",
+          "interface": "voice_call(reason, when) ; task_create(remind_via=\"call\")"
+        }
+      ],
+      "vision_target": "core/interfaces/voice"
     },
     {
       "id": "mcp-server",

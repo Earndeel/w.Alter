@@ -1,0 +1,83 @@
+# Walter voice door (core/interfaces/voice) — shipped defaults, neutral.
+# The instance overrides this file in @instance/config/core/voice.toml (owner ids, account, switches).
+
+[voice]
+# feature flag: false = the service starts, answers its health check and refuses every call (incoming and outgoing)
+enabled = false
+# walter-secrets grant of Walter's Telegram user account (api_id in the card's attributes, api_hash + session secret)
+grant = "telegram-walter-user"
+# reader name the grant card allows
+reader = "voice"
+state = "@instance/state/core/voice"
+# Telegram app id of the account (not a secret; the api_hash is)
+api_id = 0
+# control API of the service (loopback only): CLI, scheduler, Engine tool
+control = "127.0.0.1:8892"
+# bearer token of the control API (created 0600 on first start)
+control_token = "@instance/bootstrap/voice/control.token"
+
+[owner]
+# Telegram user ids allowed to call Walter and to be called; empty = nobody (the door refuses every call)
+ids = []
+# engine account of the owner: the call joins his Telegram conversation telegram/<account>/chat-<id>
+account = "owner"
+# the bot chat whose engine conversation a call continues (default: the first owner id)
+chat = 0
+
+[policy]
+# incoming: the owner's calls are answered; anyone else is refused (busy) and noted, never answered
+answer_owner = true
+refuse_others = true
+# outgoing: who triggers a call. owner_request = he asked (« appelle-moi »), scheduled = he asked for a time,
+# autonomous = Walter decides alone (OFF until the owner validates its policy)
+allow_owner_request = true
+allow_scheduled = true
+allow_autonomous = false
+# third parties are never called by default
+allow_third_parties = false
+timezone = "UTC"
+# The calls he asks for (button, « appelle-moi ») and the ones he schedules (« réveille-moi à 8h ») are never limited
+# (29/11, Monsieur). The rules below apply only to Walter's own initiative (autonomous calls, off above):
+# quiet hours (in `timezone`, the owner's)
+quiet_start = "22:30"
+quiet_end = "07:30"
+# at most this many autonomous calls per rolling hour / per day
+max_per_hour = 3
+max_per_day = 10
+# after this many unanswered calls in a row, no autonomous call until he answers one
+max_ignored = 2
+
+[call]
+# seconds an outgoing call rings before it counts as unanswered
+ring_timeout_s = 45
+# seconds an incoming call waits before Walter picks up (lets him hang up a mistaken call)
+answer_delay_s = 0.6
+# a call never lasts longer than this
+max_minutes = 45
+# silence (no speech either way) after which Walter ends the call politely
+idle_hangup_s = 180
+# voice of the speech-to-speech model (provider name; the model itself is the Router's choice)
+voice = "Charon"
+# server-side voice activity detection (end of speech after this silence) and the audio kept before speech
+vad_silence_ms = 500
+vad_prefix_ms = 100
+# history of the owner's conversation given to the model at the start of a call (most recent messages)
+history_messages = 16
+# spoken exchanges are journaled into the conversation every N lines and at the end of the call
+record_every = 6
+# raw audio is never kept: frames only cross memory (no file, no recording); a call leaves only its metrics
+
+[llm]
+url = "ws://127.0.0.1:8894/v1/realtime?task=speech_to_speech"
+token_file = "@instance/bootstrap/llm/walter-voice.env"
+
+[engine]
+url = "http://127.0.0.1:8895"
+token_file = "@instance/bootstrap/engine/api.token"
+
+[login]
+# the one-time sign-in page (code, 2FA password, QR) is served here, on the tailnet only, while a sign-in is open
+listen = "tailnet:3095"
+expires_min = 15
+# message to the owner with the link goes through the bot door
+notify = ["walter-telegram", "send"]

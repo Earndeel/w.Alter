@@ -5,6 +5,7 @@ Replaces the Hermes-era health watchdog (~/.hermes/scripts/walter-health-watchdo
   engine     the engine's unit active and its Engine API answering `health` — walter-engine (native, 17/11), or
              dsh-web while it is the enabled one (rollback)
   door       walter-telegram active and its bot + engine reachable (`walter-telegram check`)
+  voice      walter-voice (once enabled) active and its health not in error
   ingress    cloudflared-tunnel, tailscaled
   host       failed system units, load, available memory, root disk
   deploy     every declared long-running service runs the code on disk (`walter deploy check`, SOCLE A8): one
@@ -77,6 +78,21 @@ if active("walter-telegram"):
     if r.returncode or not door.get("bot") or not door.get("engine"):
         out.append(inc("door:telegram", "service_unhealthy", "high", "La porte Telegram ne joint pas son bot ou le moteur.",
                        {"rc": r.returncode, "bot": bool(door.get("bot")), "engine": door.get("engine")}, "G1"))
+
+# Voice door (2026-11-29): watched once its unit is enabled; its own health says signed_out / error
+if _enabled("walter-voice"):
+    if not active("walter-voice"):
+        out.append(inc("service:walter-voice", "service_down", "high", "La porte vocale (walter-voice) n'est pas active.",
+                       {"unit": "walter-voice"}, "G1"))
+    else:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8892/health", timeout=10) as resp:
+                vh = json.loads(resp.read())
+        except Exception as exc:  # noqa: BLE001
+            vh = {"_error": type(exc).__name__}
+        if vh.get("_error") or vh.get("status") == "error":
+            out.append(inc("door:voice", "service_unhealthy", "warning", "La porte vocale ne joint pas le compte Telegram de Walter.",
+                           {"status": vh.get("status"), "error": vh.get("_error")}, "G1"))
 
 failed = [l.split()[0] for l in sh("systemctl", "--failed", "--no-legend", "--plain", "--no-pager").stdout.splitlines()
           if l.split() and l.split()[0].endswith(".service")]

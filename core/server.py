@@ -22,6 +22,7 @@ reverse proxy that adds authentication (never expose it bare).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -258,13 +259,16 @@ def _run_meta(ctx) -> dict:
 
 @mcp.tool()
 def task_create(goal: str, entity_id: str = "", person: str = "", due_at: str = "", remind_at: str = "",
-                draft: str = "", source: str = "", ctx: Context | None = None) -> str:
+                draft: str = "", source: str = "", remind_via: _choices("message", "call") = "",
+                ctx: Context | None = None) -> str:
     """Create a durable task for the owner (a local record, nothing is sent to anyone): an explicit `goal` written
     with the person's name, never « le » / « il »; the linked person — `entity_id` (from person_lookup) or its exact
     full name in `person` (several or no match → an error with the candidates: ask the owner, never guess); `due_at`
     (YYYY-MM-DD or ISO with offset); `remind_at` = when the owner is reminded (ISO with its offset, e.g.
     2026-12-10T09:00:00+07:00), fired once by Walter's scheduler — without it a dated task reminds the owner on
-    `due_at` (09:00 his time for a day); `draft` = a prepared message stored with the task,
+    `due_at` (09:00 his time for a day); `remind_via` = "call" when he asked to be called at that time (« appelle-moi
+    dans dix minutes », « réveille-moi à 8h »): Walter rings him on Telegram and writes the reminder only if he does
+    not pick up; default = a message; `draft` = a prepared message stored with the task,
     NOT sent (sending is a separate tool that needs its own permission); `source` = where the request came from.
     Answers the task read back from the Run Plane (`verified` true when it carries what was asked) and its reminder.
     Replaying the same call never creates a second task."""
@@ -273,11 +277,54 @@ def task_create(goal: str, entity_id: str = "", person: str = "", due_at: str = 
     spec = {"goal": goal[:500], "entity_id": entity_id[:80] or None, "entity_name": person[:200] or None,
             "due_at": due_at[:40] or None, "remind_at": remind_at[:40] or None, "draft": (draft or "")[:2000] or None,
             "source": {"text": source[:300]} if source else None, "by": CLIENT_TAG or "mcp", **_run_meta(ctx)}
+    if remind_via:
+        if remind_via not in ("message", "call"):
+            return json.dumps({"ok": False, "error": "remind_via: message or call"})
+        spec["remind_via"] = remind_via
     r = subprocess.run([*WALTER_MEMORY, "tasks", "create"], input=json.dumps(spec, ensure_ascii=False, default=str),
                        capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         return f"Walter Memory error: {(r.stderr or r.stdout).strip()[-800:]}"
     return r.stdout.strip()
+
+
+def _owner_run(ctx) -> bool:
+    """True unless the caller works under a run that is not the owner's (a test run never rings him)."""
+    meta = _run_meta(ctx)
+    if not meta.get("run_id"):
+        return True
+    r = subprocess.run([*WALTER_MEMORY, "runs", "show", meta["run_id"]], capture_output=True, text=True, timeout=30)
+    try:
+        return ((json.loads(r.stdout).get("run") or {}).get("origin") or {}).get("channel", "owner") == "owner"
+    except (ValueError, AttributeError):
+        return False
+
+
+@mcp.tool()
+def voice_call(reason: str, when: str = "", ctx: Context | None = None) -> str:
+    """Call Monsieur on Telegram, by voice, from Walter's own Telegram account (a real private call; the voice is the
+    Router's speech-to-speech model, the conversation continues his Telegram chat with Walter). Only when he asked
+    for it (« appelle-moi », « appelle-moi quand tu auras fini » → call this when the work is done) — never on your
+    own initiative, never anyone else. `reason` = why, in a few words (said when he picks up). `when` empty = now;
+    a time (ISO with offset, e.g. 2026-12-10T08:00:00+07:00) = a reminder by call at that time (« réveille-moi à
+    8h », « dans dix minutes »), kept by Walter's scheduler; if he does not pick up, the reminder is written to him.
+    Answers whether the call was placed or scheduled, or why not (feature off, account signed out, call policy)."""
+    reason = " ".join((reason or "").split())[:300]
+    if not reason:
+        return json.dumps({"ok": False, "error": "reason required"})
+    if not _owner_run(ctx):
+        return json.dumps({"ok": False, "error": "voice calls only reach the owner from his own conversations"})
+    if when.strip():
+        return task_create(goal=f"Appeler Monsieur : {reason}", remind_at=when.strip()[:40], remind_via="call",
+                           source="voice_call", ctx=ctx)
+    meta = _run_meta(ctx)
+    key = f"mcp:{meta.get('run_id') or 'direct'}:" + hashlib.sha256(reason.encode()).hexdigest()[:12]
+    try:
+        r = subprocess.run(["walter-voice", "call", "--trigger", "owner_request", "--reason", reason, "--key", key,
+                            "--json"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return json.dumps({"ok": False, "error": f"voice door unreachable ({type(e).__name__})"})
+    return (r.stdout or r.stderr).strip()[-1500:] or json.dumps({"ok": False, "error": f"exit {r.returncode}"})
 
 
 @mcp.tool()

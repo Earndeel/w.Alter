@@ -363,3 +363,53 @@ def test_progress_names_the_capabilities_at_work_never_python_and_shows_the_answ
     ev({"type": "turn.ended", "status": "ok"})
     assert [p["text"] for m, p in door.tg.calls if m == "sendMessage"][-1] == "Voici le comparatif complet."
     assert not any("python" in p.get("text", "") for m, p in door.tg.calls)
+
+
+def test_a_call_s_spoken_exchanges_are_never_re_sent_as_text(door):
+    sid = "telegram/monsieur/chat-1"
+    door.on_event(CHAT, sid, {"type": "turn.started", "recorded": True, "via": "voice", "seq": 1})
+    door.on_event(CHAT, sid, {"type": "message.user", "via": "voice", "text": "tu peux regarder ?", "seq": 2})
+    door.on_event(CHAT, sid, {"type": "message.assistant", "via": "voice", "text": "je regarde", "seq": 3})
+    door.on_event(CHAT, sid, {"type": "turn.ended", "status": "ok", "recorded": True, "seq": 4})
+    assert door.tg.sent() == [] and sid not in door.turns
+    # the request the voice model relays is a real turn: its written answer reaches the chat (links, documents)
+    door.on_event(CHAT, sid, {"type": "turn.started", "seq": 5})
+    door.on_event(CHAT, sid, {"type": "message.assistant", "text": "Voici le lien.", "seq": 6})
+    door.on_event(CHAT, sid, {"type": "turn.ended", "status": "ok", "seq": 7})
+    assert door.tg.sent()[-1] == "Voici le lien."
+
+
+def test_call_button_rings_the_owner_through_the_voice_door_and_never_reaches_the_engine(door, monkeypatch):
+    import json as _json
+    import subprocess as _sp
+    seen = []
+
+    class R:
+        stdout = _json.dumps({"ok": True, "placed": True, "key": "k"})
+
+    def fake_run(args, **kw):
+        seen.append(args)
+        return R()
+    monkeypatch.setattr(_sp, "run", fake_run)
+    monkeypatch.setattr(B.threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda s: target(*args)})())
+    door.handle(msg(B.CALL_BUTTON, 5))
+    door.handle(msg("/appel", 6))
+    assert [a[:2] for a in seen] == [["walter-voice", "call"]] * 2
+    assert seen[0][seen[0].index("--key") + 1] == f"tg-call-{CHAT}-5"
+    assert door.engine.ops == []                                       # not an engine turn
+    assert door.tg.sent()[-1].startswith("📞 Je vous appelle")
+    R.stdout = _json.dumps({"ok": False, "placed": False, "reason": "busy"})
+    door.handle(msg("/appel", 7))
+    assert door.tg.sent()[-1] == "⚠️ Appel impossible : un appel est déjà en cours."
+
+
+def test_call_menu_is_installed_once_per_known_chat_and_drops_the_keyboard(door):
+    door.state.d["chats"] = {str(CHAT): {}}
+    door.install_call_button()
+    door.install_call_button()
+    methods = [m for m, _ in door.tg.calls]
+    assert methods.count("setMyCommands") == 2 and methods.count("setChatMenuButton") == 2
+    cmds = [p for m, p in door.tg.calls if m == "setMyCommands"][0]["commands"]
+    assert cmds[0]["command"] == "appel"
+    kb = [p for m, p in door.tg.calls if m == "sendMessage"]
+    assert len(kb) == 1 and kb[0]["reply_markup"] == {"remove_keyboard": True}

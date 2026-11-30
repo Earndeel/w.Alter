@@ -118,6 +118,7 @@ INTERFACES = config.ENGINE_ROOT.parent / "interfaces"
 DOOR_PROFILE = {"web": "web", "telegram": "telegram"}   # voice / desktop: no door renders them yet (inactive)
 
 DOC_FORMS = ("s1", "s2")
+WEB_ROUTE, WEB_SERVICE = "gpt-web", "chatgpt"   # GPT web (owner 2026-11-29): Portal turns relayed verbatim to ChatGPT
 
 
 def _doc_layer(form: str) -> str:
@@ -158,6 +159,8 @@ def _walter_call_note(instructions: str) -> str:
             return part.strip()
     return ""     # the same for every session: the cached socle (`_system_content`)
 COMMENT_LINE = re.compile(r"\A\s*<!--.*?-->\s*", re.S)
+import httpx
+
 from .jobs import Job, Jobs
 from .llm import Answer, Client, LLMError
 from .policy import Policy
@@ -274,6 +277,7 @@ class Agent:
         self.pending_trigger: dict | None = None   # §7: what changed during execution, for a targeted reassessment
         self.fails: dict[str, int] = {}            # failures per tool in the running turn
         self.joined: list[asyncio.Future] = []     # waits of inputs that joined the running turn (steers)
+        self.records: list[dict] = []              # spoken exchanges of a call waiting for the running turn's end
 
     # ── who ──
     @property
@@ -454,6 +458,8 @@ class Engine:
         if a.seen_requests is None:
             a.seen_requests = {e["data"].get("source", {}).get("rpcId") for e in a.session.events
                                if e["type"] == "user/message" and (e["data"].get("source") or {}).get("rpcId")}
+            a.seen_requests |= {e["data"].get("request_id") for e in a.session.events
+                                if e["type"] == "turn/start" and e["data"].get("trigger") == "record"}
         return a.seen_requests
 
     def submit(self, a: Agent, text: str, *, request_id: str | None = None, mode: str = "queue",
@@ -473,6 +479,36 @@ class Engine:
             a.inbox.append(item)
             self._ensure(a)
         return {"replayed": False, "queued": a.busy and mode != "steer"}
+
+    def record(self, a: Agent, lines: list[dict], *, key: str, via: str, model: str | None = None) -> dict:
+        """Exchanges already spoken through a door (a call, 2026-11-29): journaled as a recorded turn — the owner's
+        words as user messages, Walter's as assistant messages, both marked `via` — so the conversation, Memory and the
+        next turns see what was said by voice. No model is called. While a turn runs they wait for its end (a turn's
+        window never changes under it); one key is one record, a door redelivering it gets `replayed`."""
+        seen = self._requests_seen(a)
+        if key in seen or any(r["key"] == key for r in a.records):
+            return {"replayed": True}
+        seen.add(key)
+        item = {"key": key, "lines": lines, "via": via, "model": model}
+        if a.busy:
+            a.records.append(item)
+            return {"replayed": False, "deferred": True}
+        self._write_record(a, item)
+        return {"replayed": False, "deferred": False}
+
+    def _write_record(self, a: Agent, item: dict) -> None:
+        s, via = a.session, item["via"]
+        turn = s.turns() + 1
+        s.append("turn/start", {"turn": turn, "request_id": item["key"], "trigger": "record", "via": via})
+        for ln in item["lines"]:
+            if ln["role"] == "user":
+                s.append("user/message", {"text": ln["text"], "turn": turn,
+                                          "source": {"kind": "user", "via": via, **({"at": ln["at"]} if ln.get("at") else {})}})
+            else:
+                s.append("assistant/message", {"text": ln["text"], "turn": turn, "step": 0, "via": via,
+                                               **({"model": item["model"]} if item.get("model") else {})})
+        s.append("turn/end", {"turn": turn, "status": "ok", "reason": {"kind": "completed"}, "ms": 0, "recorded": True},
+                 sync=True)
 
     def steer(self, a: Agent, text: str, *, source: dict | None = None) -> None:
         self.submit(a, text, mode="steer", source=source or {"kind": "user"})
@@ -537,7 +573,11 @@ class Engine:
         a.task = asyncio.get_running_loop().create_task(self._drive(a), name=f"agent:{a.sid}")
 
     async def _drive(self, a: Agent) -> None:
-        while a.inbox and not self.stopping:
+        while (a.inbox or a.records) and not self.stopping:
+            while a.records:                  # spoken while the last turn ran: journaled before the next one starts
+                self._write_record(a, a.records.pop(0))
+            if not a.inbox:
+                continue
             items, a.inbox = a.inbox, []
             try:
                 await self._turn(a, items)
@@ -580,28 +620,38 @@ class Engine:
         stats = {"steps": 0, "tool_calls": 0, "tool_errors": 0}
         status, reason, error = "ok", {"kind": "completed"}, None
         text = "\n\n".join(i["text"] for i in requests) if requests else ""
+        web = bool(requests) and not a.parent_sid and all((i["source"] or {}).get("route") == WEB_ROUTE for i in requests)
         try:
-            if requests:
-                run_id, plan, pack = await self._intake(a, turn, text, requests[0].get("request_id"))
+            if web:                            # GPT web (owner 2026-11-29): his words to ChatGPT, nothing else
+                if a.channel() == "owner":
+                    asyncio.get_running_loop().create_task(self.state_event(a, "message.owner", {"text": text[:4000]}))
+                if not a.title_asked and a.depth == 0:
+                    a.title_asked = True       # no model call for the title: the message goes to ChatGPT only
+                    words = " ".join(text.split()[:7])
+                    a.session.append("session/title", {"title": words[:60] + ("…" if len(words) > 60 else "")})
+                status, reason, error = await self._web_turn(a, turn, text, requests)
             else:
-                notice = "\n".join(i["text"] for i in items)
-                run_id, plan = await self._wake(a, turn, notice, sorted({i["source"]["kind"] for i in items}))
-                pack = ""
-            a.run_id, a.plan = run_id, plan
-            if tier0 is not None:
-                await tier0
-            if requests:
-                await self._window(a, plan)
-            if pack:
-                src = {"kind": "walter-intake", **{k: plan[k] for k in ("thread", "act", "level") if plan and plan.get(k)},
-                       **({"degraded": True} if plan and plan.get("degraded") else {})}
-                s.append("user/message", {"text": pack, "turn": turn, "source": src})
-            if requests and not a.parent_sid and a.channel() == "owner":
-                asyncio.get_running_loop().create_task(self.state_event(a, "message.owner", {"text": text[:4000]}))
-            if not a.title_asked and requests and a.depth == 0:
-                a.title_asked = True
-                asyncio.get_running_loop().create_task(self._title(a, text))
-            status, reason = await self._steps(a, turn, plan, stats, t0)
+                if requests:
+                    run_id, plan, pack = await self._intake(a, turn, text, requests[0].get("request_id"))
+                else:
+                    notice = "\n".join(i["text"] for i in items)
+                    run_id, plan = await self._wake(a, turn, notice, sorted({i["source"]["kind"] for i in items}))
+                    pack = ""
+                a.run_id, a.plan = run_id, plan
+                if tier0 is not None:
+                    await tier0
+                if requests:
+                    await self._window(a, plan)
+                if pack:
+                    src = {"kind": "walter-intake", **{k: plan[k] for k in ("thread", "act", "level") if plan and plan.get(k)},
+                           **({"degraded": True} if plan and plan.get("degraded") else {})}
+                    s.append("user/message", {"text": pack, "turn": turn, "source": src})
+                if requests and not a.parent_sid and a.channel() == "owner":
+                    asyncio.get_running_loop().create_task(self.state_event(a, "message.owner", {"text": text[:4000]}))
+                if not a.title_asked and requests and a.depth == 0:
+                    a.title_asked = True
+                    asyncio.get_running_loop().create_task(self._title(a, text))
+                status, reason = await self._steps(a, turn, plan, stats, t0)
         except asyncio.CancelledError:
             status, reason = "cancelled", {"kind": "aborted"}
             if self.stopping:
@@ -638,6 +688,101 @@ class Engine:
             await self._end_run(a, turn, status, stats, error)
         if status == "cancelled":
             await self.state_event(a, "interrupted", {"reason": "owner" if not self.stopping else "engine_stop"})
+
+    async def _web_turn(self, a: Agent, turn: int, text: str, requests: list[dict]) -> tuple[str, dict, dict | None]:
+        """GPT web (owner 2026-11-29): the owner's words go to ChatGPT exactly as written, through walter-llm's web
+        door (Browse drives chatgpt.com in the pre-loaded tab; the model is the rule's, « GPT-6.2 high »). No intake,
+        no memory context, no tools, no run. One Portal conversation = one ChatGPT conversation. The reply comes back as
+        Markdown; its images become files of the turn, shown in place."""
+        rid = next((i["request_id"] for i in requests if i.get("request_id")), None) or uuid.uuid4().hex
+        conv = "walter-" + str(a.root().meta.get("engine_session") or a.sid)
+        body = {"service": WEB_SERVICE, "message": text, "conversation": conv[:200], "request_id": f"walter-{rid}"[:200]}
+
+        async def converse() -> tuple[int, dict]:
+            # streamed (owner 2026-11-29, « l'expérience de réponse continue »): the reply shows while ChatGPT writes
+            # it (live event, never journaled); the final message replaces it. A gateway without stream answers JSON.
+            async with self.llm.http.stream(
+                    "POST", f"{config.LLM_URL}/v1/web/converse", json={**body, "stream": True},
+                    headers={"Authorization": f"Bearer {self.llm.token()}"},
+                    timeout=httpx.Timeout(660.0, connect=5.0)) as r:
+                kind = r.headers.get("content-type", "")
+                if not kind.startswith("application/x-ndjson"):
+                    raw = await r.aread()
+                    return r.status_code, (json.loads(raw) if kind.startswith("application/json") else {})
+                async for line in r.aiter_lines():
+                    try:
+                        m = json.loads(line) if line.strip() else None
+                    except ValueError:
+                        m = None
+                    if not isinstance(m, dict):
+                        continue
+                    if isinstance(m.get("live"), dict):
+                        lv = m["live"]
+                        a.notify({"type": "message.live", "text": str(lv.get("md") or ""),
+                                  "progress": lv.get("progress"), "via": WEB_ROUTE})
+                    elif "done" in m:
+                        return int(m["done"]), (m.get("result") if isinstance(m.get("result"), dict) else {})
+                return r.status_code, {"error": "stream_cut"}
+
+        call = asyncio.ensure_future(converse())
+        stop = asyncio.ensure_future(a.cancel.wait())
+        try:
+            done, _ = await asyncio.wait({call, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop.cancel()
+        if call not in done:               # stopped by the owner: ChatGPT may still finish in its own conversation
+            call.cancel()
+            return "cancelled", {"kind": "aborted"}, None
+        try:
+            status_code, out = call.result()
+        except Exception as e:  # noqa: BLE001
+            status_code, out = None, {"error": type(e).__name__}
+        if status_code != 200 or not out.get("ok"):
+            code = str(out.get("error") or (f"http {status_code}" if status_code is not None else "unreachable"))[:200]
+            a.session.append("user/message", {"text": f"ChatGPT web n'a pas répondu : {code}", "turn": turn,
+                                              "source": {"kind": "gpt-web-error"}})
+            return "error", {"kind": "error", "error": {"code": "gpt_web"}}, {"kind": "gpt_web", "message": code}
+        md = (out.get("reply_markdown") or out.get("reply") or "").strip()
+        folder = self.s.state / "gpt-web" / a.sid / re.sub(r"[^A-Za-z0-9._-]+", "_", rid)[:80]
+        extra, refs, page = [], {}, None
+        for f in out.get("files") or []:
+            if not f.get("data"):
+                continue
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            name = re.sub(r"[^\w.-]+", "_", Path(str(f.get("name") or "fichier")).name).strip("_") or "fichier"
+            path = folder / name
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as h:
+                h.write(base64.b64decode(f["data"]))
+            if f.get("kind") == "html" and f.get("src") == "wc-snapshot":   # the reply as ChatGPT shows it
+                page = path
+                continue
+            image = f.get("kind") == "image" or str(f.get("mime") or "").startswith("image/")
+            url = self.deliverable(a, str(path), name, announce=not image)
+            src = f.get("src")
+            for ref in (f.get("ref"), src if str(src or "").startswith("wc-shot:") else None):
+                if ref:
+                    refs[ref] = url
+            if image and src and f"]({src})" in md:
+                md = md.replace(f"]({src})", f"]({url})")
+            elif image and not f.get("ref"):
+                extra.append(f"![]({url})")
+        rich = None
+        if page is not None:      # its images point at the turn's files; one never read is left blank, never hot-linked
+            doc = page.read_text(encoding="utf-8", errors="replace")
+            doc = re.sub(r'"(wc-(?:img|shot):\d+)"', lambda m: '"' + refs.get(m.group(1), "data:,") + '"', doc)
+            page.write_text(doc, encoding="utf-8")
+            rich = self.deliverable(a, str(page), "reply.html", announce=False)
+        # images of the page not read as files (icons, avatars, citation favicons) are dropped, never hot-linked
+        md = re.sub(r"!\[[^\]]*\]\((?!/files/)[^)]*\)", "", md)
+        md = "\n\n".join(x for x in [md.strip(), *extra] if x)
+        m = out.get("model") or {}
+        label = " ".join(str(x) for x in (m.get("model"), m.get("effort_value") or m.get("effort")) if x) or WEB_SERVICE
+        if not md:
+            md = "*(réponse vide)*"
+        a.session.append("assistant/message", {"text": md, "turn": turn, "step": 0, "via": WEB_ROUTE,
+                                               "model": f"{WEB_ROUTE}/{label}", **({"rich": rich} if rich else {})})
+        return "ok", {"kind": "completed"}, None
 
     def _turn_text(self, a: Agent, turn: int) -> str:
         for e in reversed(a.session.events):
@@ -780,6 +925,7 @@ class Engine:
         ev = a.notify
         call = asyncio.ensure_future(self.llm.chat(messages=messages, tools=tools, model=model, run_id=a.run_id,
                                                    on_delta=lambda t: ev({"type": "message.delta", "text": t}),
+                                                   on_reasoning=lambda t: ev({"type": "reasoning.delta", "text": t}),
                                                    cancel=a.cancel, extra=extra))
         stop = asyncio.ensure_future(a.cancel.wait())
         try:
@@ -959,12 +1105,13 @@ class Engine:
         except Exception:  # noqa: BLE001
             return ""
 
-    def deliverable(self, a: Agent, path: str, title: str | None) -> str:
+    def deliverable(self, a: Agent, path: str, title: str | None, announce: bool = True) -> str:
         token = hashlib.sha256(f"{a.sid}:{path}:{time.time()}:{os.urandom(8).hex()}".encode()).hexdigest()[:32]
         self.deliverables[token] = {"path": path, "session": a.sid, "at": time.time(), "title": title}
         _write_json(self.s.state / "deliverables.json", self.deliverables)
         url = f"/files/{token}/{Path(path).name}"
-        a.session.append("deliverable", {"url": url, "title": title or Path(path).name, "path": path, "turn": a.turn_no})
+        if announce:                  # an image shown inside an answer needs no card of its own
+            a.session.append("deliverable", {"url": url, "title": title or Path(path).name, "path": path, "turn": a.turn_no})
         return url
 
     # ── approvals ──

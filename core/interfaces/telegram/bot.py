@@ -292,10 +292,22 @@ class State:
 # ── the door ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 HELP = ("Je suis Walter, sur mon propre moteur.\n\n"
-        "Écris-moi normalement. Commandes :\n"
+        "Écrivez-moi normalement. Commandes :\n"
+        "/appel — je vous appelle tout de suite (ou le bouton 📞 Appeler Walter)\n"
         "/stop — interrompre ce que je fais\n"
         "/nouveau — commencer une nouvelle conversation\n"
         "/etat — où j'en suis (tâche en cours, autorisations en attente)")
+
+# A bot can't be called on Telegram: /appel asks the voice door (`walter-voice`, its CLI) to ring the owner from
+# Walter's own account. It is the first entry of the bot's « Menu » button, left of the input field (29/11: the
+# reply-keyboard button took too much room; CALL_BUTTON stays understood for a keyboard still shown somewhere).
+CALL_BUTTON = "📞 Appeler Walter"
+NO_KEYBOARD = {"remove_keyboard": True}
+COMMANDS = [("appel", "📞 Walter vous appelle tout de suite"), ("stop", "Interrompre ce que je fais"),
+            ("nouveau", "Commencer une nouvelle conversation"), ("etat", "Où j'en suis")]
+CALL_REFUSALS = {"disabled": "les appels sont désactivés", "busy": "un appel est déjà en cours",
+                 "signed_out": "mon compte d'appel n'est pas connecté", "service_unreachable": "la porte vocale ne répond pas",
+                 "service_never_started": "la porte vocale n'est pas démarrée"}
 
 _MODEL_PREFIX = re.compile(r"^\[([^\]\n]{1,60})\]\s*")
 
@@ -454,6 +466,8 @@ class Bot:
 
     def on_event(self, chat: int, sid: str, ev: dict) -> None:
         kind = ev.get("type")
+        if ev.get("recorded") or (kind == "message.assistant" and ev.get("via") == "voice"):
+            return      # what was said during a call (2026-11-29): heard already, never re-sent as text
         if kind == "turn.started":
             turn = self.turns[sid] = Turn()
             threading.Thread(target=self._typing, args=(chat, turn), daemon=True).start()
@@ -572,7 +586,11 @@ class Bot:
             if cmd in ("/start", "/aide", "/help"):
                 self.session(chat)
                 self.send(chat, HELP + "".join(f"\n/{c} — écrire directement à {v} (service web, sans tour du moteur)"
-                                               for c, v in sorted(self.web_commands().items())))
+                                               for c, v in sorted(self.web_commands().items())),
+                          reply_markup=NO_KEYBOARD)
+                return
+            if cmd in ("/appel", "/call") or text == CALL_BUTTON:
+                threading.Thread(target=self.cmd_call, args=(chat, m["message_id"]), daemon=True).start()
                 return
             if cmd == "/stop":
                 return self.cmd_stop(chat)
@@ -791,6 +809,37 @@ class Bot:
         except TelegramError:
             pass
 
+    def cmd_call(self, chat: int, mid: int) -> None:
+        """Ring the owner now from Walter's call account (voice door; its call policy decides). Idempotent per message."""
+        cmd = (self.s.get("voice") or {}).get("call") or ["walter-voice", "call"]
+        try:
+            r = subprocess.run([*cmd, "--trigger", "owner_request", "--reason", "Monsieur a demandé l'appel depuis le bot",
+                                "--key", f"tg-call-{chat}-{mid}", "--json"], capture_output=True, text=True, timeout=60)
+            out = json.loads((r.stdout or "").strip() or "{}")
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            out = {"ok": False, "reason": type(e).__name__}
+        if out.get("ok") and (out.get("placed") or out.get("replayed")):
+            self.send(chat, "📞 Je vous appelle depuis mon compte d'appel.")
+        else:
+            why = str(out.get("reason") or "inconnu")
+            self.send(chat, f"⚠️ Appel impossible : {CALL_REFUSALS.get(why, why)}.")
+
+    def install_call_button(self) -> None:
+        """The command menu (/appel first) behind the bot's « Menu » button; once per chat, the old reply keyboard is
+        removed (a keyboard change can only arrive with a message)."""
+        try:
+            self.tg.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]})
+            self.tg.call("setChatMenuButton", {"menu_button": {"type": "commands"}})
+        except TelegramError as e:
+            log.warning("bot commands not set: %s", e)
+        for chat in list({int(k) for k in self.state.d["chats"]}):
+            if chat in (self.state.d.get("call_menu") or []):
+                continue
+            if self.send(chat, "📞 Pour m'appeler : bouton « Menu » à gauche du champ de saisie → /appel.",
+                         reply_markup=NO_KEYBOARD) is not None:
+                self.state.d.setdefault("call_menu", []).append(chat)
+                self.state.save()
+
     def cmd_stop(self, chat: int) -> None:
         sid = self.session(chat)
         try:
@@ -816,6 +865,7 @@ class Bot:
                 self.session(chat)                    # pick up followers of known chats after a restart
             except EngineError as e:
                 log.warning("resume chat follower: %s", e.code)
+        self.install_call_button()
         backoff = 1.0
         while not self.stop.is_set():
             try:

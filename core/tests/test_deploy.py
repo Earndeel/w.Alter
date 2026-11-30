@@ -134,6 +134,22 @@ class DeclaredRootsTests(Tree):
 
 
 class RepairTests(Tree):
+    def test_a_live_call_defers_the_voice_door(self):
+        from unittest import mock
+        voice = {'unit': 'walter-voice', 'stale': True}
+        with mock.patch.object(deploy, 'call_in_progress', return_value=True):
+            self.assertEqual(deploy.decide(voice, now=T0), 'defer:call_in_progress')
+        with mock.patch.object(deploy, 'call_in_progress', return_value=False):
+            self.assertEqual(deploy.decide(voice, now=T0), 'restart')
+
+        class R:
+            def __init__(self, out):
+                self.stdout = out
+        self.assertTrue(deploy.call_in_progress(lambda *a, **k: R('{"status": "ready", "call": "active"}')))
+        self.assertFalse(deploy.call_in_progress(lambda *a, **k: R('{"status": "ready", "call": null}')))
+        self.assertFalse(deploy.call_in_progress(lambda *a, **k: R('{"ok": false, "reason": "service_unreachable"}')))
+        self.assertTrue(deploy.call_in_progress(lambda *a, **k: R('not json')))
+
     def test_decide_gates(self):
         stale = {'unit': 'walter-llm', 'stale': True}
         self.assertEqual(deploy.decide({'unit': 'x', 'stale': False}), 'none:fresh')

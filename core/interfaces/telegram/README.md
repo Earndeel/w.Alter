@@ -22,7 +22,11 @@
   en 10 min : refus (règle du moteur).
 - Photos et documents : enregistrés dans l'instance (`state/core/telegram/inbox/<chat>/`, 0600) et nommés au moteur,
   qui les lit avec ses outils.
-- Commandes : `/stop` (interrompt le tour, `turn.cancel`), `/nouveau`, `/etat` (tâche en cours, autorisations en
+- Appel vocal (29/11) : un bot ne peut pas être appelé ; `/appel`, en tête du bouton « Menu » du bot (à gauche du champ
+  de saisie ; le clavier « 📞 Appeler Walter » essayé le 29/11 prenait trop de place et a été retiré), demande à la porte vocale (`walter-voice call`,
+  déclencheur `owner_request`, clé idempotente par message) de faire sonner Monsieur depuis le compte de Walter ;
+  jamais un tour du moteur. Menu des commandes posé par `setMyCommands` au démarrage.
+- Commandes : `/appel`, `/stop` (interrompt le tour, `turn.cancel`), `/nouveau`, `/etat` (tâche en cours, autorisations en
   attente), `/aide`.
 - Services web de Router (`/gpt [modèle] …`, lot E6) : servis par la porte sans tour du moteur — `[web] list`
   (`walter-router web-commands`) donne les commandes, `[web] run` (`walter-router web`) l'échange ; réponse telle

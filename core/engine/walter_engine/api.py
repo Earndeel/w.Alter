@@ -37,6 +37,9 @@ LEVELS = ("L1", "L2", "L3")
 PRESET_OF = {"web": "web-owner", "telegram": "telegram-owner", "api": "api", "command": "command", "mcp": "api",
              "schedule": "api", "webhook": "api", "lab": "api"}
 KEY_PREFIXES = ("dsh/vm/", "walter/vm/")
+VIAS = ("voice",)                       # a medium an owner message came through inside its door (a call, 2026-11-29)
+ROUTES = ("gpt-web",)                   # a message relayed as is to another service instead of Walter (GPT web, 2026-11-29)
+RECORD_MAX_LINES, RECORD_MAX_CHARS = 200, 60_000
 MAX_WAIT_MS = 30 * 60_000
 
 
@@ -146,29 +149,37 @@ def to_client_event(ev: dict, *, rich: bool = False, progress: bool = False) -> 
     base = {"seq": ev.get("seq"), "at": ev.get("time")}
     t = ev.get("type")
     if t == "turn/start":
-        return {**base, "type": "turn.started", "turn": d.get("turn")}
+        return {**base, "type": "turn.started", "turn": d.get("turn"),
+                **({"recorded": True, "via": d.get("via")} if d.get("trigger") == "record" else {})}
     if t == "turn/end":
         return {**base, "type": "turn.ended", "turn": d.get("turn"), "status": turn_status(d.get("reason")),
-                "reason": reason_of(d.get("reason"))}
+                "reason": reason_of(d.get("reason")), **({"recorded": True} if d.get("recorded") else {})}
     if t == "user/message":
         src = d.get("source") or {}
         if src.get("kind") != "user":
-            if rich and src.get("kind") in ("tool-jobs", "subagent-settled", "engine-restart", "walter-budget"):
+            if rich and src.get("kind") in ("tool-jobs", "subagent-settled", "engine-restart", "walter-budget", "gpt-web-error"):
                 return {**base, "type": "notice", "text": (d.get("text") or "")[:600]}
             return None
         return {**base, "type": "message.user", "request_id": src.get("rpcId"), "text": d.get("text") or "",
-                **({"source": "steer"} if rich and src.get("steer") else {})}
+                **({"source": "steer"} if rich and src.get("steer") else {}),
+                **({"route": src["route"]} if rich and src.get("route") else {}),
+                **({"via": src["via"]} if src.get("via") else {})}
     if t == "assistant/message":
         text = d.get("text") or ""
-        if not text:
+        reasoning = (d.get("reasoning") or "") if rich else ""     # the web interface shows the model's reasoning
+        if not text and not reasoning:
             return None
         return {**base, "type": "message.assistant", "turn": d.get("turn"), "step": d.get("step"), "text": text,
-                **({"model": d.get("model")} if rich and d.get("model") else {})}
+                **({"model": d.get("model")} if rich and d.get("model") else {}),
+                **({"reasoning": reasoning} if reasoning else {}),
+                **({"via": d["via"]} if d.get("via") else {}),
+                **({"rich_url": d["rich"]} if rich and d.get("rich") else {})}
     if t == "tool/call":
         if d.get("nested") and not rich:
             return _progress_call(base, d) if progress else None
         return {**base, "type": "tool.called", "turn": d.get("turn"), "name": d.get("name"), "call_id": d.get("callId"),
-                **({"args_preview": _preview(d.get("arguments") or "", 300)} if rich else {})}
+                **({"args_preview": _preview(d.get("arguments") or "", 300), "step": d.get("step"),
+                    **({"nested": True} if d.get("nested") else {})} if rich else {})}
     if t == "tool/result":
         if d.get("nested") and not rich:
             return None
@@ -371,6 +382,8 @@ class EngineApi:
             return await self.submit(body, "steer")
         if op == "turn.result":
             return await self.result(body)
+        if op == "turn.record":
+            return self.record(body)
         if op == "turn.cancel":
             return self.cancel(body)
         if op == "approval.list":
@@ -462,6 +475,16 @@ class EngineApi:
         request_id = str(key) if key else str(uuid.uuid4())
         if not 8 <= len(request_id) <= 200:
             raise ApiError(400, "invalid_idempotency_key")
+        via = body.get("via")
+        if via is not None and via not in VIAS:
+            raise ApiError(400, "invalid_via", "via: " + "|".join(VIAS))
+        route = body.get("route")              # GPT web (owner 2026-11-29): his words relayed verbatim to ChatGPT
+        if route is not None:
+            if route not in ROUTES:
+                raise ApiError(400, "invalid_route", "route: " + "|".join(ROUTES))
+            if (row.get("principal") or {}).get("kind") not in ("owner", "test"):
+                raise ApiError(403, "owner_only")
+            mode = "queue"                     # a relayed message never steers a running turn
         a = self.agent(row)
         now = time.time()
         for k in [k for k, t in self.accepted.items() if now - t > 3600]:
@@ -471,7 +494,10 @@ class EngineApi:
         if not replay:
             if key:
                 self.accepted[seen] = now
-            r = self.e.submit(a, text, request_id=request_id, mode=mode, source={"kind": "user"})
+            # a request a door relays for the owner (the voice model asking Walter during a call): his own words
+            # are the recorded lines (turn.record), this text is the relay's wording — marked so, never his quote
+            src = {"kind": "user", **({"via": via, "relay": True} if via else {}), **({"route": route} if route else {})}
+            r = self.e.submit(a, text, request_id=request_id, mode=mode, source=src)
             replay = bool(r.get("replayed"))
         out = {"accepted": True, "session_id": row["session_id"], "request_id": request_id, "walter_session": a.key,
                "mode": mode, **({"replayed": True} if replay else {})}
@@ -479,6 +505,44 @@ class EngineApi:
         if not wait:
             return out
         return {**out, "result": await self.watch(a, request_id, min(int(wait or 0), MAX_WAIT_MS))}
+
+    def record(self, body: dict) -> dict:
+        """Exchanges already spoken through the door (a call): journaled in the session as a recorded turn, no model
+        called (engine.record). Owner conversations only; idempotent by `idempotency_key`."""
+        row = self.row(body.get("session_id"))
+        if (row.get("principal") or {}).get("kind") not in ("owner", "test"):
+            raise ApiError(403, "owner_only")
+        via = body.get("via")
+        if via not in VIAS:
+            raise ApiError(400, "invalid_via", "via: " + "|".join(VIAS))
+        key = str(body.get("idempotency_key") or "")
+        if not 8 <= len(key) <= 200:
+            raise ApiError(400, "idempotency_key_required")
+        raw = body.get("lines")
+        if not isinstance(raw, list) or not 1 <= len(raw) <= RECORD_MAX_LINES:
+            raise ApiError(400, "invalid_lines", f"lines: 1..{RECORD_MAX_LINES} {{role: user|assistant, text}}")
+        lines, total = [], 0
+        for ln in raw:
+            if not isinstance(ln, dict) or ln.get("role") not in ("user", "assistant") or not isinstance(ln.get("text"), str):
+                raise ApiError(400, "invalid_lines", "each line {role: user|assistant, text}")
+            text = ln["text"].strip()
+            if text:
+                total += len(text)
+                lines.append({"role": ln["role"], "text": text,
+                              **({"at": int(ln["at"])} if isinstance(ln.get("at"), int) else {})})
+        if not lines:
+            raise ApiError(400, "empty_message")
+        if total > RECORD_MAX_CHARS:
+            raise ApiError(413, "record_too_long", f"at most {RECORD_MAX_CHARS} characters per record")
+        model = body.get("model")
+        if model is not None and not MODEL_ID.match(str(model)):
+            raise ApiError(400, "invalid_model")
+        a = self.agent(row)
+        r = self.e.record(a, lines, key=key, via=via, model=model)
+        self.journal("turn.record", {"session_id": row["session_id"], "via": via, "lines": len(lines),
+                                     **({"replayed": True} if r.get("replayed") else {})})
+        return {"accepted": True, "session_id": row["session_id"], "request_id": key, "lines": len(lines),
+                **({"replayed": True} if r.get("replayed") else {}), **({"deferred": True} if r.get("deferred") else {})}
 
     async def result(self, body: dict) -> dict:
         row = self.row(body.get("session_id"))
