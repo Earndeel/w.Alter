@@ -326,7 +326,7 @@ class ConversationLiveTests(unittest.TestCase):
         self.assertNotIn("model_ms", plain["timings"])
         out = self.send("Avec choix", model="beta high", label="model choice")
         self.assertTrue(out["ok"], out)
-        self.assertEqual(out["model"], {"model": "Beta Pro", "effort": "High"})
+        self.assertEqual(out["model"], {"model": "Beta Pro", "effort": "High", "effort_value": "high"})
         self.assertIn("[Beta Pro/high]", out["reply"])
         kept = self.send("Choix conservé")
         self.assertIn("[Beta Pro/high]", kept["reply"])
@@ -358,7 +358,9 @@ class ConversationLiveTests(unittest.TestCase):
         out = self.send("Fais une image et un fichier", label="outputs")
         self.assertTrue(out["ok"], out)
         kinds = {f["kind"]: f for f in out["files"]}
-        self.assertEqual(set(kinds), {"image", "file"}, out["files"])
+        # + the reply as the page shows it (wc-snapshot, 2026-11-29)
+        self.assertEqual(set(kinds), {"image", "file", "html"}, out["files"])
+        self.assertEqual(kinds["html"]["src"], "wc-snapshot")
         self.assertGreater(out["timings"]["download_ms"], 0)   # the service's hand-over, counted as external
         img, csv = Path(kinds["image"]["path"]), Path(kinds["file"]["path"])
         self.assertEqual(img.read_bytes(), chat_fixture.PNG)
@@ -377,7 +379,7 @@ class ConversationLiveTests(unittest.TestCase):
         self.assertTrue(out["ok"], out)
         self.assertEqual(out["reply"], "")
         self.assertEqual(out["match"], "recipe")
-        self.assertEqual([f["kind"] for f in out["files"]], ["image"])
+        self.assertEqual([f["kind"] for f in out["files"] if f.get("src") != "wc-snapshot"], ["image"])
 
     def test_19_tool_turn_progress_message_is_not_the_reply(self):
         """2026-11-08 real ChatGPT: a tool-using turn shows a progress message first (its own reply element),
@@ -387,6 +389,15 @@ class ConversationLiveTests(unittest.TestCase):
         self.assertNotIn("étape intermédiaire", out["reply"])
         self.assertIn("Réponse à : Utilise un outil puis réponds", out["reply"])
         self.assertTrue(out["reply"].endswith("FIN"))
+
+    def test_20_late_image_is_waited_for_not_the_page_line(self):
+        """2026-11-30 real ChatGPT (GPT web in the Portal): the empty reply element is gone when the generation ends,
+        the image is drawn later; the line « … peut faire des erreurs » above the composer was returned as the reply."""
+        out = self.send("Une image tardive", label="late image")
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("erreurs", out["reply"])
+        self.assertEqual(out["reply"], "")
+        self.assertEqual([f["kind"] for f in out["files"]], ["image"])
 
 
 if __name__ == "__main__":

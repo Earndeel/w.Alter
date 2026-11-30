@@ -52,7 +52,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 try:
     import fcntl
@@ -68,6 +68,7 @@ ENGINES = {
 }
 DISPLAY = os.environ.get("WALTER_BROWSE_DISPLAY", ":101")  # X display of the engines (their units)
 CHUNK_S = 45          # one awaited evaluate stays well under the engine's HTTP timeouts
+LIVE_S = 0.7          # with a live caller: how often the reply being written is read
 KEEP_REQUESTS = 20    # idempotency log per conversation
 DEFAULTS = {"engine": "camoufox", "submit": {"key": "Enter"}, "busy": None, "error": '[role="alert"]',
             "settle_ms": 150, "quiet_ms": 2000, "timeout_s": 180}
@@ -110,6 +111,10 @@ class Engine:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ConversationError(f"engine {path} unreachable: {exc}") from None
 
+    def close_tab(self, tab: str) -> None:
+        with contextlib.suppress(ConversationError):
+            self.call("/tab/close", {"tabId": tab}, timeout=10)
+
     def new_tab(self) -> str:
         return self.call("/tab/new", {})["tabId"]
 
@@ -132,7 +137,7 @@ class Engine:
 # the engine, so waiting is a MutationObserver resolving a promise: no polling from Python.
 _JS = r"""
 (() => {
-const V = 15;
+const V = 28;
 if (window.__wc && window.__wc.v === V) return window.__wc;
 const norm = s => (s || '').replace(/\s+/g, ' ').trim();
 const vis = el => { if (!el || !el.isConnected) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -241,10 +246,18 @@ wc.arm = (id, cfg, msg, resume) => {    // install the observer BEFORE submit
     if (cfg.user && cfg.reply) {
       echo = recipeEcho();
       if (echo) reply = qa(cfg.reply).find(r => follows(echo, r) && !r.contains(echo)) || null;
+      if (reply) st.replySeen = true;
       if (echo && (!reply || !norm(text(reply)))) mediaOnly = wc.media(st, echo).length > 0;
     }
-    if (!echo || (!reply && !mediaOnly)) { mode = 'generic'; echo = genericEcho(); reply = echo ? genericReply(echo) : null; }
+    // The generic search is for a recipe the page no longer matches. Once the recipe's own reply element was seen in
+    // this exchange, the recipe holds: a turn with no text and no image yet is still coming (2026-11-30: a ChatGPT
+    // image is drawn after its empty reply element is gone; the generic search took the page's « ChatGPT peut faire
+    // des erreurs » line, above the composer, for the reply and returned it without the image).
+    const waiting = !!echo && !reply && !mediaOnly && st.replySeen;
+    if (!echo || (!reply && !mediaOnly && !waiting)) { mode = 'generic'; echo = genericEcho(); reply = echo ? genericReply(echo) : null; }
     st.echo = echo; st.reply = reply; st.mode = mode;
+    // an image finishing its load changes no DOM node: look again shortly rather than wait for the next mutation
+    if (waiting) { clearTimeout(st.poll); st.poll = setTimeout(check, 1000); }
     const t = reply ? norm(text(reply)) : '';
     // first real content (a '…' placeholder is not a token)
     if (st.firstAt === null && (mediaOnly || /[\p{L}\p{N}]/u.test(t))) {
@@ -255,6 +268,9 @@ wc.arm = (id, cfg, msg, resume) => {    // install the observer BEFORE submit
     const err = qa(cfg.error).find(e => vis(e) && !st.errBefore.has(e) && norm(text(e)));
     if (err) { st.error = norm(text(err)).slice(0, 200); return finish('error'); }
     if (!t && !mediaOnly) return;
+    // a reply that is only a progress line (« Thinking », « Recherche sur le web… ») is not an answer: 2026-11-29, a
+    // generation cut on the service's side left « Thinking » alone and it was returned as the reply
+    if (!mediaOnly && PROGRESS.test(t)) return;
     if (cfg.busy && qa(cfg.busy).some(vis)) { st.busySeen = true; return; }   // still generating
     // short settle only once the recipe's busy element was really seen this exchange; a busy selector
     // the site no longer matches (update, other locale) falls back to quiescence instead of cutting the reply
@@ -280,6 +296,7 @@ wc.arm = (id, cfg, msg, resume) => {    // install the observer BEFORE submit
   check();
   return { armed: true, oldUsers: st.oldUsers.size };
 };
+const PROGRESS = /^(thinking|thought for|réflexion|réfléchi|pensée|searching|recherche (sur|en|dans)|analy[sz]ing|reading|browsing|looking)[^\n]{0,40}$/i;
 wc.submitted = (id) => { const st = R[id]; if (st) st.submitAt = performance.now(); return true; };
 wc.wait = (id, ms) => {
   const st = R[id]; if (!st) return { state: 'unknown' };
@@ -297,6 +314,345 @@ wc.replyText = (st) => {
   const shown = rs.filter(vis);
   const parts = (shown.length ? shown : rs).map(r => text(r).trim()).filter(Boolean);
   return parts.length ? parts.join('\n\n') : own;
+};
+// The same reply as Markdown (owner 2026-11-29: the Portal shows ChatGPT's format — headings, lists, tables, code,
+// links, images). Images keep their page source; the caller maps them to the files read by wc.outputs.
+const SHOT_SEL = '[data-testid*="map-widget"], [data-testid*="chart-widget"], [data-testid*="chart-container"]';
+const MD_SKIP = 'button,svg,style,script,noscript,[aria-hidden="true"],[role="tooltip"],[data-state="closed"] [role="menu"]';
+wc.md = (root) => {
+  const hidden = (n) => { const cs = getComputedStyle(n); return cs.display === 'none' || cs.visibility === 'hidden'; };
+  const inl = (n) => {
+    if (n.nodeType === 3) return n.nodeValue.replace(/\s+/g, ' ');
+    if (n.nodeType !== 1 || n.matches(MD_SKIP) || hidden(n)) return '';
+    const t = n.tagName, kids = () => [...n.childNodes].map(inl).join('');
+    if (t === 'BR') return '  \n';
+    if (t === 'IMG') { const src = n.currentSrc || n.src; return src ? `![${(n.alt || '').replace(/[\[\]]/g, '')}](${src})` : ''; }
+    if (t === 'CODE') return '`' + n.textContent.replace(/`/g, '\u02cb') + '`';
+    if (t === 'STRONG' || t === 'B') {
+      const raw = kids(), k = raw.trim();
+      return k ? `${/^\s/.test(raw) ? ' ' : ''}**${k}**${/\s$/.test(raw) ? ' ' : ''}` : '';
+    }
+    if (t === 'EM' || t === 'I') { const k = kids().trim(); return k ? `*${k}*` : ''; }
+    if (t === 'DEL' || t === 'S') { const k = kids().trim(); return k ? `~~${k}~~` : ''; }
+    if (t === 'A') { const k = kids().trim(), h = n.getAttribute('href') || '';
+      return /^https?:/.test(h) ? (k && k !== h ? `[${k}](${h})` : h) : k; }
+    if (t === 'SUP' && n.querySelector('a')) return '';
+    if (n.getAttribute('role') === 'button' && n.querySelector('[data-pill]')) {   // a source pill (« Tourisme Bretagne +1 »): its name
+      const parts = [...n.querySelectorAll('span')].filter(x => !x.querySelector('span')).map(x => x.textContent.trim()).filter(Boolean);
+      const label = (parts.length ? parts.join(' ') : n.textContent).replace(/\s+/g, ' ').trim();
+      return label && label.length <= 120 ? ` *(${label})*` : '';
+    }
+    return kids();
+  };
+  const blk = (n, depth) => {
+    if (n.nodeType === 3) return n.nodeValue.trim() ? n.nodeValue.replace(/\s+/g, ' ') : '';
+    if (n.nodeType !== 1 || n.matches(MD_SKIP) || (hidden(n) && !n.matches(SHOT_SEL))) return '';
+    const t = n.tagName;
+    if (n.matches(SHOT_SEL) || (t === 'CANVAS' && n.width >= 200 && n.height >= 120)) {   // a map or a chart: an image of it
+      const k = (wc.shotEls = wc.shotEls || []).push(n) - 1;
+      const alt = n.innerText ? n.innerText.split('\n').map(x => x.trim()).filter(x => x && !/^use .*(map|zoom)/i.test(x)).join(' ').slice(0, 200) : '';
+      return `\n\n![${(alt || (/map/i.test(n.getAttribute('data-testid') || '') ? 'Carte' : 'Graphique')).replace(/[\[\]()]/g, '')}](wc-shot:${k})\n\n`;
+    }
+    if (/^H[1-6]$/.test(t)) return '\n\n' + '#'.repeat(+t[1]) + ' ' + inl(n).trim() + '\n\n';
+    if (t === 'P') return '\n\n' + inl(n).trim() + '\n\n';
+    if (t === 'HR') return '\n\n---\n\n';
+    if (t === 'PRE') {
+      const c = n.querySelector('code'), lang = ((c && c.className.match(/language-([\w+-]+)/)) || [])[1] || '';
+      return '\n\n```' + lang + '\n' + (c || n).textContent.replace(/\n$/, '') + '\n```\n\n';
+    }
+    if (t === 'BLOCKQUOTE') return '\n\n' + kids(n, depth).trim().split('\n').map(l => '> ' + l).join('\n') + '\n\n';
+    if (t === 'UL' || t === 'OL') {
+      let i = +(n.getAttribute('start') || 1);
+      const items = [...n.children].filter(c => c.tagName === 'LI').map(li => {
+        const mark = t === 'OL' ? (i++) + '. ' : '- ', pad = '  '.repeat(depth);
+        const body = kids(li, depth + 1).trim().replace(/\n{2,}/g, '\n');
+        return pad + mark + body.split('\n').map((l, k) => k ? (/^\s*([-*]|\d+\.) /.test(l) ? l : pad + '  ' + l.trim()) : l).join('\n');
+      });
+      return '\n\n' + items.join('\n') + '\n\n';
+    }
+    if (t === 'TABLE') {
+      const rows = [...n.querySelectorAll('tr')].map(tr => [...tr.children].map(c => inl(c).trim().replace(/\|/g, '\\|').replace(/\n/g, ' ')));
+      if (!rows.length) return '';
+      const w = Math.max(...rows.map(r => r.length)), line = r => '| ' + [...r, ...Array(w - r.length).fill('')].join(' | ') + ' |';
+      return '\n\n' + [line(rows[0]), '|' + ' --- |'.repeat(w), ...rows.slice(1).map(line)].join('\n') + '\n\n';
+    }
+    if (t === 'IMG' || /^(SPAN|A|STRONG|B|EM|I|CODE|BR|DEL|S|SUP|SUB)$/.test(t)) return inl(n);
+    return kids(n, depth);
+  };
+  const kids = (n, depth) => {
+    let out = '', run = '';
+    for (const c of n.childNodes) {
+      const inline = c.nodeType === 3 || (c.nodeType === 1 && /^(SPAN|A|STRONG|B|EM|I|CODE|BR|DEL|S|SUP|SUB|IMG)$/.test(c.tagName));
+      if (inline) run += inl(c); else { if (run.trim()) out += '\n\n' + run.trim() + '\n\n'; run = ''; out += blk(c, depth); }
+    }
+    if (run.trim()) out += (out ? '\n\n' : '') + run.trim();
+    return out;
+  };
+  // « Source *(Source)* »: ChatGPT shows the source's name then its pill, keep the pill only
+  return blk(root, 0).replace(/\*\*\*\*/g, '')
+    .replace(/([^\n*()]+?)\s+\*\(\1((?: \+\d+)?)\)\*/g, '*($1$2)*')
+    .replace(/[ \t]+\n/g, m => m.endsWith('  \n') ? m : '\n').replace(/\n{3,}/g, '\n\n').trim();
+};
+// the reply's elements, as replyText picks them
+const replyEls = (st) => {
+  if (st.mode !== 'recipe' || !st.echo || !st.echo.isConnected || !st.cfg.reply) return st.reply ? [st.reply] : [];
+  const next = qa(st.cfg.user).find(u => u !== st.echo && follows(st.echo, u) && !st.echo.contains(u));
+  let rs = qa(st.cfg.reply).filter(r => follows(st.echo, r) && !r.contains(st.echo) && (!next || follows(r, next)));
+  rs = rs.filter(r => !rs.some(o => o !== r && o.contains(r)));
+  const shown = rs.filter(vis);
+  return shown.length ? shown : rs;
+};
+wc.replyMd = (id) => {
+  const st = R[id]; if (!st) return null;
+  wc.shotEls = [];
+  const parts = replyEls(st).map(r => wc.md(r)).filter(Boolean);
+  return parts.length ? parts.join('\n\n') : null;
+};
+// The reply as the service shows it (owner 2026-11-29, « regarde bien le retour dans le site et ce qu'on a dans le
+// Portal, on est quand même loin »): its DOM frozen in an inert document (no script, no handler, no form), wrapped in
+// empty copies of its ancestors (their classes carry the page's descendant rules, reset to plain blocks by the
+// caller), with only the CSS rules that match it, taken under the dark theme. Images become wc-img:N (the caller
+// reads them), the widgets of the last replyMd wc-shot:k (their screenshots), sprite icons are inlined, the fonts the
+// kept rules name (math) embedded. Run after replyMd.
+wc.snapshot = (id) => R[id] ? wc.snapshotOf(replyEls(R[id])) : null;
+// The sources behind each citation pill, as its popover lists them (opened by the same pointer events as a click,
+// closed after): site, title, summary; the link is the reply's own link to that site when it has one, else the site.
+wc.pillSources = async (roots) => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const fire = (el) => { for (const t of ['pointerdown', 'pointerup']) el.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: 'mouse', button: 0 })); el.click(); };
+  const pills = roots.flatMap(r => [...r.querySelectorAll('[role="button"][data-d-component="popover-trigger"]')]).filter(p => p.querySelector('[data-pill]')).slice(0, 40);
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+  const links = {};
+  roots.forEach(r => r.querySelectorAll('a[href^="http"]').forEach(a => { const h = host(a.href); if (h && !links[h]) links[h] = a.href; }));
+  const entries = [];
+  for (const p of pills) {
+    let got = [];
+    try {
+      const dialog = () => { const id = p.getAttribute('aria-controls'); return id ? document.getElementById(id) : null; };
+      const opened = !dialog(); if (opened) fire(p);
+      let items = [];
+      for (let i = 0; i < 20; i++) {
+        const d = dialog(); items = d ? [...d.querySelectorAll('button[aria-label^="Open"]')] : [];
+        if (items.length && items.every(e => e.innerText.trim())) break;
+        await sleep(100);
+      }
+      got = items.slice(0, 12).map(e => {
+        const fav = (e.querySelector('img') || {}).src || '';
+        let d = ''; try { d = host(new URL(fav).searchParams.get('domain') || ''); } catch (x) { }
+        const t = e.innerText.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 3).map(x => x.slice(0, 300));
+        if (!t.length) t.push((e.getAttribute('aria-label') || '').replace(/^Open\s+/, ''));
+        return { d, h: links[d] || (d ? 'https://' + d + '/' : ''), t };
+      }).filter(x => x.t[0] || x.d);
+      if (opened && dialog()) {
+        for (const tg of [dialog(), document]) tg && tg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await sleep(120); if (dialog()) { fire(p); await sleep(120); }
+      }
+    } catch (e) { }
+    entries.push(got);
+  }
+  return { pills, entries };
+};
+// The reply while it is written (owner 2026-11-29: « l'expérience de réponse continue »): its Markdown so far,
+// without images (read as files at the end), or the progress line ChatGPT shows before it writes.
+wc.live = (id) => {
+  const st = R[id]; if (!st || !st.reply || !st.reply.isConnected) return null;
+  const keep = wc.shotEls; wc.shotEls = [];
+  try {
+    const els = replyEls(st), t = els.map(e => norm(text(e))).join(' ').trim();
+    if (!t || PROGRESS.test(t)) return { md: '', progress: t.slice(0, 80) };
+    const md = els.map(r => wc.md(r)).filter(Boolean).join('\n\n');
+    return { md: md.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\n{3,}/g, '\n\n').trim() };
+  } catch (e) { return null; } finally { wc.shotEls = keep; }
+};
+wc.snapshotOf = async (roots) => {
+  if (!roots || !roots.length) return null;
+  const H = document.documentElement, D = document.implementation.createHTMLDocument('');
+  const abs = (u) => { try { return new URL(u, location.href).href; } catch (e) { return ''; } };
+  // what the Portal makes interactive (owner 2026-11-29, « la carte n'est pas interactive, quand je clique sur les
+  // images elles grossissent pas »): the places of each map, the sources behind each citation pill
+  const maps = (wc.shotEls || []).map(w => [...w.querySelectorAll('[data-map-marker-latitude]')].slice(0, 60).map(m => ({
+    lat: +m.getAttribute('data-map-marker-latitude'), lng: +m.getAttribute('data-map-marker-longitude'),
+    label: (m.innerText || m.getAttribute('aria-label') || '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, 3)
+  })).filter(p => isFinite(p.lat) && isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180));
+  const src = await wc.pillSources(roots);
+  (wc.shotEls || []).forEach((e, k) => e.setAttribute('data-wc-shot', k));
+  src.pills.forEach((e, k) => e.setAttribute('data-wc-pill', k));
+  const clones = roots.map(r => D.importNode(r, true));
+  (wc.shotEls || []).forEach(e => e.removeAttribute('data-wc-shot'));
+  src.pills.forEach(e => e.removeAttribute('data-wc-pill'));
+  // a <div> inside a <p> (React builds it, HTML cannot say it) would close the paragraph when the page is read back —
+  // the citation pills came out empty (2026-11-29): such divs become spans that keep their displayed box
+  const inP = (r) => [...r.querySelectorAll('p div')];
+  const od = roots.flatMap(inP), cd = clones.flatMap(inP);
+  if (od.length === cd.length) cd.forEach((dv, i) => {
+    const sp = D.createElement('span');
+    for (const a of dv.attributes) sp.setAttribute(a.name, a.value);
+    sp.style.display = getComputedStyle(od[i]).display;
+    while (dv.firstChild) sp.appendChild(dv.firstChild);
+    dv.replaceWith(sp);
+  });
+  // ancestors, outermost last, as empty shells
+  const anc = []; for (let e = roots[0].parentElement; e && e !== document.body && e !== H; e = e.parentElement) anc.push(e);
+  let shell = null, inner = null;
+  for (const e of anc) {
+    const c = D.importNode(e, false); c.classList.add('wc-anc');
+    if (shell) c.appendChild(shell); else inner = c;
+    shell = c;
+  }
+  if (!shell) shell = inner = D.createElement('div');
+  clones.forEach(c => inner.appendChild(c));
+  // inert: no script, form, frame or handler; links open outside
+  shell.querySelectorAll('script,noscript,iframe,frame,object,embed,template,style,link,meta,base,form,input,textarea,select').forEach(x => x.remove());
+  shell.querySelectorAll('button').forEach(b => { if (!b.textContent.trim() && !b.querySelector('img')) b.remove(); });
+  shell.querySelectorAll('[data-wc-shot]').forEach(w => {
+    const box = w.cloneNode(false), im = D.createElement('img');
+    box.removeAttribute('data-wc-shot');
+    im.setAttribute('src', 'wc-shot:' + w.getAttribute('data-wc-shot'));
+    im.setAttribute('alt', ''); im.setAttribute('style', 'display:block;width:100%;height:100%;object-fit:cover');
+    const k = +w.getAttribute('data-wc-shot');
+    if (maps[k] && maps[k].length) box.setAttribute('data-wc-map', JSON.stringify(maps[k]));
+    // the box keeps the widget's own height: a failed screenshot (empty image) no longer collapses a map to nothing
+    const h0 = wc.shotEls[k] ? Math.round(wc.shotEls[k].getBoundingClientRect().height) : 0;
+    const hh = Math.max(maps[k] && maps[k].length ? 300 : 0, h0); if (hh) box.style.height = hh + 'px';
+    box.appendChild(im); w.replaceWith(box);
+  });
+  shell.querySelectorAll('[data-wc-pill]').forEach(p => {
+    const e = src.entries[+p.getAttribute('data-wc-pill')]; p.removeAttribute('data-wc-pill');
+    if (e && e.length) p.setAttribute('data-wc-src', JSON.stringify(e));
+  });
+  for (const el of [shell, ...shell.querySelectorAll('*')]) {
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase();
+      if (n.startsWith('on') || ['srcset', 'sizes', 'contenteditable', 'tabindex', 'autofocus', 'formaction', 'ping'].includes(n)) el.removeAttribute(a.name);
+      else if (/^\s*javascript:/i.test(a.value)) el.removeAttribute(a.name);
+    }
+    if (el.tagName === 'A' && el.getAttribute('href')) {
+      el.setAttribute('href', abs(el.getAttribute('href'))); el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener noreferrer');
+    }
+  }
+  // images → wc-img:N
+  const imgs = [], seen = new Map();
+  shell.querySelectorAll('img').forEach(im => {
+    const raw = im.getAttribute('src') || '';
+    if (/^(wc-shot:|data:)/.test(raw)) return;
+    const src = abs(raw); if (!/^https?:/.test(src)) { im.remove(); return; }
+    if (!seen.has(src)) { seen.set(src, imgs.length); imgs.push({ src }); }
+    im.setAttribute('src', 'wc-img:' + seen.get(src)); im.setAttribute('loading', 'lazy');
+  });
+  // sprite icons (<use href="/icons.svg#id">) inlined
+  const sprites = {};
+  for (const u of [...shell.querySelectorAll('use')]) {
+    const href = u.getAttribute('href') || u.getAttribute('xlink:href') || '';
+    const [file, frag] = href.split('#'); if (!frag) continue;
+    try {
+      let doc = null;
+      if (file) { sprites[file] = sprites[file] || fetch(abs(file)).then(r => r.text()).then(t => new DOMParser().parseFromString(t, 'image/svg+xml')); doc = await sprites[file]; }
+      const sym = (doc || document).getElementById(frag); if (!sym) continue;
+      const svg = u.closest('svg');
+      if (svg && !svg.getAttribute('viewBox') && sym.getAttribute('viewBox')) svg.setAttribute('viewBox', sym.getAttribute('viewBox'));
+      const g = D.createElementNS('http://www.w3.org/2000/svg', 'g');
+      for (const ch of sym.childNodes) g.appendChild(D.importNode(ch, true));
+      u.replaceWith(g);
+    } catch (e) { }
+  }
+  // CSS: the rules that match the reply, its ancestors or the root (theme variables), under the dark theme
+  // inner blocks carry their own theme too (ChatGPT's widgets: data-theme="light")
+  const themed = [H, ...anc, ...roots.flatMap(r => [r, ...r.querySelectorAll('[data-theme]')])].filter(e => e.hasAttribute('data-theme') || e === H);
+  const themes = themed.map(e => e.getAttribute('data-theme')), hadDark = H.classList.contains('dark');
+  themed.forEach(e => e.setAttribute('data-theme', 'dark')); H.classList.add('dark');
+  shell.querySelectorAll('[data-theme]').forEach(e => e.setAttribute('data-theme', 'dark'));
+  if (shell.hasAttribute('data-theme')) shell.setAttribute('data-theme', 'dark');
+  const strip = (sel) => sel.replace(/::?(hover|focus|focus-visible|focus-within|active|visited|before|after|placeholder|marker|selection|first-line|first-letter|backdrop|-webkit-[\w-]+|-moz-[\w-]+)(\([^)]*\))?/g, '');
+  const memo = new Map();
+  const match = (r) => {
+    if (memo.has(r)) return memo.get(r);
+    let m = null;
+    for (const part of r.selectorText.split(',')) {
+      const p = strip(part).trim(); if (!p) continue;
+      try {
+        if (H.matches(p) || document.body.matches(p)) { m = 'root'; break; }   // theme variables ([data-theme=dark], :root…)
+        if (roots.some(r0 => r0.matches(p) || r0.querySelector(p)) || anc.some(a => a.matches(p))) { m = 'el'; break; }
+      } catch (e) { }
+    }
+    memo.set(r, m); return m;
+  };
+  const groups = (r) => r.cssRules && (r instanceof CSSMediaRule || r instanceof CSSSupportsRule || r instanceof CSSLayerBlockRule || (window.CSSContainerRule && r instanceof CSSContainerRule));
+  const used = new Set(), defs = new Map(), anim = new Set(), fams = new Set();
+  const scan = (txt) => { for (const m of txt.matchAll(/var\(\s*(--[\w-]+)/g)) used.add(m[1]); };
+  const visit = (rules) => {
+    for (const r of rules) {
+      if (r instanceof CSSStyleRule) {
+        const m = match(r);
+        if (m === 'el') {
+          scan(r.cssText);
+          for (const m2 of r.cssText.matchAll(/animation(?:-name)?:\s*([^;}]+)/g)) m2[1].split(/[\s,]+/).forEach(x => anim.add(x));
+          for (const m2 of r.cssText.matchAll(/font-family:\s*([^;}]+)/g)) m2[1].split(',').forEach(x => fams.add(x.trim().replace(/["']/g, '')));
+        } else if (m === 'root') {
+          for (const n of r.style) if (n.startsWith('--')) { const v = r.style.getPropertyValue(n); defs.set(n, (defs.get(n) || '') + ' ' + v); } else scan(r.style.getPropertyValue(n));
+        }
+      } else if (groups(r)) visit(r.cssRules);
+    }
+  };
+  const sheets = []; for (const sh of document.styleSheets) { try { sheets.push(sh.cssRules); } catch (e) { } }
+  let css = '';
+  try {
+    sheets.forEach(visit);
+    clones.forEach(c => scan(c.outerHTML)); anc.forEach(a => scan(a.getAttribute('style') || ''));
+    // variables used, and the variables their definitions use
+    const todo = [...used];
+    while (todo.length) { const v = todo.pop(); for (const m of (defs.get(v) || '').matchAll(/var\(\s*(--[\w-]+)/g)) if (!used.has(m[1])) { used.add(m[1]); todo.push(m[1]); } }
+    const emit = (rules) => {
+      const out = [];
+      for (const r of rules) {
+        if (r instanceof CSSStyleRule) {
+          const m = match(r);
+          if (m === 'el') out.push(r.cssText);
+          else if (m === 'root') {
+            const decl = [...r.style].filter(n => !n.startsWith('--') || used.has(n))
+              .map(n => `${n}:${r.style.getPropertyValue(n)}${r.style.getPropertyPriority(n) ? ' !important' : ''}`);
+            if (decl.length) out.push(`${r.selectorText}{${decl.join(';')}}`);
+          }
+        } else if (groups(r)) {
+          const inner = emit(r.cssRules);
+          if (inner.length) out.push(r.cssText.slice(0, r.cssText.indexOf('{')) + '{' + inner.join('') + '}');
+        } else if (r instanceof CSSPropertyRule) { if (used.has(r.name)) out.push(r.cssText); }
+        else if (r instanceof CSSKeyframesRule) { if (anim.has(r.name)) out.push(r.cssText); }
+        else if (r instanceof CSSLayerStatementRule) out.push(r.cssText);
+        else if (r instanceof CSSFontFaceRule) {
+          const fam = (r.style.getPropertyValue('font-family') || '').replace(/["']/g, '').trim();
+          if (fams.has(fam)) out.push({ font: r });
+        }
+      }
+      return out;
+    };
+    const parts = []; sheets.forEach(rs => parts.push(...emit(rs)));
+    for (const p of parts) {
+      if (typeof p === 'string') { css += p + '\n'; continue; }
+      const m = /url\(["']?([^"')]+\.woff2)["']?\)/.exec(p.font.style.getPropertyValue('src') || '');
+      if (!m) continue;
+      try {
+        const b = await fetch(abs(m[1])).then(r => r.ok ? r.arrayBuffer() : null); if (!b) continue;
+        let bin = ''; const u8 = new Uint8Array(b); for (let i = 0; i < u8.length; i += 32768) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 32768));
+        const rest = [...p.font.style].filter(n => n !== 'src').map(n => `${n}:${p.font.style.getPropertyValue(n)}`).join(';');
+        css += `@font-face{${rest};src:url(data:font/woff2;base64,${btoa(bin)}) format("woff2")}\n`;
+      } catch (e) { }
+    }
+  } finally {
+    themed.forEach((e, i) => themes[i] === null ? e.removeAttribute('data-theme') : e.setAttribute('data-theme', themes[i]));
+    if (!hadDark) H.classList.remove('dark');
+  }
+  const keep = (el, names) => Object.fromEntries([...el.attributes].filter(a => names.test(a.name)).map(a => [a.name, a.value]));
+  return { html: shell.outerHTML, css, imgs, width: Math.round(roots[0].getBoundingClientRect().width),
+           html_attrs: keep(H, /^(class|lang|dir|data-appearance-preset)$/), body_attrs: keep(document.body, /^(class|dir)$/) };
+};
+// where one widget of the last replyMd stands in the viewport, once scrolled into view and settled (map tiles)
+wc.shotRect = async (k) => {
+  const el = (wc.shotEls || [])[k]; if (!el || !el.isConnected) return null;
+  el.scrollIntoView({ block: 'center' });
+  await new Promise(r => setTimeout(r, 1500));
+  const r = el.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight;
+  const x = Math.max(0, r.left), y = Math.max(0, r.top), w = Math.min(W, r.right) - x, h = Math.min(H, r.bottom) - y;
+  return w > 40 && h > 40 ? { x, y, width: w, height: h } : null;
 };
 wc.status = (id) => {
   const st = R[id]; if (!st) return { state: 'unknown' };
@@ -360,7 +716,7 @@ wc.outputs = (id) => {
   const out = [], seen = new Set(); st.outEls = [];
   for (const i of wc.media(st, st.echo)) {
     const src = i.currentSrc || i.src; if (!src || seen.has(src)) continue; seen.add(src);
-    st.outEls.push(i); out.push({ i: st.outEls.length - 1, kind: 'image', w: i.naturalWidth, h: i.naturalHeight });
+    st.outEls.push(i); out.push({ i: st.outEls.length - 1, kind: 'image', w: i.naturalWidth, h: i.naturalHeight, src: src.slice(0, 2000) });
   }
   for (const d of wc.dlControls(st.cfg)) {
     if (st.oldDl.has(d) || seen.has(d) || !wc.inTurn(st, st.echo, d)) continue; seen.add(d);
@@ -593,6 +949,11 @@ def _choose_model(engine: Engine, tab: str, cfg: Mapping[str, Any], spec: str) -
     ev = lambda call, timeout=15: engine.evaluate(tab, _js(call), timeout=timeout)  # noqa: E731
     try:
         opened = ev(f"wc.modelOpen({_j(m)})") or {}
+        for _ in range(12):     # a tab just opened may not show its picker yet (2026-11-29: cold tab, 20 s load)
+            if opened.get("ok") or opened.get("reason") != "model_picker_not_found":
+                break
+            time.sleep(1)
+            opened = ev(f"wc.modelOpen({_j(m)})") or {}
         if not opened.get("ok"):
             raise ConversationError(opened.get("reason") or "model_menu")
         names = [o["text"] for o in opened["options"]]
@@ -648,7 +1009,9 @@ def _choose_model(engine: Engine, tab: str, cfg: Mapping[str, Any], spec: str) -
                     raise ConversationError(f"effort_unknown: {want} (efforts: {efforts})")
                 raise ConversationError(f"model_or_effort_unknown: {want} (models: {' | '.join(names)}; efforts: {efforts})")
             effort = cur.get("label") or cur.get("value")
-        return {"model": chosen, "effort": effort or (ev(f"wc.effortAfter({_j(m)}, null, 0)") or {}).get("label")}
+        final = ev(f"wc.effortAfter({_j(m)}, null, 0)") or {}
+        return {"model": chosen, "effort": effort or final.get("label"),
+                **({"effort_value": final["value"]} if final.get("value") else {})}   # the label can be the control's name
     finally:
         with contextlib.suppress(ConversationError):
             if ev(f"wc.menuOpen({_j(m)})"):
@@ -731,10 +1094,111 @@ def _collect(engine: Engine, tab: str, request_id: str, key: str, timings: dict[
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
-            saved.append({"kind": item["kind"], "name": path.name, "path": str(path), "mime": mime, "bytes": len(data)})
+            saved.append({"kind": item["kind"], "name": path.name, "path": str(path), "mime": mime, "bytes": len(data),
+                          **({"src": item["src"]} if item.get("src") else {})})
     finally:
         with contextlib.suppress(ConversationError):
             engine.evaluate(tab, _js(f"wc.dropOut({_j(request_id)})"))
+    return saved
+
+
+def _shots(engine: Engine, tab: str, request_id: str, key: str, md: str) -> list[dict[str, Any]]:
+    """Images of the reply's widgets that have no image of their own (a map, an interactive chart), named in the
+    Markdown as ``wc-shot:<k>``: scrolled into view, then that part of the viewport (owner 2026-11-29: the format of
+    ChatGPT's answers, maps included). Files like _collect's, ``src`` = the placeholder."""
+    import base64
+    saved: list[dict[str, Any]] = []
+    for k in sorted({int(m) for m in re.findall(r"\]\(wc-shot:(\d+)\)", md)})[:6]:
+        try:
+            rect = engine.evaluate(tab, _js(f"wc.shotRect({k})"), timeout=20)
+            if not rect:
+                continue
+            got = engine.call("/tab/screenshot", {"tabId": tab, "clip": rect}, timeout=40)
+            data = base64.b64decode(got.get("buffer") or "")
+        except (ConversationError, ValueError):
+            continue
+        if not data:
+            continue
+        folder = _files_dir() / key / re.sub(r"[^A-Za-z0-9._-]+", "_", request_id)[:120]
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = folder / f"widget-{k + 1}.png"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        saved.append({"kind": "image", "name": path.name, "path": str(path), "mime": "image/png", "bytes": len(data),
+                      "src": f"wc-shot:{k}"})
+    return saved
+
+
+# The frozen reply's own rules: its ancestors are plain blocks (their classes stay for the descendant rules), the
+# page has no background of its own and never scrolls (the Portal sizes the frame to it).
+SNAPSHOT_CSS = """
+html,body{background:transparent!important;margin:0!important;padding:0!important;height:auto!important;
+  min-height:0!important;overflow:hidden!important;color-scheme:dark}
+.wc-anc{display:block!important;position:static!important;height:auto!important;min-height:0!important;
+  max-height:none!important;overflow:visible!important;margin:0!important;padding:0!important;width:auto!important;
+  max-width:none!important;transform:none!important;contain:none!important;content-visibility:visible!important;
+  background:transparent!important;border:0!important;box-shadow:none!important;opacity:1!important}
+"""
+
+
+def _snapshot(engine: Engine, tab: str, request_id: str, key: str, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The reply as the service shows it (owner 2026-11-29): ``wc.snapshot`` frozen into one HTML document
+    (``reply.html``, kind ``html``, ``src`` = ``wc-snapshot``) whose images are files of the request: those _collect
+    already read get a ``ref`` (``wc-img:N``), the others (thumbnails, source icons) are read here; ``wc-shot:k`` are
+    the widget screenshots of _shots. The document holds no script, form or handler; the caller serves it sandboxed."""
+    import html as _html
+    try:
+        snap = engine.evaluate(tab, _js(f"wc.snapshot({_j(request_id)})"), timeout=90)
+    except ConversationError:
+        return []
+    if not isinstance(snap, dict) or not snap.get("html"):
+        return []
+    folder = _files_dir() / key / re.sub(r"[^A-Za-z0-9._-]+", "_", request_id)[:120]
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    have = {f.get("src"): f for f in files if f.get("src") and f.get("path")}
+    saved: list[dict[str, Any]] = []
+    for n, im in enumerate((snap.get("imgs") or [])[:80]):
+        src = str(im.get("src") or "")
+        if src in have:
+            have[src]["ref"] = f"wc-img:{n}"
+            continue
+        if not src.startswith(("https://", "http://")):
+            continue
+        try:
+            req = urllib.request.Request(src, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                mime = (r.headers.get_content_type() or "").lower()
+                data = r.read(15 * 1024 * 1024 + 1)
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        if not mime.startswith("image/") or not data or len(data) > 15 * 1024 * 1024:
+            continue
+        ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
+               "image/svg+xml": ".svg", "image/x-icon": ".ico", "image/vnd.microsoft.icon": ".ico",
+               "image/avif": ".avif"}.get(mime, ".img")
+        path = folder / f"img-{n + 1}{ext}"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        saved.append({"kind": "image", "name": path.name, "path": str(path), "mime": mime, "bytes": len(data),
+                      "src": src, "ref": f"wc-img:{n}", "inline": True})
+    attrs = lambda d: "".join(f' {k}="{_html.escape(str(v))}"' for k, v in (d or {}).items())
+    hattrs = dict(snap.get("html_attrs") or {})
+    hattrs["class"] = (str(hattrs.get("class") or "") + " dark").strip()
+    hattrs["data-theme"] = "dark"
+    css = str(snap.get("css") or "").replace("</", "<\\/")
+    doc = (f"<!doctype html><html{attrs(hattrs)}><head><meta charset=\"utf-8\">"
+           f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><base target=\"_blank\">"
+           f"<meta name=\"referrer\" content=\"no-referrer\"><style>{css}</style><style>{SNAPSHOT_CSS}</style></head>"
+           f"<body{attrs(snap.get('body_attrs'))}>{snap['html']}</body></html>")
+    path = folder / "reply.html"
+    raw = doc.encode()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(raw)
+    saved.append({"kind": "html", "name": path.name, "path": str(path), "mime": "text/html", "bytes": len(raw),
+                  "src": "wc-snapshot", "width": snap.get("width")})
     return saved
 
 
@@ -766,6 +1230,13 @@ def _ensure_tab(engine: Engine, state: dict[str, Any], cfg: Mapping[str, Any], s
             return tab, True
         except TabGone:
             pass
+    warm = _adopt_warm(engine, state, cfg, session)
+    if warm:                                    # the pre-loaded tab: no page load, login already done
+        if target != cfg["start_url"]:
+            engine.navigate(warm, target)
+        state["tab"] = warm
+        state["warm_adopted_at"] = time.time()
+        return warm, False                      # not "fresh": a stale warm tab still gets the recovery path
     if cfg.get("site"):
         _login(cfg["site"], session, engine.name)
     tab = engine.new_tab()
@@ -797,12 +1268,15 @@ def send(
     timeout_s: float | None = None,
     model: str | None = None,
     files: list[str] | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Send ``message`` in a conversation and return the normalized result (never raises).
 
     ``model``: optional model/effort to select first; None keeps what the service has selected.
     ``files``: optional local files attached to the message. Produced images/files come back in
     ``result["files"]`` ([{kind, name, path, mime, bytes}]).
+    ``on_progress``: optional callable, given {md} (the reply so far, no images) or {progress} (the service's progress
+    line) whenever it changes while the reply is written.
     """
     t0 = time.perf_counter()
     timings: dict[str, float] = {}
@@ -841,6 +1315,7 @@ def send(
         rec = next((r for r in state.get("requests", []) if r.get("id") == request_id), None)
         if rec and rec.get("status") == "done":   # idempotent: same request → same answer, nothing resent
             result.update(ok=True, status="done", reply=rec.get("reply", ""), duplicate=True, url=state.get("url"),
+                          **({"reply_markdown": rec["reply_markdown"]} if rec.get("reply_markdown") else {}),
                           files=[f for f in rec.get("files", []) if not f.get("path") or Path(f["path"]).exists()],
                           mode="log", timings={"total_ms": round((time.perf_counter() - t0) * 1000, 1)})
             return result
@@ -850,7 +1325,7 @@ def send(
             return result
         resume = bool(rec and rec.get("submitted"))
         _prune_files()
-        extras = {"model": model, "files": list(files or []), "key": key}
+        extras = {"model": model, "files": list(files or []), "key": key, "on_progress": on_progress}
         try:
             t = time.perf_counter()
             tab, fresh_tab = _ensure_tab(engine, state, cfg, session)
@@ -876,6 +1351,8 @@ def send(
             result.update(status=status["state"], reply=status["reply"], url=status.get("href"),
                           resumed=resume, input_method=out.get("input_method"), match=status.get("mode"),
                           busy_seen=status.get("busy_seen"), files=out.get("files") or [])
+            if out.get("reply_md"):
+                result["reply_markdown"] = out["reply_md"]
             if out.get("model"):
                 result["model"] = out["model"]
             # On a resume the generation started in an earlier call: only its remaining part is measured.
@@ -916,6 +1393,8 @@ def send(
             reqfields = {"status": result["status"], "submitted": True}
             if result["ok"]:
                 reqfields["reply"] = result["reply"]
+                if result.get("reply_markdown"):
+                    reqfields["reply_markdown"] = result["reply_markdown"]
                 reqfields["files"] = result["files"]
             _record(state, request_id, **reqfields)
         elif cap is not None and impl.get("kind") == "conversation":
@@ -991,16 +1470,29 @@ def _exchange(engine: Engine, tab: str, cfg: dict[str, Any], message: str, reque
         timings["submit_ms"] = round((time.perf_counter() - mark_input) * 1000, 1)
     deadline = time.monotonic() + float(cfg["timeout_s"])
     status = out.get("status") or {"state": "pending"}
+    live, seen = extras.get("on_progress"), None
     while status.get("state") == "pending" and time.monotonic() < deadline:
-        chunk_ms = int(min(CHUNK_S, max(0.5, deadline - time.monotonic())) * 1000)
+        chunk_ms = int(min(LIVE_S if live else CHUNK_S, max(0.5, deadline - time.monotonic())) * 1000)
         status = engine.evaluate(tab, _js(f"wc.wait({_j(request_id)}, {chunk_ms})"), timeout=chunk_ms / 1000 + 15) or {"state": "unknown"}
+        if live and status.get("state") == "pending":
+            # the reply while it is written, for a caller that shows it live; never fails the exchange
+            with contextlib.suppress(Exception):
+                cur = engine.evaluate(tab, _js(f"wc.live({_j(request_id)})"), timeout=10)
+                if cur and (cur.get("md"), cur.get("progress")) != seen:
+                    seen = (cur.get("md"), cur.get("progress"))
+                    live(cur)
     t = time.perf_counter()
     if status.get("state") == "done" and (status.get("mode") == "generic" or not cfg.get("user")):
         out["learned"] = engine.evaluate(tab, _js(f"wc.learn({_j(request_id)})"))
     timings["extract_ms"] = round((time.perf_counter() - t) * 1000, 1)
     if status.get("state") == "done":
+        with contextlib.suppress(ConversationError):
+            out["reply_md"] = engine.evaluate(tab, _js(f"wc.replyMd({_j(request_id)})"))
         t = time.perf_counter()
         out["files"] = _collect(engine, tab, request_id, extras.get("key") or "conv", timings)
+        out["files"] += _shots(engine, tab, request_id, extras.get("key") or "conv", out.get("reply_md") or "")
+        if out.get("reply_md") is not None:   # after replyMd (it names the widgets) and the shots
+            out["files"] += _snapshot(engine, tab, request_id, extras.get("key") or "conv", out["files"])
         timings["outputs_ms"] = round((time.perf_counter() - t) * 1000, 1)
     if status.get("state") != "pending":
         engine.evaluate(tab, _js(f"wc.forget({_j(request_id)})"))
@@ -1034,7 +1526,215 @@ def close(host: str, capability: str, *, conversation: str = "default", session:
     return bool(tab)
 
 
+# --------------------------------------------------------------------------- permanent pre-loaded tab
+
+# Owner 2026-11-29: a chat service used as a conversation partner must answer at once, not after ~30 s of page
+# load. Per (host, capability, session) one tab stays loaded on the start page, logged in ("warm"); a new
+# conversation adopts it (no load, no login) and `keepalive` loads the next one. `keepalive` also touches the engine
+# session (idle expiry 30 min), reloads the warm tab after `max_age_h`, checks the owner is still logged in, and
+# keeps at most `keep` conversation tabs open (older ones closed, resumed later from their URL): low consumption.
+WARM = "_warm"
+
+
+def _warm_path(host: str, capability: str, session: str) -> Path:
+    return _state_dir() / f"{_conv_key(host, capability, session, WARM)}.json"
+
+
+def _adopt_warm(engine: Engine, state: Mapping[str, Any], cfg: Mapping[str, Any], session: str) -> str | None:
+    host, capability = state.get("host"), state.get("capability")
+    if not host or not capability:
+        return None
+    path = _warm_path(host, capability, session)
+    with _flock(path.with_suffix(".lock")):
+        warm = _load(path)
+        if not warm.get("tab") or warm.get("engine") != engine.name:
+            return None
+        tab = warm.pop("tab")
+        _save(path, warm)
+    try:
+        href = str(engine.evaluate(tab, "location.href", timeout=10) or "")
+    except (TabGone, ConversationError):
+        return None
+    if not href.startswith(cfg["start_url"].rstrip("/")):
+        engine.close_tab(tab)
+        return None
+    with contextlib.suppress(OSError):          # load the next one now, in the background
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "keepalive", "--host", host,
+                          "--capability", capability, "--session", session,
+                          *(["--model", warm["model"]] if warm.get("model") else [])],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    return tab
+
+
+@contextlib.contextmanager
+def _try_lock(path: Path) -> Iterator[bool]:
+    with open(path, "a+") as handle:
+        got = True
+        if fcntl is not None:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                got = False
+        try:
+            yield got
+        finally:
+            if got and fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+_LOGGED_IN_JS = ("fetch('/api/auth/session', {credentials: 'include'}).then(r => r.ok ? r.json() : null)"
+                 ".then(j => !!(j && j.user)).catch(() => null)")
+
+
+def keepalive(host: str, capability: str = "chat", *, session: str | None = None, keep: int = 2,
+              max_age_h: float = 6.0, model: str | None = None, index: ProfileIndex | None = None) -> dict[str, Any]:
+    """Keep the service's pre-loaded tab ready (see WARM). Never raises; `ok` false = the owner is needed or the
+    engine is down. ``model``: selected on a new or reloaded tab, so the next conversation starts on it (a call naming
+    a model still checks it)."""
+    index = index or ProfileIndex()
+    cap = index.lookup_capability(host, capability)
+    impl = (cap or {}).get("implementation") or {}
+    session = session or "conv-" + re.sub(r"[^a-z0-9.-]+", "-", host.lower())
+    out: dict[str, Any] = {"ok": False, "host": host, "session": session, "warm": None, "logged_in": None,
+                           "closed": 0, "error": None}
+    if impl.get("kind") != "conversation":
+        out["error"] = "unknown_conversational_capability"
+        return out
+    cfg = {**DEFAULTS, **impl}
+    engine = Engine(cfg["engine"], session)
+    out["engine"] = engine.name
+    path, now = _warm_path(host, capability, session), time.time()
+    lock = path.with_suffix(".lock")
+    t0 = time.perf_counter()
+    try:
+        with _flock(lock):
+            warm = _load(path)
+        tab = warm.get("tab") if warm.get("engine") == engine.name else None
+        if warm.get("tab") and not tab:                       # engine changed: the old tab is useless
+            Engine(warm.get("engine") or "camoufox", session).close_tab(warm["tab"])
+        if tab:
+            try:
+                href = str(engine.evaluate(tab, "location.href", timeout=10) or "")   # also touches the session
+                if not href.startswith(cfg["start_url"].rstrip("/")):
+                    engine.close_tab(tab)
+                    tab = None
+                elif now - float(warm.get("loaded_at") or 0) > max_age_h * 3600:
+                    engine.navigate(tab, cfg["start_url"])
+                    out["warm"] = "reloaded"
+                    warm["loaded_at"] = now
+                else:
+                    out["warm"] = "kept"
+            except TabGone:
+                tab = None
+        if not tab:
+            if cfg.get("site"):
+                _login(cfg["site"], session, engine.name)
+            tab = engine.new_tab()
+            engine.navigate(tab, cfg["start_url"])
+            out["warm"] = "created"
+        logged = engine.evaluate(tab, _LOGGED_IN_JS, timeout=20)
+        if logged is False and cfg.get("site"):              # session cookie expired: owner login again
+            _login(cfg["site"], session, engine.name)
+            engine.navigate(tab, cfg["start_url"])
+            logged = engine.evaluate(tab, _LOGGED_IN_JS, timeout=20)
+            out["relogin"] = True
+        out["logged_in"] = logged
+        if model and logged and out["warm"] in ("created", "reloaded"):
+            try:
+                out["model"] = _choose_model(engine, tab, cfg, model)
+            except ConversationError as exc:
+                out["model_error"] = str(exc)[:200]
+        with _flock(lock):
+            cur = _load(path)
+            if out["warm"] == "created":
+                if cur.get("tab") and cur.get("engine") == engine.name:
+                    engine.close_tab(tab)                     # another keepalive won the race
+                else:
+                    cur.update(host=host, capability=capability, session=session, engine=engine.name, tab=tab,
+                               loaded_at=now)
+                    if model:
+                        cur["model"] = model
+                    _save(path, cur)
+            elif cur.get("tab") == tab:                       # not adopted meanwhile
+                cur["loaded_at"] = warm.get("loaded_at", cur.get("loaded_at"))
+                if model:
+                    cur["model"] = model
+                cur["checked_at"] = now
+                _save(path, cur)
+        out["closed"] = _prune_tabs(engine, host, capability, session, keep)
+        out["ok"] = logged is not False
+        if logged is False:
+            out["error"] = "logged_out"
+    except ConversationError as exc:
+        out["error"] = str(exc)[:300]
+    out["ms"] = round((time.perf_counter() - t0) * 1000)
+    return out
+
+
+def _prune_tabs(engine: Engine, host: str, capability: str, session: str, keep: int) -> int:
+    """Close the tabs of all but the `keep` most recently used conversations (their URL stays: resumable)."""
+    rows = []
+    for p in _state_dir().glob("*.json"):
+        st = _load(p)
+        if (st.get("tab") and st.get("host") == host and st.get("capability") == capability
+                and st.get("session") == session and st.get("conversation") not in (None, WARM)):
+            rows.append((p.stat().st_mtime, p, st))
+    rows.sort(key=lambda r: r[0], reverse=True)
+    closed = 0
+    for _, p, _st in rows[max(0, keep):]:
+        with _try_lock(p.with_suffix(".lock")) as got:
+            if not got:                                       # in use right now: leave it
+                continue
+            st = _load(p)
+            tab = st.pop("tab", None)
+            if tab:
+                Engine(st.get("engine") or engine.name, session).close_tab(tab)
+                _save(p, st)
+                closed += 1
+    return closed
+
+
+def _notify_streak(host: str, capability: str, res: Mapping[str, Any], after: int) -> None:
+    """Owner told only when he is needed (guardian rule): `after` failures in a row, once per streak."""
+    path = _warm_path(host, capability, res.get("session") or "")
+    with _flock(path.with_suffix(".lock")):
+        st = _load(path)
+        if res.get("ok"):
+            st.update(fail_streak=0, notified=False)
+        else:
+            st["fail_streak"] = int(st.get("fail_streak") or 0) + 1
+            if st["fail_streak"] >= after and not st.get("notified"):
+                why = ("la session " + host + " est déconnectée et la reconnexion automatique a échoué"
+                       if res.get("error") == "logged_out" else "le navigateur ne répond pas (" + str(res.get("error"))[:120] + ")")
+                txt = f"Onglet {host} permanent : {why}. Il faut vous reconnecter sur {host} dans Brave."
+                with contextlib.suppress(Exception):
+                    subprocess.run(["walter-telegram", "send", "--plain", txt], capture_output=True, timeout=30)
+                st["notified"] = True
+        _save(path, st)
+
+
 def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["keepalive"]:
+        kp = argparse.ArgumentParser(prog="conversation keepalive", description="Keep a chat service's tab ready")
+        kp.add_argument("--host", required=True)
+        kp.add_argument("--capability", default="chat")
+        kp.add_argument("--session")
+        kp.add_argument("--keep", type=int, default=2, help="conversation tabs kept open (most recent)")
+        kp.add_argument("--max-age-h", type=float, default=6.0, help="reload the warm tab after this many hours")
+        kp.add_argument("--model", help="model/effort selected on a new or reloaded tab (e.g. \"GPT-6.2 high\")")
+        kp.add_argument("--notify-after", type=int, default=0,
+                        help="tell the owner on Telegram after this many failed runs in a row (once per streak)")
+        k = kp.parse_args(argv[1:])
+        kp_notify = k.notify_after
+        res = keepalive(k.host, k.capability, session=k.session, keep=k.keep, max_age_h=k.max_age_h,
+                        model=k.model or None)
+        if kp_notify:
+            _notify_streak(k.host, k.capability, res, kp_notify)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res["ok"] else 2
     ap = argparse.ArgumentParser(description="Walter Browse — conversational capability")
     ap.add_argument("message")
     ap.add_argument("--host")

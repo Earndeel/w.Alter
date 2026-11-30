@@ -125,6 +125,59 @@ correspond plus, la même observation apprend les sélecteurs (découverte → v
 aucun cookie). Délai, annulation (clic sur l'élément « en cours »), réponse incomplète, erreur du service : statuts
 `done | incomplete | cancelled | error | failed`, jamais de renvoi sous le même `request_id`.
 
+**Onglet permanent pré-chargé (2026-11-29, Monsieur).** Pour un service de chat utilisé souvent (chatgpt.com), un
+onglet déjà chargé et connecté attend la prochaine conversation : `conversation.py keepalive --host <hôte>` (état
+`_warm` dans `state/browse/conversations/`), lancé toutes les 10 min par `walter-chat-warm@<hôte>.timer`
+(`ops/walter-chat-warm@.{service,timer}`, session lue dans `@instance/config/browse/chat-warm-<hôte>.env`). Chaque passage
+touche la session du moteur (fermée après 30 min d'inactivité), vérifie la connexion (`/api/auth/session`, une
+reconnexion avec les cookies du propriétaire sinon), recharge l'onglet après 6 h, et ne garde que l'onglet de
+conversation le plus récent (`--keep 1` ; les autres sont fermés, leur URL reste : la conversation reprend). Avec
+`--model` (variable `CHAT_WARM_MODEL` du fichier d'instance ; ChatGPT : « GPT-6.2 high »), le modèle est choisi dès la
+création ou le rechargement de l'onglet, et le remplaçant relancé reprend le même. Une nouvelle
+conversation adopte cet onglet (≈ 35 ms au lieu de ≈ 30 s) puis en relance un autre en arrière-plan. Telegram
+seulement après 3 échecs de suite (une fois par série). Coût mesuré : ≈ 1 Go pour le serveur Chromium entier.
+Retour arrière : `systemctl disable --now walter-chat-warm@chatgpt.com.timer` (le code ne sert alors plus que s'il
+reste un état `_warm`, qui expire de lui-même).
+
+**Réponse riche en Markdown (2026-11-29, mode GPT web du Portal).** En plus de `reply` (texte affiché), une conversation
+rend `reply_markdown` : la réponse convertie depuis le DOM (titres, listes imbriquées, tableaux, code avec langage,
+citations, gras/italique, images `![alt](src)`). Les sources de ChatGPT deviennent une mention discrète `*(Source +1)*`
+(le nom affiché à côté de la pastille n'est pas répété) ; les noms de lieux cliquables restent du texte. Les widgets
+sans contenu textuel utile (carte, graphique, canvas) sont capturés en image (`/tab/screenshot` avec `clip`, moteur
+`server-max.js`) et rendus comme fichiers `widget-N.png` référencés `wc-shot:N` dans le Markdown. Version du script de
+page : `const V` (à augmenter à chaque modification du JS, sinon un onglet ouvert garde l'ancienne version).
+
+**Réponse vivante et interactive (2026-11-29, « la carte est pas interactive… on est encore loin de l'expérience de
+réponse continue »).** `converse(on_progress=…)` lit la réponse pendant qu'elle s'écrit (`wc.live`, toutes les
+`LIVE_S` = 0,7 s : Markdown sans images, ou la ligne de progression « Réflexion… ») ; la porte web de walter-llm la
+diffuse en NDJSON (`/v1/web/converse` avec `stream: true` : lignes `{"live"}` puis `{"done", "result"}`) et le moteur
+l'affiche dans le Portal (`message.live`, jamais journalisé). `wc.snapshotOf` joint à la réponse figée ce que le Portal
+rend interactif : les lieux de chaque carte (`data-wc-map` : lat, lng, nom, note, lus sur les marqueurs du widget) et les
+sources de chaque pastille (`data-wc-src` : site, titre, résumé ; `wc.pillSources` ouvre chaque popover par les mêmes
+événements qu'un clic puis le referme ; le lien = celui de la réponse vers ce site, sinon la racine du site — ChatGPT ne
+met aucune adresse dans le popover). Les `div` posées par React dans un `<p>` deviennent des `span` (relu en HTML, le
+paragraphe se fermait et les pastilles sortaient vides). Côté Portal (`ui/app.js`, `richFrame`) : visionneuse d'images
+(flèches, glisser, Échap ; 512 px = la plus grande taille servie par ChatGPT), vraie carte **Google Maps** depuis le 2026-11-30
+(claire, coins arrondis, sans boutons de zoom ni bandeau gris de crédits — logo Google gardé —, repères de la réponse ; un clic sur un lieu l'ouvre directement dans Google Maps, sa fiche, sans bulle ; plein écran ; clé navigateur du projet Google
+Cloud « Genai » servie au Portal connecté par `/ui/config`, accès `google-maps`), repli automatique sur Leaflet 1.9.4
+(copié dans `ui/`, tuiles OpenStreetMap assombries) si la clé manque ou si Google la refuse, popover des sources (feuille en
+bas sur téléphone). La page figée ne lance toujours aucun code : le Portal l'écoute de l'extérieur.
+
+**Réponse figée, fidèle au site (2026-11-29, « on est quand même loin »).** Le Markdown perd les cartes de lieux,
+notes, vignettes et pastilles de sources ; `wc.snapshot` fige donc la réponse telle que le service l'affiche : son DOM
+copié dans un document inerte (ni script, ni formulaire, ni gestionnaire ; liens ouverts à part), entouré de coquilles
+vides de ses ancêtres (leurs classes portent les règles descendantes, remises à plat par `SNAPSHOT_CSS`), avec les seules
+règles CSS qui la touchent (≈ 180 Ko au lieu de 4 Mo ; variables et `@property` réduites à celles utilisées), prises
+sous le thème sombre (y compris les blocs internes en `data-theme="light"`). Icônes de sprite incorporées, polices des
+formules (KaTeX) embarquées, images → `wc-img:N` lues par `_snapshot` (celles déjà lues par `_collect` reçoivent un
+`ref`), widgets → `wc-shot:k`. Fichier `reply.html` (kind `html`, `src` = `wc-snapshot`). Une réponse faite seulement
+d'une image générée n'a rien à figer. Une réponse réduite à une ligne de progression (« Thinking », « Recherche sur le
+web… ») n'est jamais rendue comme terminée (`PROGRESS`).
+
+**Mémoire de Chromium.** `cloakbrowser-max` tient l'onglet permanent et un onglet de conversation : plafond porté à
+`MemoryHigh=2560M` / `MemoryMax=3584M` (drop-in `20-memory.conf`, 29/11). À 1 G, le service était repoussé en swap
+(pression 96 % dans son cgroup) et les onglets ne répondaient plus.
+
 Le routage (quel service, quelle recette, quelle session) appartient au Walter Router : passerelle walter-llm
 `POST /v1/web/converse` (table `web_services`), commande Telegram `/gpt` du plugin Router. Tests réels :
 `tests/test_conversation_live.py` (Camoufox réel, interface de chat locale `tests/fixtures/chat_fixture.py` à

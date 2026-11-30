@@ -1,0 +1,11 @@
+# Every 10 min (the engine closes a session idle for 30 min). See walter-chat-warm@.service.
+[Unit]
+Description=Walter browse — keep the tab of %i ready
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

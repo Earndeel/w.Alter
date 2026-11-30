@@ -11,6 +11,7 @@ selection persists server side), file inputs (attachments upload ~700 ms with th
 disabled), and produced outputs: "image" in a message adds a generated image to the reply
 ("image seule" = image without text), "fichier" adds a file tile whose download button builds a
 blob and clicks an <a download> (the page's own download).
+"image tardive" = a page line above the composer, then the image drawn 3 s after the generation ended.
 """
 from __future__ import annotations
 
@@ -56,6 +57,12 @@ async function send() {
   const files = pending; pending = []; tiles.textContent = '';
   clear(); turn('user', text);
   if (!conv) { conv = crypto.randomUUID().slice(0, 8); history.pushState({}, '', '/c/' + conv); }
+  // "image tardive" (real ChatGPT, 2026-11-30): a page line appears above the composer once the chat starts, the
+  // empty reply element is removed when the generation ends and the image is drawn a few seconds later
+  const late = /image tardive/i.test(text);
+  if (late && !document.querySelector('#disclaimer')) {
+    const d = document.createElement('p'); d.id = 'disclaimer';
+    d.textContent = 'Le service peut faire des erreurs. Vérifiez les informations importantes.'; input.before(d); }
   let interim = null;    // "outil": a tool-using turn shows a progress message first, collapsed (hidden) later
   if (/outil/i.test(text)) interim = turn('assistant', 'étape intermédiaire en cours');
   const bot = turn('assistant', ''); const dots = document.createElement('span'); dots.textContent = '…'; bot._b.appendChild(dots);
@@ -86,8 +93,14 @@ async function send() {
       tile.append(nm, dl); bot.appendChild(tile);
     }
     if (interim) interim.style.display = 'none';
+    if (late) bot.remove();
   } catch (e) { /* aborted by the stop button */ }
   finally { clearInterval(anim); if (first) dots.remove(); ctrl = null; stopB.hidden = true; sendB.hidden = false; }
+  if (late) setTimeout(() => {
+    const tile = document.createElement('div'); tile.className = 'tile';
+    const img = document.createElement('img'); img.alt = 'image générée'; img.src = '/media/rouge.png?' + Math.random();
+    tile.appendChild(img); thread.appendChild(tile);
+  }, 3000);
 }
 const picker = document.querySelector('[data-model-open]'), menu = document.querySelector('#picker [role=menu]');
 const LEVELS = ['low', 'medium', 'high'];
@@ -248,13 +261,13 @@ class Handler(BaseHTTPRequestHandler):
                 full = "Fichiers : " + " ; ".join(f"{f['name']} {f['size']} o {f.get('head', '')}".strip()
                                                   for f in body["files"]) + " — " + full
             low = body["text"].lower()
-            if "image seule" in low:
+            if "image seule" in low or "image tardive" in low:
                 full = ""
             conv["sent"] = conv.get("sent", 0) + 1
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Transfer-Encoding", "chunked")
-        if "image" in body["text"].lower():
+        if "image" in body["text"].lower() and "image tardive" not in body["text"].lower():
             self.send_header("X-Image", "1")
         if "fichier" in body["text"].lower():
             self.send_header("X-File", "1")

@@ -1064,13 +1064,16 @@ app.post('/tab/scroll', async (req, res) => {
 
 app.post('/tab/screenshot', async (req, res) => {
   try {
-    const { userId, tabId } = req.body;
+    const { userId, tabId, clip } = req.body;
     await ensureBrowserHealthy();
     const session = await getSession(userId || 'default');
     const found = findTab(session, tabId);
     if (!found) return res.status(404).json({ error: 'Tab not found' });
     
-    const buffer = await found.tabState.page.screenshot({ fullPage: false });
+    // optional clip {x, y, width, height} in CSS pixels of the viewport: one element of the page as an image
+    // (a chat service's map or chart widget, 2026-11-29)
+    const ok = clip && ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(clip[k])) && clip.width > 0 && clip.height > 0;
+    const buffer = await found.tabState.page.screenshot(ok ? { clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } } : { fullPage: false });
     res.json({ ok: true, buffer: buffer.toString('base64') });
   } catch (e) {
     console.error('Error taking screenshot:', e);
