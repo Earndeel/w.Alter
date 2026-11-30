@@ -101,3 +101,21 @@ def test_walter_engine_owner_words_only():
     taken = run({"type": "session", "id": "session-e", "seq_base": 6, "imported_from": "dsh",
                  "principal": {"kind": "owner", "id": "monsieur"}}, msgs)
     assert [e["event_type"] for e in taken] == ["message.received"] and taken[0]["thread_id"] == "session-e"
+
+
+def test_walter_engine_call_lines_keep_his_words_not_the_relay():
+    """2026-11-29 Telegram calls: the call's recorded lines are his words and Walter's (`via: voice`); the request the
+    voice model relays for him is its own wording, never filed as his message."""
+    st = {}
+    A.parse_walter({"type": "session", "id": "k1", "door": "telegram", "principal": {"kind": "owner", "id": "monsieur"},
+                    "created_at": 1794540753078}, 0, st)
+    said = A.parse_walter({"type": "user/message", "seq": 2, "time": 1794540753079,
+                           "data": {"text": "regarde mes mails", "source": {"kind": "user", "via": "voice"}}}, 1, st)
+    heard = A.parse_walter({"type": "assistant/message", "seq": 3, "time": 1794540753080,
+                            "data": {"text": "je regarde", "via": "voice", "model": "gemini-3-8-live"}}, 2, st)
+    relay = A.parse_walter({"type": "user/message", "seq": 5, "time": 1794540753081,
+                            "data": {"text": "Vérifie les mails non lus", "source": {"kind": "user", "via": "voice",
+                                                                                 "relay": True, "rpcId": "r1"}}}, 3, st)
+    assert said[0]["event_type"] == "message.sent" and said[0]["payload"]["via"] == "voice"
+    assert heard[0]["event_type"] == "message.received" and heard[0]["payload"]["via"] == "voice"
+    assert heard[0]["reply_to"] == said[0]["source_id"] and relay == []

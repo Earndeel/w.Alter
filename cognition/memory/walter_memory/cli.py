@@ -602,7 +602,8 @@ def main(argv=None) -> None:
                                    remind_at=spec.get("remind_at"), source=spec.get("source"), draft=spec.get("draft"),
                                    channel=spec.get("channel") or "owner", run_id=spec.get("run_id"),
                                    session_id=spec.get("session_id"), thread_id=spec.get("thread_id"),
-                                   idempotency_key=spec.get("idempotency_key"), by=spec.get("by") or "cli")
+                                   idempotency_key=spec.get("idempotency_key"), by=spec.get("by") or "cli",
+                                   remind_via=spec.get("remind_via"))
         elif a.action == "update":          # {"task_id"?, "status", "progress", "result", "note", dates, draft} on stdin
             spec = json.load(sys.stdin)
             res = runs.task_update(spec.get("task_id") or a.task_id, status=spec.get("status"),
