@@ -515,7 +515,7 @@ def _last_outcome_text(lo: dict | None) -> str | None:
     return (f"{lo.get('status')}: {reason}" if reason else str(lo.get("status")))[:200]
 
 
-CREATED_KEYS = ("person", "due_at", "remind_at", "draft", "source")   # what an explicitly created task carries (spec)
+CREATED_KEYS = ("person", "due_at", "remind_at", "draft", "source", "remind_via")   # what an explicitly created task carries (spec)
 
 
 def _task_shape(r: dict) -> dict:
@@ -818,9 +818,10 @@ def _schedule(conn, task_id: str, at: str | None) -> None:
 def task_create(goal: str, *, entity_id: str | None = None, entity_name: str | None = None, due_at=None, remind_at=None,
                 source: dict | str | None = None, draft: str | None = None, channel: str = "owner",
                 run_id: str | None = None, session_id: str | None = None, thread_id: str | None = None,
-                idempotency_key: str | None = None, by: str = "api") -> dict:
+                idempotency_key: str | None = None, by: str = "api", remind_via: str | None = None) -> dict:
     """Create the owner's task: an objective (kind objective, status open) with spec {person, due_at, remind_at, source,
-    draft}. Idempotent: the same key (default: run + goal + person + dates) returns the task already created, never a
+    draft, remind_via}. remind_via = "call" (2026-11-29): the reminder is a Telegram call from Walter (voice door,
+    `walter-voice call --trigger scheduled`), a written reminder when the call cannot be made. Idempotent: the same key (default: run + goal + person + dates) returns the task already created, never a
     second one. The run is the caller's (its channel then says whose task it is: a test run's never reaches the owner's
     list), else a run of `channel` is opened for it. Returns {task, created, verified, reminder}: `verified` = the task
     read back from the Run Plane carries what was asked."""
@@ -834,6 +835,8 @@ def task_create(goal: str, *, entity_id: str | None = None, entity_name: str | N
     if rem and datetime.fromisoformat(rem) < now() - timedelta(seconds=REMIND_GRACE_S):
         return {"error": f"remind_at {rem} is in the past"}
     rem_default = not rem and bool(rem := _default_reminder(due))
+    if remind_via not in (None, "", "message", "call"):
+        return {"error": "remind_via: message | call"}
     if not has_tasks_schema():
         return {"error": "tasks schema not migrated (037)"}
     from .logs import mask
@@ -855,6 +858,7 @@ def task_create(goal: str, *, entity_id: str | None = None, entity_name: str | N
             **({"person": {"entity_id": person["id"], "name": person["name"]}} if person else {}),
             **({"due_at": due} if due else {}), **({"remind_at": rem} if rem else {}),
             **({"remind_default": True} if rem_default else {}),
+            **({"remind_via": "call"} if remind_via == "call" else {}),
             **({"source": source if isinstance(source, dict) else {"text": mask(str(source))[:300]}} if source else {}),
             **({"draft": {"text": mask(str(draft))[:DRAFT_MAX], "to": (person or {}).get("id"), "sent": False}}
                if draft else {})}
@@ -890,7 +894,20 @@ def _telegram(text: str) -> bool:
     return r.returncode == 0
 
 
-def remind(task_id: str, *, send=None) -> dict:
+def _call(task_id: str, at: str, goal: str) -> dict:
+    """Ring the owner through the voice door; {answered, reason}. Never raises: a failed call falls back to text."""
+    import subprocess
+    try:
+        r = subprocess.run(["walter-voice", "call", "--trigger", "scheduled", "--reason", "Rappel : " + goal,
+                            "--key", f"task:{task_id}:{at}", "--wait", "--json"],
+                           capture_output=True, text=True, timeout=240)
+        out = json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return {"answered": False, "reason": type(e).__name__}
+    return {"answered": bool(out.get("answered")), "reason": out.get("reason") or out.get("end_reason")}
+
+
+def remind(task_id: str, *, send=None, call=None) -> dict:
     """The dated trigger of a created task (processor runs.reminder, due at its remind_at). Fires once: an already fired,
     closed or rescheduled task is skipped. Delivered to the owner (Telegram) only for an owner-channel task; any other
     channel's (test, Lab) is recorded as `dry`, nothing sent. A failed delivery raises: retried with backoff."""
@@ -917,9 +934,19 @@ def remind(task_id: str, *, send=None) -> dict:
             (f"\nÉchéance : {spec['due_at']}" if spec.get("due_at") else "") + \
             ("\nUn brouillon de réponse est prêt (non envoyé)." if spec.get("draft") else "")
         delivery = "owner" if t["channel"] in DELIVER_CHANNELS else "dry"
-        if delivery == "owner" and not (send or _telegram)(text):
+        via = "message"
+        if delivery == "owner" and spec.get("remind_via") == "call":
+            # the reminder he asked as a call (« réveille-moi à 8h », « appelle-moi dans 10 min »): the voice door
+            # rings him; when the call cannot be made (refused by its policy, door off, no answer) the written
+            # reminder below still reaches him — a reminder is never lost to a call that did not happen
+            called = (call or _call)(str(t["task_id"]), at, t["goal"])
+            via = "call" if called.get("answered") else f"message (appel : {called.get('reason') or 'impossible'})"
+            if called.get("answered"):
+                text = None
+        if delivery == "owner" and text and not (send or _telegram)(text):
             raise RuntimeError("reminder delivery failed (walter-telegram)")
-        fired = {"fired_at": now().isoformat(), "for": at, "delivery": delivery, "delivered": delivery == "owner"}
+        fired = {"fired_at": now().isoformat(), "for": at, "delivery": delivery, "delivered": delivery == "owner",
+                 **({"via": via} if spec.get("remind_via") == "call" else {})}
         conn.execute("""update runs.tasks set progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('reminder', %s::jsonb),
                                updated_at = now() where task_id = %s""", (json.dumps(fired), t["task_id"]))
         _emit(conn, "task.reminder", str(t["run_id"]), {"task_id": str(t["task_id"]), **fired},

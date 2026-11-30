@@ -174,3 +174,22 @@ def test_a_dated_task_asked_without_a_reminder_reminds_the_owner_on_its_day():
     assert r2["task"]["remind_at"] == explicit.isoformat()
     r3 = runs.task_create(f"Écrire à {name}", entity_id=eid, due_at="2020-01-01", run_id=a_test_run(), by=BY)
     assert r3["task"].get("remind_at") is None and r3["reminder"] is None
+
+
+def test_a_reminder_asked_as_a_call_rings_him_and_falls_back_to_text(monkeypatch):
+    """2026-11-29 Telegram calls: « réveille-moi à 8h » = a task whose reminder is a call (remind_via call) from the
+    same scheduler; answered = no text; not answered / refused = the written reminder still reaches him."""
+    soon = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert "error" in runs.task_create("Réveil", remind_at=soon.isoformat(), channel="owner", by=BY, remind_via="fax")
+    r = runs.task_create("Réveil de Monsieur", remind_at=soon.isoformat(), channel="owner", by=BY, remind_via="call")
+    assert runs.task_get(r["task"]["task_id"])["remind_via"] == "call"
+    sent, calls = [], []
+    monkeypatch.setattr(runs, "_telegram", lambda text: sent.append(text) or True)
+    monkeypatch.setattr(runs, "now", lambda: soon + timedelta(seconds=30))
+    monkeypatch.setattr(runs, "_call", lambda tid, at, goal: calls.append(goal) or {"answered": True})
+    out = runs.remind(r["task"]["task_id"])
+    assert out["via"] == "call" and calls == ["Réveil de Monsieur"] and sent == []
+    r2 = runs.task_create("Appel du soir", remind_at=soon.isoformat(), channel="owner", by=BY, remind_via="call")
+    monkeypatch.setattr(runs, "_call", lambda tid, at, goal: {"answered": False, "reason": "no_answer"})
+    out = runs.remind(r2["task"]["task_id"])
+    assert out["via"].startswith("message") and "no_answer" in out["via"] and len(sent) == 1
