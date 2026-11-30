@@ -8468,6 +8468,16 @@
           },
           {
             "description": "",
+            "name": "_browse_entity",
+            "signature": ""
+          },
+          {
+            "description": "The side panel of an underlined element of a web service's reply (ChatGPT, 2026-11-30), read by Browse in the",
+            "name": "web_entity",
+            "signature": "agent: str, body: dict"
+          },
+          {
+            "description": "",
             "name": "web_converse",
             "signature": "agent: str, body: dict, on_progress=None"
           },
@@ -19932,7 +19942,7 @@
     "llm/contracts/llm.json": "9fcfa41021312906a987d598fe8b1a728e5a952e43994e143cb766dd7e497fd0",
     "llm/contracts/realtime.v1.json": "f9601789d3862efccaefc70bbfd998f05feed198a88d86c72fd2d44577425218",
     "llm/decision.py": "999ffcf20c7a4598878369e9ad5439b0113b6a0d1b77bf7b0124c44557aba305",
-    "llm/gateway.py": "c97d8c5ed283ddf5e590b22446407d8ce962d597f41f4fda550f3498e7220775",
+    "llm/gateway.py": "1ca1a6be27f96e70329efe43227703a51ffbc4e7e92e2a08f63b621b61ea96e3",
     "llm/realtime.py": "f71c6c4404d5be37d51ddf6f357d243f9c6be9e4ba424187e121cd745e00fe4c",
     "llm/resolver.py": "cd04d0c818891381f988d044cc910902ec3fc11e1d1401ad16190e601935d188",
     "llm/structured.py": "4a8e241f6033f6e61753d6090dbc920d28a4fdcf45150140d70fdf169ff742da",
