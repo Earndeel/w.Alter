@@ -3,7 +3,8 @@
 # restic splits everything into encrypted chunks and uploads only the chunks the repository does not have yet; every
 # night is still a complete snapshot that can be restored on its own. Every location comes from the instance
 # (`walter-ops backup env restic`). One snapshot per tag:
-#   pg       plain SQL dump streamed from PostgreSQL (uncompressed on purpose: unchanged rows deduplicate)
+#   pg       plain SQL dump streamed from PostgreSQL, rows in primary-key order (uncompressed on purpose: unchanged
+#            rows deduplicate)
 #   statedb  retired 2026-11-16 (Hermes); its last snapshot is tagged keep + hermes-final
 #   config   config bundle of the modules and their integrations (Walter Memory's backup_bundle, fail closed)
 #   folders  the owner's folder, projects, apps and their data, vault exports (restic.folders minus restic.exclude)
@@ -55,8 +56,11 @@ for l in open(sys.argv[1]):
   fi
 }
 
-# 1. memory (PostgreSQL), streamed: nothing written on the VM's disk
-stream pg "$WALTER_PG_DATABASE.sql" docker exec "$WALTER_PG_CONTAINER" pg_dump -U "$WALTER_PG_USER" -d "$WALTER_PG_DATABASE"
+# 1. memory (PostgreSQL), streamed: nothing written on the VM's disk. Rows of every table with a primary key come out
+#    in key order (walter-pg-ordered-dump, 2026-11-30): physical order reshuffled 0.6-1.8 GB of the dump every night
+#    for a few tens of MB of real change. Same plain dump, same sections, same single snapshot, restored the same way.
+stream pg "$WALTER_PG_DATABASE.sql" "$(dirname "$(readlink -f "$0")")/walter-pg-ordered-dump" \
+  "$WALTER_PG_CONTAINER" "$WALTER_PG_USER" "$WALTER_PG_DATABASE"
 
 # 2. agent-runtime state: none since 2026-11-16. Hermes, the only runtime with a state.db, is retired; its last
 #    snapshot stays in the repository (tags `keep`, `hermes-final`), never forgotten by the retention below.
