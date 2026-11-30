@@ -1217,7 +1217,7 @@ def _browse_converse():
     return converse
 
 
-def web_converse(agent: str, body: dict) -> tuple[int, dict]:
+def web_converse(agent: str, body: dict, on_progress=None) -> tuple[int, dict]:
     t0 = time.perf_counter()
     service = str(body.get("service") or "").strip()
     if not service:     # no service named: the only enabled one, else the caller must choose
@@ -1234,7 +1234,9 @@ def web_converse(agent: str, body: dict) -> tuple[int, dict]:
     if not message or len(message) > 20000:
         return 400, {"ok": False, "error": "message must be 1..20000 characters"}
     capability = rule.get("capability", "chat")
-    model = str(body.get("model") or "").strip()[:100] or None    # None = keep the service's own selection
+    # the caller's model, else the rule's (owner 2026-11-29: ChatGPT always on « GPT-6.2 high »), else None = keep
+    # the service's own selection
+    model = str(body.get("model") or rule.get("model") or "").strip()[:100] or None
     import base64
     import re
     import tempfile
@@ -1261,7 +1263,7 @@ def web_converse(agent: str, body: dict) -> tuple[int, dict]:
             request_id=(str(body["request_id"])[:200] if body.get("request_id") else None),
             session=rule.get("session"), start_url=rule.get("start_url"), site=rule.get("site"),
             timeout_s=min(float(body.get("timeout_s") or rule.get("timeout_s") or 180), 600),
-            model=model, files=paths or None)
+            model=model, files=paths or None, on_progress=on_progress)
     # produced files travel back in the response (the caller never reads Browse's state directory)
     budget = 100 * 1024 * 1024
     for f in out.get("files") or []:
@@ -1352,6 +1354,27 @@ def log_selection(agent: str, task: str, d: dict, chosen: int | None, passed: li
         pass
 
 
+def realtime_pick(task: str) -> dict:
+    """The Router's choice for a live speech poste, with the routes of the fallback models the Router itself declares
+    (never a model chosen here). Served from the same cache as every poste (`decision`)."""
+    d = dict(decision(task))
+    routes = []
+    for m in d.get("fallback_models") or []:
+        mid = m.get("model_id") if isinstance(m, dict) else m
+        if not isinstance(mid, str) or not _MODEL_ID.match(mid):
+            continue
+        try:
+            ex = decision(f"{EXACT}{mid}")
+        except Exception:  # noqa: BLE001 — a fallback the Router cannot route is skipped, never replaced
+            continue
+        for r in ex.get("execution") or []:
+            if r.get("provider"):
+                routes.append({"model_id": mid, "provider": r["provider"],
+                               "offer_key": r.get("offer_key") or f"{r['provider']}/{r.get('model') or ''}"})
+    d["fallback_routes"] = routes
+    return d
+
+
 # ───────────────────────── HTTP ─────────────────────────
 def build_app():
     import asyncio
@@ -1379,6 +1402,31 @@ def build_app():
         return {"object": "list", "data": [{"id": t, "object": "model", "owned_by": "walter-router"}
                                            for t in ["auto", *chat_tasks()]]}
 
+    async def realtime_endpoint(ws):
+        """Walter Realtime v1 (realtime.py, 2026-11-29): a live speech session on the Router's speech_to_speech
+        poste. The agent token comes in the Authorization header of the handshake, never in the URL."""
+        import realtime as rt
+        try:
+            agent = agent_of(ws.headers.get("authorization") or "")
+        except HTTPException:
+            await ws.close(code=4401)
+            return
+        task = ws.query_params.get("task") or rt.TASK
+        if task != rt.TASK:
+            await ws.close(code=4400)
+            return
+        await ws.accept()
+        await rt.Session(rt.StarletteClient(ws), agent=agent, pick=lambda: realtime_pick(task), key=provider_key,
+                         log=log).run()
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001 — already closed by the client
+            pass
+
+    from fastapi import WebSocket
+    realtime_endpoint.__annotations__["ws"] = WebSocket      # resolved here, not from module globals
+    app.websocket("/v1/realtime")(realtime_endpoint)
+
     @app.get("/health")
     def health():
         """Up from the first second (calls are served while the caches warm); `warm` says how far start-up is."""
@@ -1392,8 +1440,35 @@ def build_app():
         body = await request.json()
         if not isinstance(body, dict):
             raise HTTPException(400, "request must be a JSON object")
-        code, out = await asyncio.to_thread(web_converse, agent, body)
-        return JSONResponse(out, status_code=code)
+        if not body.get("stream"):
+            code, out = await asyncio.to_thread(web_converse, agent, body)
+            return JSONResponse(out, status_code=code)
+        # stream (owner 2026-11-29, « l'expérience de réponse continue »): NDJSON lines {"live": {md|progress}} while
+        # the service writes, then {"done": <http code>, "result": <the same object as without stream>}
+        loop, q = asyncio.get_running_loop(), asyncio.Queue()
+
+        def progress(d: dict) -> None:
+            item = {"md": str(d.get("md") or "")[:200_000], "progress": str(d.get("progress") or "")[:200] or None}
+            loop.call_soon_threadsafe(q.put_nowait, {"live": item})
+
+        task = asyncio.ensure_future(asyncio.to_thread(web_converse, agent, body, progress))
+
+        async def lines():
+            while True:
+                getter = asyncio.ensure_future(q.get())
+                done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+                if getter in done:
+                    yield json.dumps(getter.result(), ensure_ascii=False) + "\n"
+                    continue
+                getter.cancel()
+                try:
+                    code, out = task.result()
+                except Exception as e:  # noqa: BLE001
+                    code, out = 500, {"ok": False, "error": type(e).__name__}
+                yield json.dumps({"done": code, "result": out}, ensure_ascii=False) + "\n"
+                return
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
 
     _http: dict = {}
 
@@ -1574,6 +1649,11 @@ def build_app():
                 kwargs.setdefault("reasoning_effort", route["reasoning"])
             if route["provider"] == "codex" and kwargs.get("reasoning_effort"):     # see the same rule above
                 kwargs["allowed_openai_params"] = ["reasoning_effort"]
+                # The backend streams a summary of its reasoning only when asked (Responses `reasoning.summary`):
+                # LiteLLM's bridge turns it into `reasoning_content` deltas, which the engine shows live (Monsieur
+                # 28/11/2026). The raw reasoning itself is never exposed.
+                if isinstance(kwargs["reasoning_effort"], str) and kwargs["reasoning_effort"] != "none":
+                    kwargs["reasoning_effort"] = {"effort": kwargs["reasoning_effort"], "summary": "detailed"}
             want_json = route["provider"] == "codex" and (body.get("response_format") or {}).get("type") in (
                 "json_object", "json_schema")
             if want_json:   # the Codex backend ignores response_format: ask in words, check the answer below

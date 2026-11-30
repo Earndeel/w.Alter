@@ -48,6 +48,16 @@ Le gateway transporte les messages et outils de l'appelant. Il ne crée pas une 
 - Router et Secrets requis ; Memory optionnel pour retrouver le run ouvert d'une session DSH via sa CLI publique.
 - Configuration et état personnels dans l'instance ; aucune clé fournisseur dans une requête du modèle.
 
+## Sessions vocales temps réel (Walter Realtime v1, 2026-11-29)
+
+`ws://127.0.0.1:8894/v1/realtime?task=speech_to_speech` (`realtime.py`, contrat `contracts/realtime.v1.json`) : une
+session parole ↔ parole en continu pour une porte vocale (aujourd'hui `core/interfaces/voice`, appels Telegram). Le
+modèle et la route sont ceux du poste `speech_to_speech` de Router (épinglé `gemini-3-8-live` le 29/11) ; la porte ne
+nomme jamais de modèle ni de fournisseur et n'a pas de clé (jeton d'agent `walter-voice`). Adaptateur actuel : Gemini
+Live API ; un choix de Router qu'aucun adaptateur ne parle passe à la route suivante déclarée, sinon `no_realtime_route`
+(fatal) — jamais de bascule silencieuse vers STT → LLM → TTS. Les fermetures amont (~10 min chez Gemini) sont reprises
+avec le jeton de reprise du fournisseur. Journal sans contenu : une ligne `models.exec_log` par session.
+
 ## Cache des prompts : un payload, deux protocoles (24/11/2026)
 
 Les appelants rangent leur payload du plus stable au moins stable (outils, texte système commun, lignes de la
