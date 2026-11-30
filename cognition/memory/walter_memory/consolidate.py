@@ -295,8 +295,11 @@ def invalidate(*, item_ids: list[str] | None = None, threads: list[tuple[str, st
             keys |= parents
             frontier = parents
         if keys:
-            conn.execute("""update views.version v set stale_since = coalesce(stale_since, now())
-                            where v.view_key = any(%s) and v.version = (select max(version) from views.version x
+            # only the versions not stale yet: rewriting an already stale row changes nothing but moves it on disk,
+            # and that churn was re-sent whole by the nightly offsite backup (2026-11-30)
+            conn.execute("""update views.version v set stale_since = now()
+                            where v.view_key = any(%s) and v.stale_since is null
+                              and v.version = (select max(version) from views.version x
                                   where x.view_key = v.view_key and x.depth = v.depth)""", (list(keys),))
             from . import periods    # a stale period is due for its rebuild (event-driven, 2026-11-03)
             for k in keys:

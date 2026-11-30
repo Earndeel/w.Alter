@@ -275,3 +275,24 @@ def test_safe_application_never_closes_a_durable_rule(monkeypatch):
             "select content, status from core.derived_items where source_refs->>'thread' = %s and kind <> 'summary'", (t,))}
     assert st["Jamais de push sans l'accord de Monsieur"] == "derived"          # the durable rule stays in force
     assert st["Le cache utilise Redis"] == "superseded" and st["Le cache passe à Valkey"] == "derived"
+
+
+def test_invalidating_an_already_stale_view_writes_nothing():
+    """2026-11-30: a second invalidation rewrote every already stale row (same values) — churn that moved rows on disk
+    and made the nightly offsite backup re-send most of views.version. A stale row keeps its first date and its slot."""
+    t = f"c-{uuid.uuid4().hex[:8]}"
+    say("claude_code", t, "owner", "Pour Orion on garde Redis", NOW - timedelta(hours=3))
+    extract("claude_code", t, [{"kind": "decision", "text": "Orion utilise Redis", "stage": "decided", "msgs": [1],
+                                "quote": "Pour Orion on garde Redis"}])
+    s = subject_with(("claude_code", t))
+    consolidate.build_subject(s)
+    q = """select ctid::text c, xmin::text x, stale_since from views.version where view_key = %s and depth = 'overview'
+           order by version desc limit 1"""
+    assert consolidate.invalidate(threads=[("claude_code", t)]) >= 1
+    with connection() as conn:
+        first = conn.execute(q, (consolidate.key_for(s),)).fetchone()
+    assert first["stale_since"]
+    consolidate.invalidate(threads=[("claude_code", t)])
+    with connection() as conn:
+        again = conn.execute(q, (consolidate.key_for(s),)).fetchone()
+    assert (again["c"], again["x"], again["stale_since"]) == (first["c"], first["x"], first["stale_since"])
