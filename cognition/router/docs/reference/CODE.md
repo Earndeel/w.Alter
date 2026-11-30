@@ -656,7 +656,7 @@ exec" "$(dirname "$(readlink -f "$0")")/venv/bin/python3" "$0" "$@"  # sh: run o
 - `log(entry: dict)` — 
 - `web_services()` — 
 - `_browse_converse()` — Browse's public client (walter_browse.converse), in process: no subprocess on the fast path.
-- `web_converse(agent: str, body: dict)` — 
+- `web_converse(agent: str, body: dict, on_progress=None)` — 
 - `cost_headers(telemetry: dict)` — The call's cost for the caller's own ledger (Walter Memory's system.model_calls): reported by the provider, or
 - `route_state(route: dict)` — 
 - `selection_plan(d: dict)` — 

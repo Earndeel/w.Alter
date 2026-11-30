@@ -8469,7 +8469,7 @@
           {
             "description": "",
             "name": "web_converse",
-            "signature": "agent: str, body: dict"
+            "signature": "agent: str, body: dict, on_progress=None"
           },
           {
             "description": "The call's cost for the caller's own ledger (Walter Memory's system.model_calls): reported by the provider, or",
@@ -19932,7 +19932,7 @@
     "llm/contracts/llm.json": "9fcfa41021312906a987d598fe8b1a728e5a952e43994e143cb766dd7e497fd0",
     "llm/contracts/realtime.v1.json": "f9601789d3862efccaefc70bbfd998f05feed198a88d86c72fd2d44577425218",
     "llm/decision.py": "999ffcf20c7a4598878369e9ad5439b0113b6a0d1b77bf7b0124c44557aba305",
-    "llm/gateway.py": "82171c1566db15696bb738ca7cf67d15ea6d31be691622d7f3114fea4fec7f25",
+    "llm/gateway.py": "c97d8c5ed283ddf5e590b22446407d8ce962d597f41f4fda550f3498e7220775",
     "llm/realtime.py": "d98be189a64087bc480d18b271a5d17e20af821e7dbce1281a658c21b78a6204",
     "llm/resolver.py": "cd04d0c818891381f988d044cc910902ec3fc11e1d1401ad16190e601935d188",
     "llm/structured.py": "4a8e241f6033f6e61753d6090dbc920d28a4fdcf45150140d70fdf169ff742da",
