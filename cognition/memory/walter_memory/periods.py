@@ -286,9 +286,11 @@ def build(kind: str, d: date, *, force: bool = False) -> dict:
                     """select distinct on (depth) depth, content from views.version where view_key = %s
                        order by depth, version desc""", (vkey,))}
                 if prev == texts:
+                    # no-op rows left alone: same hash and not stale = nothing to write (2026-11-30, backup churn)
                     conn.execute("""update views.version v set inputs_hash = %s, stale_since = null
-                                    where v.view_key = %s and v.version = (select max(version) from views.version x
-                                          where x.view_key = v.view_key and x.depth = v.depth)""", (h, vkey))
+                                    where v.view_key = %s and (v.inputs_hash is distinct from %s or v.stale_since is not null)
+                                      and v.version = (select max(version) from views.version x
+                                          where x.view_key = v.view_key and x.depth = v.depth)""", (h, vkey, h))
                     out[variant] = {"key": vkey, "rebuilt": False, "same_text": True}
                     continue
             conn.execute("""insert into views.view (view_key, domain, horizon, title, status, generation, kind, starts_at, ends_at,
