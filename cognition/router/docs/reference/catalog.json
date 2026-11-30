@@ -19933,7 +19933,7 @@
     "llm/contracts/realtime.v1.json": "f9601789d3862efccaefc70bbfd998f05feed198a88d86c72fd2d44577425218",
     "llm/decision.py": "999ffcf20c7a4598878369e9ad5439b0113b6a0d1b77bf7b0124c44557aba305",
     "llm/gateway.py": "c97d8c5ed283ddf5e590b22446407d8ce962d597f41f4fda550f3498e7220775",
-    "llm/realtime.py": "d98be189a64087bc480d18b271a5d17e20af821e7dbce1281a658c21b78a6204",
+    "llm/realtime.py": "f71c6c4404d5be37d51ddf6f357d243f9c6be9e4ba424187e121cd745e00fe4c",
     "llm/resolver.py": "cd04d0c818891381f988d044cc910902ec3fc11e1d1401ad16190e601935d188",
     "llm/structured.py": "4a8e241f6033f6e61753d6090dbc920d28a4fdcf45150140d70fdf169ff742da",
     "llm/transcription.py": "808239e594b6cc84ea99d4cb0ba6fa0bff0a2558c951956a13486e03f59a908e",
