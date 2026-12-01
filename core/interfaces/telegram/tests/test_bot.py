@@ -24,13 +24,14 @@ class FakeTg:
         if method == "sendMessage" and self.refuse_html and payload.get("parse_mode") == "HTML":
             raise B.TelegramError("can't parse entities", 400)
         self.calls.append((method, payload))
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendRichMessage"):
             self.n += 1
             return {"message_id": self.n}
         return True
 
     def sent(self):
-        return [p["text"] for m, p in self.calls if m == "sendMessage"]
+        return [p["text"] if m == "sendMessage" else p["rich_message"]["markdown"] for m, p in self.calls
+                if m in ("sendMessage", "sendRichMessage")]
 
 
 class FakeEngine:
@@ -54,9 +55,13 @@ class FakeEngine:
 @pytest.fixture
 def door(tmp_path, monkeypatch):
     monkeypatch.setattr(B.Bot, "follow", lambda self, chat, sid: None)
-    s = {"owner_ids": [OWNER], "account": "monsieur", "grant": "g"}
+    s = {"owner_ids": [OWNER], "account": "monsieur", "grant": "g", "ux": LEGACY}
     b = B.Bot(s, FakeTg(), FakeEngine(), B.State(str(tmp_path)))
     return b
+
+
+# every native-UX switch off (2026-12-01): the door behaves exactly as before
+LEGACY = {k: (False if isinstance(v, bool) else v) for k, v in B.UX_DEFAULTS.items()}
 
 
 def msg(text, mid=1, user=OWNER, chat_type="private", **extra):

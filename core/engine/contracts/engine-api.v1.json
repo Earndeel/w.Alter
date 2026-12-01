@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://walter.local/contracts/core/engine/engine-api.v1.json",
   "title": "Engine API v1",
-  "description": "Requests an interface (web, Telegram, API, MCP, command, schedule, webhook, Lab) sends to the Walter engine. Status: IMPLEMENTED (lot E4, 2026-11-10) by core/interfaces/api (host plugin of the engine). Transport: POST /v1 with this envelope, GET /v1/health, GET /v1/events?session_id=&since_seq=[&progress=1] (SSE; progress=1, additive 2026-11-27: also `tool.called` with `nested: true` and an optional `task` poste for capabilities called inside a Python cell, and live `message.delta` text, for doors that show progress), loopback only, agent token in the Authorization header; the same execution policy applies whatever the door. Kernel sessions, the Run Plane and the bus are reused, never duplicated. Additive 2026-11-29 (Telegram calls): `turn.record` journals exchanges already spoken through a door (a call) as a recorded turn — no model called, owner/test conversations only, idempotent by `idempotency_key`; `turn.submit` may carry `via: \"voice\"` (a request the voice model relays for the owner, marked `relay`); client events of a recorded turn carry `recorded: true` and its messages `via`. Additive 2026-11-29 (GPT web): `turn.submit` may carry `route: \"gpt-web\"`; the assistant message of such a turn, on the web interface, carries `rich_url` (a /files/ page: the reply frozen as ChatGPT shows it, served sandboxed, no script; the Portal makes its images, maps and citation pills interactive from outside, reading `data-wc-map` / `data-wc-src` as text); while ChatGPT writes, the web SSE stream carries live-only `message.live` events (`text` = the whole reply so far as Markdown, or `progress` = ChatGPT's progress line), never journaled, replaced by the final message.",
+  "description": "Requests an interface (web, Telegram, API, MCP, command, schedule, webhook, Lab) sends to the Walter engine. Status: IMPLEMENTED (lot E4, 2026-11-10) by core/interfaces/api (host plugin of the engine). Transport: POST /v1 with this envelope, GET /v1/health, GET /v1/events?session_id=&since_seq=[&progress=1] (SSE; progress=1, additive 2026-11-27: also `tool.called` with `nested: true` and an optional `task` poste for capabilities called inside a Python cell, and live `message.delta` text, for doors that show progress), loopback only, agent token in the Authorization header; the same execution policy applies whatever the door. Kernel sessions, the Run Plane and the bus are reused, never duplicated. Additive 2026-11-29 (Telegram calls): `turn.record` journals exchanges already spoken through a door (a call) as a recorded turn — no model called, owner/test conversations only, idempotent by `idempotency_key`; `turn.submit` may carry `via: \"voice\"` (a request the voice model relays for the owner, marked `relay`); client events of a recorded turn carry `recorded: true` and its messages `via`. Additive 2026-11-29 (GPT web): `turn.submit` may carry `route: \"gpt-web\"`; the assistant message of such a turn, on the web interface, carries `rich_url` (a /files/ page: the reply frozen as ChatGPT shows it, served sandboxed, no script; the Portal makes its images, maps and citation pills interactive from outside, reading `data-wc-map` / `data-wc-src` as text); while ChatGPT writes, the web SSE stream carries live-only `message.live` events (`text` = the whole reply so far as Markdown, or `progress` = ChatGPT's progress line), never journaled, replaced by the final message. Additive 2026-12-01 (Telegram native UX): `turn.submit` `message.reply_to` {request_id?, turn?, role?, quote?, excerpt?} = the exchange a native reply points at (Context reads it as the explicit previous exchange); `turn.started` carries `request_id` (its first request) and, for a wake-up turn (a job or sub-agent settled), `origin_request_id` = the owner request that work served, so a door can answer that very message; jobs keep it in `meta.origin`.",
   "type": "object",
   "required": [
     "version",
@@ -194,6 +194,36 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/attachment"
+                }
+              },
+              "reply_to": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Additive 2026-12-01 (native reply of a door): the earlier exchange the owner answers — a signal for Context's thread decision (strong unless the message clearly opens another subject), never an instruction; quote/excerpt are data. Needs request_id, turn or excerpt.",
+                "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 200
+                  },
+                  "turn": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "role": {
+                    "enum": [
+                      "owner",
+                      "assistant"
+                    ]
+                  },
+                  "quote": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "excerpt": {
+                    "type": "string",
+                    "maxLength": 1500
+                  }
                 }
               }
             }

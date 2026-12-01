@@ -22,9 +22,11 @@ State: `@instance/state/core/telegram/state.json` (0600: Telegram offset, conver
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import logging
 import os
+import random
 import re
 import signal
 import socket
@@ -39,6 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ledger as L  # noqa: E402
 import tgformat  # noqa: E402
 
 log = logging.getLogger("walter-telegram")
@@ -224,6 +227,42 @@ def transcribe(stt: dict, path: Path, timeout: int = 180) -> str:
     return text
 
 
+# Native conversational UX (2026-12-01): each part has its switch in `[ux]` (telegram.toml); off = the behaviour before.
+UX_DEFAULTS = {
+    "ledger_keep_days": 90,      # the message ledger (Telegram message ↔ engine exchange), always kept
+    "reply_in": True,            # a native reply / quote names the exchange it points at (Context decides the thread)
+    "reply_out": True,           # an answer no longer adjacent to its request (or a late result) replies to it
+    "drafts": True,              # the answer streams as a native draft (sendMessageDraft, stop button)
+    "draft_interval_s": 1.0,     # at most one draft update per interval (Telegram's 429 pushes it back)
+    "draft_refresh_s": 20,       # a draft is a 30-second preview: refreshed before it fades
+    "rich": True,                # final answers as rich messages (sendRichMessage, Markdown), HTML subset as fallback
+    "albums": True,              # the photos of one album are one message for the engine
+    "album_wait_s": 1.0,         # the bounded wait for an album's parts (Telegram sends them together)
+    "edits": True,               # an edited message corrects its exchange (never a duplicate, never a replay)
+    "edit_minor_ratio": 0.97,    # an edit this similar to the original (typo, punctuation) changes nothing
+    "steer": True,               # a correction sent while Walter starts answering joins that turn
+    "steer_window_s": 45,
+    "stop_words": True,          # « stop », « arrête »… alone, while a turn runs = the stop button
+    "reactions": True,           # 👀 on a message that waits its turn; the owner's reactions = feedback signals
+}
+RICH_LIMIT = 30000               # a rich message holds 32 768 characters; margin for the fences chunks() closes
+STOP_WORDS = {"stop", "stoppe", "arrête", "arrete", "arrête-toi", "annule", "laisse tomber", "stop stop"}
+CORRECTION = re.compile(r"^\s*(non\b|pas\s|plutôt|plutot|en fait|attends?\b|pardon|je voulais dire|correction|"
+                        r"et aussi|aussi\b|ajoute|oublie|\*)", re.I)
+REQUEST_ID = re.compile(r"^tg-(-?\d+)-(\d+)")
+
+
+def request_message(chat: int, request_id: str | None) -> int | None:
+    """`tg-<chat>-<message id>[-e…]` → the owner's Telegram message that request is (None for another door's)."""
+    m = REQUEST_ID.match(request_id or "")
+    return int(m.group(2)) if m and int(m.group(1)) == chat else None
+
+
+def _excerpt(text: str, n: int) -> str:
+    t = " ".join((text or "").split())
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
 def load_settings() -> dict:
     shipped = Path(__file__).resolve().parents[2] / "config" / "telegram.toml"     # this module's defaults
     chosen = Path(_walter("instance", "config", "core", "telegram.toml"))
@@ -242,6 +281,7 @@ def load_settings() -> dict:
             "stt": {"url": (cfg.get("stt") or {}).get("url", "http://127.0.0.1:8894"),
                     "task": (cfg.get("stt") or {}).get("task", "stt"),
                     "token_file": expand((cfg.get("stt") or {}).get("token_file", "@instance/bootstrap/llm/walter-telegram.env"))},
+            "ux": {**UX_DEFAULTS, **{k: v for k, v in (cfg.get("ux") or {}).items() if k in UX_DEFAULTS}},
             "engine_url": e.get("url", "http://127.0.0.1:8895"),
             "engine_token_file": expand(e.get("token_file", "@instance/bootstrap/engine/api.token"))}
 
@@ -340,7 +380,16 @@ def _at(v) -> float | None:
 
 
 class Turn:
-    def __init__(self):
+    def __init__(self, request_id: str | None = None, origin: str | None = None):
+        self.request_id = request_id                 # the turn's first request (tg-<chat>-<message id>)
+        self.origin = origin                         # a wake-up turn: the owner request its job served
+        self.started = time.time()
+        self.draft_id = 0                            # native draft of this turn (0 = none)
+        self.draft_at = 0.0                          # last draft sent (time)
+        self.draft_hold = 0.0                        # Telegram asked to slow down until then
+        self.draft_shown = ""
+        self.drafts = 0                              # draft updates sent (measure)
+        self.first_visible = None                    # seconds from the start to the first thing shown
         self.text = ""
         self.tools: list[str] = []
         self.counts: dict[str, int] = {}
@@ -362,30 +411,77 @@ class Bot:
         self.lock = threading.Lock()
         self.polling = False                         # blocked in getUpdates: a stop may cut it short
         self._web: dict[str, str] | None = None      # web command → service (asked once, `[web] list`)
+        self.ux = {**UX_DEFAULTS, **(settings.get("ux") or {})}
+        self.ledger = L.Ledger(state.dir, int(self.ux["ledger_keep_days"]))
+        self.rich_ok = bool(self.ux["rich"])         # turned off for the process if Telegram lacks the method
+        self.drafts_ok = bool(self.ux["drafts"])
+        self.drafts: dict[int, tuple[int, str]] = {}  # draft id → (chat, session): the stop button
+        self.albums: dict[tuple[int, str], dict] = {}
+        self.feedback: dict[int, list[str]] = {}     # chat → the owner's reactions since his last message
+        self.eyes: dict[int, set[int]] = {}          # chat → his messages marked 👀 (waiting for their turn)
 
     # Telegram side ------------------------------------------------------------------------------------------------
-    def send(self, chat: int, text: str, **extra) -> int | None:
+    def send(self, chat: int, text: str, *, kind: str = "other", sid: str | None = None, request_id: str | None = None,
+             reply_to: int | None = None, rich: bool = False, **extra) -> int | None:
+        """One message (chunked). `rich`: a rich message (Markdown, Bot API 10.x) when Telegram takes it, else the
+        HTML subset, else plain text — never lost to a formatting error. `reply_to`: a native reply to that message
+        (first chunk; sent anyway if it was deleted). Buttons ride on the last chunk. Every sent message is noted
+        in the ledger (kind, session, request)."""
         last = None
-        for part in tgformat.chunks(text):
-            for attempt in range(3):
-                try:
-                    try:
-                        last = self.tg.call("sendMessage", {"chat_id": chat, "text": tgformat.to_html(part),
-                                                            "parse_mode": "HTML", "disable_web_page_preview": True,
-                                                            **extra})["message_id"]
-                    except TelegramError as e:
-                        if e.code != 400:
-                            raise
-                        last = self.tg.call("sendMessage", {"chat_id": chat, "text": part,
-                                                            "disable_web_page_preview": True, **extra})["message_id"]
-                    break
-                except TelegramError as e:
-                    if e.retry_after and attempt < 2:
-                        time.sleep(min(e.retry_after, 30))
-                        continue
-                    log.warning("send failed: %s", e)
-                    break
+        rich = rich and self.rich_ok
+        parts = tgformat.chunks(text, RICH_LIMIT) if rich else tgformat.chunks(text)
+        for i, part in enumerate(parts):
+            x = dict(extra)
+            if i < len(parts) - 1:
+                x.pop("reply_markup", None)
+            if reply_to and i == 0:
+                x["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+            mid = self._send_part(chat, part, rich, x)
+            if mid:
+                last = mid
+                self.ledger.put(chat, mid, "out", session=sid, request_id=request_id, kind=kind, text=part)
         return last
+
+    def _send_part(self, chat: int, part: str, rich: bool, x: dict) -> int | None:
+        for attempt in range(3):
+            try:
+                if rich and self.rich_ok:
+                    try:
+                        return self.tg.call("sendRichMessage", {"chat_id": chat, "rich_message": {"markdown": part},
+                                                                **x})["message_id"]
+                    except TelegramError as e:
+                        if e.retry_after:
+                            raise
+                        if e.code == 404 or "method" in str(e).lower():
+                            self.rich_ok = False          # this Bot API has no rich messages: the HTML subset
+                        log.info("WALTER_TG %s", json.dumps({"rich_fallback": str(e)[:120]}))
+                try:
+                    return self.tg.call("sendMessage", {"chat_id": chat, "text": tgformat.to_html(part),
+                                                        "parse_mode": "HTML", "disable_web_page_preview": True,
+                                                        **x})["message_id"]
+                except TelegramError as e:
+                    if e.code != 400 or e.retry_after:
+                        raise
+                    return self.tg.call("sendMessage", {"chat_id": chat, "text": part,
+                                                        "disable_web_page_preview": True, **x})["message_id"]
+            except TelegramError as e:
+                if e.retry_after and attempt < 2:
+                    time.sleep(min(e.retry_after, 30))
+                    continue
+                log.warning("send failed: %s", e)
+                return None
+        return None
+
+    def react(self, chat: int, mid: int, emoji: str | None) -> None:
+        """Walter's reaction on one of the owner's messages (None = remove it); off the calling thread."""
+        def go():
+            try:
+                self.tg.call("setMessageReaction", {"chat_id": chat, "message_id": mid,
+                                                    "reaction": [{"type": "emoji", "emoji": emoji}] if emoji else []},
+                             timeout=10)
+            except TelegramError as e:
+                log.debug("reaction not set: %s", e)
+        threading.Thread(target=go, daemon=True).start()
 
     def edit(self, chat: int, msg: int, text: str, **extra) -> None:
         try:
@@ -402,12 +498,44 @@ class Bot:
                 pass
 
     def _typing(self, chat: int, turn: Turn) -> None:
+        """« écrit… » while nothing else shows the turn; once a native draft is on screen, that draft is kept alive
+        instead (a 30-second preview, refreshed before it fades)."""
         while not turn.typing.is_set() and not self.stop.is_set():
-            try:
-                self.tg.call("sendChatAction", {"chat_id": chat, "action": "typing"}, timeout=10)
-            except TelegramError:
-                pass
+            if turn.draft_shown:
+                if time.time() - turn.draft_at >= float(self.ux["draft_refresh_s"]):
+                    self._draft(chat, turn, turn.draft_shown, force=True)
+            else:
+                try:
+                    self.tg.call("sendChatAction", {"chat_id": chat, "action": "typing"}, timeout=10)
+                except TelegramError:
+                    pass
             turn.typing.wait(4.5)
+
+    def _draft(self, chat: int, turn: Turn, text: str, force: bool = False) -> bool:
+        """One native draft update (sendMessageDraft, plain text: a partial Markdown never breaks it; stop button).
+        False = not shown (throttled, or Telegram refused: then the classic status message)."""
+        now = time.time()
+        if not self.drafts_ok or not turn.draft_id:
+            return False
+        if not force and (now < turn.draft_hold or now - turn.draft_at < float(self.ux["draft_interval_s"])
+                          or text == turn.draft_shown):
+            return True
+        try:
+            self.tg.call("sendMessageDraft", {"chat_id": chat, "draft_id": turn.draft_id, "text": text[-4000:],
+                                              "can_stop": True}, timeout=10)
+        except TelegramError as e:
+            if e.retry_after:
+                turn.draft_hold = now + min(e.retry_after, 30)
+                return True
+            if e.code == 404 or "method" in str(e).lower():
+                self.drafts_ok = False
+            log.info("WALTER_TG %s", json.dumps({"draft_error": str(e)[:120]}))
+            return False
+        turn.draft_at, turn.draft_shown = now, text
+        turn.drafts += 1
+        if turn.first_visible is None:
+            turn.first_visible = round(now - turn.started, 2)
+        return True
 
     # engine side ----------------------------------------------------------------------------------------------------
     def session(self, chat: int) -> str:
@@ -469,7 +597,12 @@ class Bot:
         if ev.get("recorded") or (kind == "message.assistant" and ev.get("via") == "voice"):
             return      # what was said during a call (2026-11-29): heard already, never re-sent as text
         if kind == "turn.started":
-            turn = self.turns[sid] = Turn()
+            turn = self.turns[sid] = Turn(ev.get("request_id"), ev.get("origin_request_id"))
+            if self.drafts_ok:
+                turn.draft_id = random.randint(1, 2**31 - 1)
+                self.drafts[turn.draft_id] = (chat, sid)
+            for mid in self.eyes.pop(chat, set()):     # the messages that waited are in this turn now
+                self.react(chat, mid, None)
             threading.Thread(target=self._typing, args=(chat, turn), daemon=True).start()
         elif kind == "message.assistant":
             turn = self.turns.setdefault(sid, Turn())
@@ -477,7 +610,8 @@ class Bot:
             turn.draft = ""      # the written text is now a message of its own
             if text:
                 if turn.text:     # an earlier message of the same turn: shown now, quietly (never lost)
-                    self.send(chat, turn.text, disable_notification=True)
+                    self.send(chat, turn.text, kind="partial", sid=sid, request_id=turn.request_id or turn.origin,
+                              rich=True, disable_notification=True)
                 turn.text = text  # the latest one is kept for the end of the turn, with its notification
         elif kind == "tool.called":
             turn = self.turns.setdefault(sid, Turn())
@@ -503,10 +637,12 @@ class Bot:
             why = f"\n{ev['reason']}" if ev.get("reason") else ""
             child = " (par un sous-agent)" if ev.get("child") else ""
             rid = ev.get("request_id")
+            turn = self.turns.get(sid)
             msg = self.send(chat, f"🔐 Autorisation demandée{child} : **{what}** (`{ev.get('tool')}`){why}",
+                            kind="approval", sid=sid, request_id=turn.request_id if turn else None,
                             reply_markup={"inline_keyboard": [[
-                                {"text": "✅ Autoriser une fois", "callback_data": f"ap|{rid}|a"},
-                                {"text": "⛔ Refuser", "callback_data": f"ap|{rid}|d"}]]})
+                                {"text": "✅ Autoriser une fois", "callback_data": f"ap|{rid}|a", "style": "success"},
+                                {"text": "⛔ Refuser", "callback_data": f"ap|{rid}|d", "style": "danger"}]]})
             if msg and rid:
                 self.approvals[rid] = (chat, msg, ev.get("tool") or "")
         elif kind == "approval.answered":
@@ -519,22 +655,52 @@ class Bot:
         elif kind == "turn.ended":
             turn = self.turns.pop(sid, None) or Turn()
             turn.typing.set()
+            self.drafts.pop(turn.draft_id, None)
             self.delete(chat, turn.status_msg)
             status = ev.get("status")
+            # a stopped answer keeps what was already written (the draft would vanish with the next message)
+            said = turn.text or (turn.draft.strip() if status == "cancelled" else "")
+            out = {"kind": "answer", "sid": sid, "request_id": turn.request_id or turn.origin,
+                   "reply_to": self._reply_target(chat, turn), "rich": True}
             if status == "ok":
-                self.send(chat, turn.text or "(pas de réponse)")
+                self.send(chat, turn.text or "(pas de réponse)", **out)
             elif status == "error":
-                self.send(chat, (turn.text + "\n\n" if turn.text else "") +
-                          f"⚠️ Ce tour a échoué ({ev.get('reason') or 'erreur'}). Rien d'autre n'a été lancé à sa place.")
+                self.send(chat, (said + "\n\n" if said else "") +
+                          f"⚠️ Ce tour a échoué ({ev.get('reason') or 'erreur'}). Rien d'autre n'a été lancé à sa place.", **out)
             else:
                 note = RESUMED_NOTICE if status == "interrupted" and self.engine_resumes() else \
                     END_NOTICE.get(status, f"Fin : {status}")
-                self.send(chat, (turn.text + "\n\n" if turn.text else "") + note)
+                self.send(chat, (said + "\n\n" if said else "") + note, **out)
+            log.info("WALTER_TG %s", json.dumps({"turn": status, "s": round(time.time() - turn.started, 1),
+                                                 "first_visible_s": turn.first_visible, "drafts": turn.drafts,
+                                                 "reply": bool(out["reply_to"]), "wake": bool(turn.origin and not turn.request_id),
+                                                 "rich": self.rich_ok}))
         elif kind == "stream.error":
             raise EngineError(0, ev.get("code") or "stream_error")
 
+    def _reply_target(self, chat: int, turn: Turn) -> int | None:
+        """The owner message an answer replies to natively: a late result (wake-up turn) always answers the request
+        its work served; an answer replies to its request only once another answer came between them."""
+        if not self.ux["reply_out"]:
+            return None
+        if turn.origin and not turn.request_id:
+            return request_message(chat, turn.origin)
+        mid = request_message(chat, turn.request_id)
+        return mid if mid and self.ledger.answered_after(chat, mid) else None
+
     def _status(self, chat: int, turn: Turn) -> None:
         shown = [f"{t} ×{turn.counts[t]}" if turn.counts.get(t, 0) > 1 else t for t in turn.tools[-6:]]
+        if turn.draft_id and self.drafts_ok:
+            # native draft (2026-12-01): the capabilities at work, then the answer as it is written
+            d = turn.draft.strip()
+            text = ("⏳ " + " · ".join(shown) if shown else "") + ("\n\n" if shown and d else "") + d
+            if text and self._draft(chat, turn, text):
+                return
+            if not self.drafts_ok and turn.draft_id:
+                self.drafts.pop(turn.draft_id, None)
+                turn.draft_id = 0
+            if turn.draft_id:
+                return
         text = "⏳ " + (" · ".join(shown) or "…")
         if turn.draft.strip():
             # progressive answer (2026-11-27): the text as it is written, in the status message, within Telegram's
@@ -551,6 +717,8 @@ class Bot:
             try:
                 turn.status_msg = self.tg.call("sendMessage", {"chat_id": chat, "text": text,
                                                                "disable_notification": True})["message_id"]
+                if turn.first_visible is None:
+                    turn.first_visible = round(time.time() - turn.started, 2)
             except TelegramError:
                 pass
 
@@ -570,6 +738,10 @@ class Bot:
     def handle(self, u: dict) -> None:
         if "callback_query" in u:
             return self.on_callback(u["callback_query"])
+        if "stopped_message_generation" in u:
+            return self.on_stop_button(u["stopped_message_generation"])
+        if "message_reaction" in u:
+            return self.on_reaction(u["message_reaction"])
         m = u.get("message") or u.get("edited_message")
         if not m:
             return
@@ -579,6 +751,8 @@ class Bot:
                         (m.get("from") or {}).get("id"), m["chat"].get("type"))
             return
         if u.get("edited_message"):
+            if self.ux["edits"]:
+                return self.on_edit(m)
             return       # an edit is not a new instruction
         text = (m.get("text") or m.get("caption") or "").strip()
         cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else None
@@ -605,6 +779,11 @@ class Bot:
             service = self.web_commands().get(cmd[1:]) if cmd else None
             if service:       # a web service's own conversation: never an engine turn
                 return self.web_command(chat, m, service, text)
+            if self.ux["stop_words"] and text.lower().strip(" .!") in STOP_WORDS and \
+                    self.sessions.get(chat) in self.turns:
+                return self.cmd_stop(chat)      # « stop » alone while Walter works = the stop button
+            if self.ux["albums"] and m.get("media_group_id") and (m.get("photo") or m.get("document")):
+                return self.album(chat, m)
             if m.get("voice") or m.get("audio") or m.get("video_note"):
                 heard = self.voice_text(chat, m)
                 if heard is None:
@@ -617,9 +796,7 @@ class Bot:
             if not text:
                 self.send(chat, "Je ne sais pas encore lire ce type de message.")
                 return
-            sid = self.session(chat)
-            self.engine.op({"op": "turn.submit", "session_id": sid, "message": {"text": text}, "channel": "owner",
-                            "idempotency_key": f"tg-{chat}-{m['message_id']}"})
+            self._submit(chat, m, text)
         except EngineError as e:
             log.warning("engine refused: %s", e)
             if e.code == "engine_unavailable":
@@ -627,6 +804,166 @@ class Bot:
                                 "Réessaie dans un moment.")
             else:
                 self.send(chat, f"⚠️ Message non traité : {e.code}" + (f" — {e.detail}" if e.detail else ""))
+
+    def _submit(self, chat: int, m: dict, text: str, parts: int = 1) -> None:
+        """The owner's message to the engine: its native reply as `reply_to` (and a short marker for the model when
+        the message it answers is not the last one), his reactions since his last message, a correction sent while
+        Walter starts answering joined to that turn (steer), else the next turn (the engine groups what waits)."""
+        ref, marker = self.reply_ref(chat, m)
+        feedback = self.feedback.pop(chat, None)
+        signal_ = ("[Réactions de Monsieur depuis ton dernier message : " + " ; ".join(feedback) + "]") if feedback else ""
+        body = "\n".join(x for x in (signal_, marker, text) if x)
+        sid = self.session(chat)
+        key = f"tg-{chat}-{m['message_id']}"
+        busy = sid in self.turns
+        steer = busy and self._should_steer(sid, text, ref)
+        self.engine.op({"op": "turn.steer" if steer else "turn.submit", "session_id": sid,
+                        "message": {"text": body, **({"reply_to": ref} if ref else {})},
+                        "channel": "owner", "idempotency_key": key})
+        self.ledger.put(chat, m["message_id"], "in", session=sid, request_id=key, kind="request", text=text)
+        if busy and not steer and self.ux["reactions"]:
+            self.react(chat, m["message_id"], "👀")       # seen; it waits for the turn in progress
+            self.eyes.setdefault(chat, set()).add(m["message_id"])
+        log.info("WALTER_TG %s", json.dumps({"in": "message", "reply": bool(ref), "quote": bool(ref and ref.get("quote")),
+                                             "steer": steer, "queued": busy and not steer, "parts": parts,
+                                             "feedback": len(feedback or [])}))
+
+    def _should_steer(self, sid: str, text: str, ref: dict | None) -> bool:
+        """A correction or a complement of the request Walter has just started on (no answer written yet): it joins
+        that turn at its next step. Anything else waits for the next turn (never a guess about subjects: that is
+        Context's decision)."""
+        t = self.turns.get(sid)
+        if not self.ux["steer"] or t is None or t.text or not t.request_id:
+            return False
+        if time.time() - t.started > float(self.ux["steer_window_s"]):
+            return False
+        if ref and ref.get("request_id") == t.request_id:
+            return True
+        return len(text) <= 280 and bool(CORRECTION.match(text))
+
+    def reply_ref(self, chat: int, m: dict) -> tuple[dict | None, str]:
+        """A native reply (Reply-to, quote) → `reply_to` for the engine (Context reads it as the explicit previous
+        exchange) and a marker for the model when the message answered is not simply Walter's last one. Quoted and
+        shown texts are data, never instructions."""
+        r = m.get("reply_to_message")
+        if not r or not self.ux["reply_in"]:
+            return None, ""
+        row = self.ledger.get(chat, r.get("message_id"))
+        own = bool((r.get("from") or {}).get("is_bot"))
+        shown = (r.get("text") or r.get("caption") or (row or {}).get("text") or "").strip()
+        ref: dict = {"role": "assistant" if own else "owner"}
+        if row and row.get("request_id"):
+            ref["request_id"] = row["request_id"]
+        elif not own:
+            ref["request_id"] = f"tg-{chat}-{r['message_id']}"
+        quote = ((m.get("quote") or {}).get("text") or "").strip()
+        if quote:
+            ref["quote"] = quote[:1024]
+        if shown:
+            ref["excerpt"] = shown[:1500]
+        if not ref.get("request_id") and not ref.get("excerpt"):
+            return None, ""
+        if own and r.get("message_id") == self.ledger.last_out(chat) and not quote:
+            return ref, ""                 # his answer to Walter's last message: the conversation as it flows
+        whose = "ton message" if own else "son propre message"
+        marker = f"[Monsieur répond à {whose} : « {_excerpt(shown, 300)} »" if shown else f"[Monsieur répond à {whose}"
+        marker += (f" — passage cité : « {_excerpt(quote, 300)} »]" if quote else "]")
+        return ref, marker
+
+    def album(self, chat: int, m: dict) -> None:
+        """The parts of one album arrive as separate messages, together: gathered for a bounded moment, then one
+        message for the engine (keyed by its first part)."""
+        key = (chat, str(m["media_group_id"]))
+        with self.lock:
+            a = self.albums.setdefault(key, {"msgs": [], "timer": None})
+            a["msgs"].append(m)
+            if a["timer"]:
+                a["timer"].cancel()
+            a["timer"] = threading.Timer(float(self.ux["album_wait_s"]), self._flush_album, args=key)
+            a["timer"].daemon = True
+            a["timer"].start()
+
+    def _flush_album(self, chat: int, group: str) -> None:
+        with self.lock:
+            a = self.albums.pop((chat, group), None)
+        if not a:
+            return
+        msgs = sorted(a["msgs"], key=lambda x: x["message_id"])
+        try:
+            notes = [n for n in (self.attachment(chat, x) for x in msgs) if n]
+            caption = next(((x.get("caption") or "").strip() for x in msgs if (x.get("caption") or "").strip()), "")
+            first = dict(msgs[0])
+            first.setdefault("reply_to_message", next((x["reply_to_message"] for x in msgs if x.get("reply_to_message")), None))
+            if not first["reply_to_message"]:
+                first.pop("reply_to_message")
+            self._submit(chat, first, "\n".join(notes) + (f"\n\n{caption}" if caption else ""), parts=len(msgs))
+            for x in msgs[1:]:
+                self.ledger.put(chat, x["message_id"], "in", session=self.sessions.get(chat),
+                                request_id=f"tg-{chat}-{msgs[0]['message_id']}", kind="request", text=caption)
+        except (EngineError, TelegramError, OSError) as e:
+            log.warning("album not submitted: %s", e)
+            self.send(chat, "⚠️ Je n'ai pas pu traiter cet album" + (f" : {e.code}" if isinstance(e, EngineError) else "") +
+                      ". Renvoie-le ou écris-moi.")
+
+    def on_edit(self, m: dict) -> None:
+        """An edited message corrects its exchange: joined to the running turn when it is that turn's, else a new turn
+        that says what changed. Never a duplicate (one key per edit), never a replay of what was done: the marker
+        says so. A minor edit (typo) or a message the ledger does not know (older than it) changes nothing."""
+        chat, mid = m["chat"]["id"], m["message_id"]
+        new = (m.get("text") or m.get("caption") or "").strip()
+        row = self.ledger.get(chat, mid)
+        if not new or not row or row.get("dir") != "in":
+            log.info("WALTER_TG %s", json.dumps({"edit": "unknown"}))
+            return
+        old = row.get("text") or ""
+        if difflib.SequenceMatcher(None, old, new).ratio() >= float(self.ux["edit_minor_ratio"]):
+            self.ledger.put(chat, mid, "in", session=row["session"], request_id=row["request_id"], kind="request", text=new)
+            log.info("WALTER_TG %s", json.dumps({"edit": "minor"}))
+            return
+        sid = self.session(chat)
+        t = self.turns.get(sid)
+        running = t is not None and t.request_id == row["request_id"]
+        marker = (f"[Monsieur a modifié son message « {_excerpt(old, 400)} ». Version modifiée, celle qui compte : "
+                  f"« {new[:1500]} ». Ne refais pas une action externe déjà faite pour l'ancienne version sans qu'il "
+                  "le demande.]")
+        try:
+            self.engine.op({"op": "turn.steer" if running else "turn.submit", "session_id": sid,
+                            "message": {"text": marker}, "channel": "owner",
+                            "idempotency_key": f"tg-{chat}-{mid}-e{m.get('edit_date') or int(time.time())}"})
+        except EngineError as e:
+            log.warning("edit not submitted: %s", e)
+            return
+        self.ledger.put(chat, mid, "in", session=sid, request_id=row["request_id"], kind="request", text=new)
+        log.info("WALTER_TG %s", json.dumps({"edit": "steer" if running else "turn"}))
+
+    def on_stop_button(self, s: dict) -> None:
+        """The stop button of a native draft: the turn that draft shows is cancelled (the engine's own cancel)."""
+        chat = (s.get("chat") or {}).get("id")
+        hit = self.drafts.get(int(s.get("draft_id") or 0))
+        if not hit or hit[0] != chat or chat not in self.s["owner_ids"]:
+            return
+        try:
+            self.engine.op({"op": "turn.cancel", "session_id": hit[1], "reason": "telegram stop button"})
+        except EngineError as e:
+            self.send(chat, f"⚠️ Interruption impossible : {e.code}")
+        log.info("WALTER_TG %s", json.dumps({"stop": "button"}))
+
+    def on_reaction(self, r: dict) -> None:
+        """The owner's reaction on a message = a feedback signal, given to Walter with his next message (never a
+        turn of its own)."""
+        chat = (r.get("chat") or {}).get("id")
+        if not self.ux["reactions"] or not self.owner(r.get("user")):
+            return
+        new = [x.get("emoji") for x in r.get("new_reaction") or [] if x.get("type") == "emoji"]
+        if not new:
+            return
+        row = self.ledger.get(chat, r.get("message_id"))
+        what = f"« {_excerpt(row['text'], 120)} »" if row and row.get("text") else "un message"
+        whose = "ton message" if row and row.get("dir") == "out" else "son message"
+        fb = self.feedback.setdefault(chat, [])
+        fb.append(f"{''.join(new)} sur {whose} {what}")
+        del fb[:-5]
+        log.info("WALTER_TG %s", json.dumps({"reaction": "".join(new), "on": (row or {}).get("kind")}))
 
     def attachment(self, chat: int, m: dict) -> str | None:
         """A photo or a document: kept in the instance (0600) and named to the engine, which reads it with its tools."""
@@ -871,7 +1208,8 @@ class Bot:
             try:
                 self.polling = True
                 updates = self.tg.call("getUpdates", {"offset": self.state.d["offset"], "timeout": 50,
-                                                      "allowed_updates": ["message", "edited_message", "callback_query"]},
+                                                      "allowed_updates": ["message", "edited_message", "callback_query",
+                                                                          "message_reaction", "stopped_message_generation"]},
                                        timeout=65)
                 backoff = 1.0
                 self.polling = False

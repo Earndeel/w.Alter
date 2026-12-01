@@ -278,6 +278,8 @@ class Agent:
         self.fails: dict[str, int] = {}            # failures per tool in the running turn
         self.joined: list[asyncio.Future] = []     # waits of inputs that joined the running turn (steers)
         self.records: list[dict] = []              # spoken exchanges of a call waiting for the running turn's end
+        self.origin_request: str | None = None      # 2026-12-01: the owner request the running turn serves (wake turns
+                                                   # inherit their job's), so a late result answers it natively
 
     # ── who ──
     @property
@@ -351,6 +353,7 @@ class Engine:
         self.store = journal.Store(settings.sessions_dir)
         self.registry = Registry()
         self.jobs = Jobs(settings.state / "jobs", on_settled=self._job_settled)
+        self.jobs.origin_of = self._origin_request
         self.doors = Doors(settings)
         self.llm = Client(settings)
         self.policy = Policy(settings, self.doors)
@@ -513,10 +516,17 @@ class Engine:
     def steer(self, a: Agent, text: str, *, source: dict | None = None) -> None:
         self.submit(a, text, mode="steer", source=source or {"kind": "user"})
 
-    def notice(self, a: Agent, text: str, kind: str) -> None:
+    def _origin_request(self, sid: str) -> str | None:
+        a = self.agents.get(sid)
+        while a is not None and not a.origin_request and a.parent_sid:   # a sub-agent's job serves its root's request
+            a = self.agents.get(a.parent_sid)
+        return a.origin_request if a is not None else None
+
+    def notice(self, a: Agent, text: str, kind: str, origin: str | None = None) -> None:
         """A runtime notice (a job or a sub-agent settled, the engine restarted): read at the running turn's next step,
-        or a wake-up turn of its own when the session is idle."""
-        item = {"text": text, "request_id": None, "source": {"kind": kind}, "future": None, "at": journal.now_ms()}
+        or a wake-up turn of its own when the session is idle. `origin`: the owner request the notice's work served."""
+        item = {"text": text, "request_id": None, "source": {"kind": kind, **({"origin": origin} if origin else {})},
+                "future": None, "at": journal.now_ms()}
         if a.busy:
             a.steers.append(item)
         else:
@@ -610,8 +620,12 @@ class Engine:
         tier0 = asyncio.ensure_future(self._skills_tier0(a)) if a._skills0 is None else None
         self._active(a.sid, True)
         t0 = time.monotonic()
-        s.append("turn/start", {"turn": turn, "request_id": next((i["request_id"] for i in requests if i["request_id"]), None),
-                                "trigger": trigger}, sync=True)
+        first = next((i["request_id"] for i in requests if i["request_id"]), None)
+        origin = None if requests else next(((i["source"] or {}).get("origin") for i in items
+                                             if (i["source"] or {}).get("origin")), None)
+        a.origin_request = first or origin
+        s.append("turn/start", {"turn": turn, "request_id": first, "trigger": trigger,
+                                **({"origin": origin} if origin else {})}, sync=True)
         for it in items:
             src = {k: v for k, v in (it["source"] or {}).items() if v is not None}
             if it.get("request_id"):
@@ -632,7 +646,9 @@ class Engine:
                 status, reason, error = await self._web_turn(a, turn, text, requests)
             else:
                 if requests:
-                    run_id, plan, pack = await self._intake(a, turn, text, requests[0].get("request_id"))
+                    reference = next(((i["source"] or {}).get("reply_to") for i in requests
+                                      if (i["source"] or {}).get("reply_to")), None)
+                    run_id, plan, pack = await self._intake(a, turn, text, requests[0].get("request_id"), reference)
                 else:
                     notice = "\n".join(i["text"] for i in items)
                     run_id, plan = await self._wake(a, turn, notice, sorted({i["source"]["kind"] for i in items}))
@@ -1191,7 +1207,8 @@ class Engine:
             log.warning("runs/start for %s failed: %s", a.sid, type(e).__name__)
             return None
 
-    async def _intake(self, a: Agent, turn: int, message: str, request_id: str | None) -> tuple[str | None, dict | None, str]:
+    async def _intake(self, a: Agent, turn: int, message: str, request_id: str | None,
+                      reference: dict | None = None) -> tuple[str | None, dict | None, str]:
         t0 = time.monotonic()
         channel = a.channel()
         if channel == "owner" and machine_prompt(message):
@@ -1209,7 +1226,8 @@ class Engine:
         run_ms = int((time.monotonic() - t0) * 1000)
         local = (run or {}).get("privacy_class") == "local_only"
         plan, source, mem = None, "none", ""
-        previous = None if local else self._last_exchange(a)
+        # a native reply (2026-12-01): the exchange the owner points at is the one Context weighs, said explicit
+        previous = None if local else ((self._exchange_of(a, reference) if reference else None) or self._last_exchange(a))
         t1 = time.monotonic()
         if not local:
             try:
@@ -1361,6 +1379,43 @@ class Engine:
                 a.session.append("session/title", {"title": title})
         except Exception as e:  # noqa: BLE001
             log.info("title for %s: %s", a.sid, type(e).__name__)
+
+    def _exchange_of(self, a: Agent, ref: dict, limit: int = 1200) -> dict | None:
+        """The exchange a native reply points at (`reply_to`: request id or turn, quote, excerpt), as Context reads it:
+        that turn's owner message, its last answer, its thread, its age, marked `explicit`. A reference the session no
+        longer holds (another conversation, compacted away) keeps the text the door showed, with no thread."""
+        turn = ref.get("turn")
+        rid = ref.get("request_id")
+        if rid and not turn:
+            turn = next((e["data"].get("turn") for e in a.session.events if e["type"] == "user/message"
+                         and (e["data"].get("source") or {}).get("rpcId") == rid), None)
+        message, answer, thread, ended = "", "", None, None
+        if turn:
+            for e in a.session.events:
+                d = e["data"]
+                if d.get("turn") != turn:
+                    continue
+                t = e["type"]
+                if t == "user/message":
+                    src = d.get("source") or {}
+                    if src.get("kind") == "walter-intake" and src.get("thread"):
+                        thread = str(src["thread"])
+                    elif src.get("kind") == "user":
+                        message = (message + "\n" if message else "") + (d.get("text") or "").strip()
+                elif t == "assistant/message" and (d.get("text") or "").strip():
+                    answer = d["text"].strip()
+                elif t == "turn/end":
+                    ended = e["time"]
+        if not message and not answer:
+            excerpt = ref.get("excerpt") or ""
+            if not excerpt:
+                return None
+            message, answer = (excerpt, "") if ref.get("role") == "owner" else ("", excerpt)
+        out = {"message": message[:limit], "answer": answer[:limit], "thread_id": thread, "explicit": True,
+               "age_s": max(0, round((journal.now_ms() - ended) / 1000)) if ended else None}
+        if ref.get("quote"):
+            out["quote"] = ref["quote"][:600]
+        return out
 
     def _last_exchange(self, a: Agent, limit: int = 1200) -> dict | None:
         ended, answer, message, thread = None, "", "", None
@@ -1774,7 +1829,7 @@ class Engine:
         loop.create_task(self.state_event(a, "task.ended", {"task_id": job.id, "goal": job.label,
                                                             "status": {"completed": "done", "killed": "cancelled"}.get(job.status, "failed"),
                                                             "result": (job.result or "")[:300]}))
-        self.notice(a, text, kind)
+        self.notice(a, text, kind, origin=(job.meta or {}).get("origin"))
 
     def _active(self, sid: str, on: bool) -> None:
         rows = set(_read_json(self.active_file, []))

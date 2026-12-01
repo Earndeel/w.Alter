@@ -33,6 +33,11 @@
   quelle, photo ou document en légende transmis, images et fichiers produits renvoyés (envoi multipart).
 - Boutons des modules (`[callbacks]`, ex. alertes Router `wr:`) : la porte lance la commande du module, qui décide.
 - `walter-telegram send` : un message au propriétaire par ce bot (avis des modules, à la place du bot Hermes).
+- Expérience native (01/12/2026, `docs/NATIVE-UX.md`, interrupteurs `[ux]`) : réponse et citation natives transmises au
+  moteur (`reply_to`, Context décide du fil), réponse native au bon message (et résultat tardif d'une mission en réponse
+  à sa demande), brouillon animé avec bouton d'arrêt, réponse finale en message riche (repli HTML), albums regroupés,
+  corrections jointes au tour en cours, messages édités pris en compte sans doublon, 👀 sur un message en attente,
+  réactions de Monsieur transmises comme signal. Table des messages `ledger.py` (`state/core/telegram/messages.db`, 0600).
 
 ## Fichiers
 
@@ -40,7 +45,9 @@
 |---|---|
 | `bot.py` | le service (Bot API, client Engine API, état durable, porte) ; `--check` vérifie bot, propriétaire, moteur |
 | `tgformat.py` | Markdown → HTML Telegram, découpage, libellés d'outils |
-| `tests/test_bot.py` | 17 essais (Telegram et moteur simulés) : `walter-python -m pytest core/interfaces/telegram/tests` |
+| `ledger.py` | table des messages (message Telegram ↔ échange du moteur), index de routage |
+| `docs/NATIVE-UX.md` | matrice des écarts, architecture, interrupteurs, retour arrière de l'expérience native |
+| `tests/` | `test_bot.py` (porte) et `test_native_ux.py` (expérience native), Telegram et moteur simulés : `walter-python -m pytest core/interfaces/telegram/tests` |
 
 Réglages : `core/config/telegram.toml` (défauts neutres), surchargés par `@instance/config/core/telegram.toml`
 (grant du bot, `owner_ids`, compte). État : `@instance/state/core/telegram/state.json` (offset Telegram, numéros de

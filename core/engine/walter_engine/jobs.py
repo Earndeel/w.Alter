@@ -52,7 +52,21 @@ class Jobs:
         self.cancels: dict[str, Callable[[], Any]] = {}
         self.on_settled = on_settled
         self.stopping = False
+        # 2026-12-01: owner session → the request its running turn serves (the engine sets it), kept in a job's meta so
+        # the door can answer the request a job's result belongs to (a native reply), not the last subject talked about
+        self.origin_of: Callable[[str], str | None] | None = None
         self._load()
+
+    def _origin(self, owner: str, meta: dict | None) -> dict:
+        meta = dict(meta or {})
+        if self.origin_of and "origin" not in meta:
+            try:
+                o = self.origin_of(owner)
+            except Exception:  # noqa: BLE001 — a job never fails for its bookkeeping
+                o = None
+            if o:
+                meta["origin"] = o
+        return meta
 
     # ── persistence ──
     def _load(self) -> None:
@@ -121,7 +135,8 @@ class Jobs:
               cancel: Callable[[], Any] | None = None, idempotent: bool = False, wake: bool = True,
               meta: dict | None = None) -> Job:
         jid = f"job-{uuid.uuid4().hex[:10]}"
-        j = Job(id=jid, kind=kind, label=label[:200], owner=owner, idempotent=idempotent, wake=wake, meta=meta or {})
+        j = Job(id=jid, kind=kind, label=label[:200], owner=owner, idempotent=idempotent, wake=wake,
+                meta=self._origin(owner, meta))
         self.jobs[jid] = j
         if cancel:
             self.cancels[jid] = cancel
@@ -176,7 +191,7 @@ class Jobs:
     def register_external(self, *, kind: str, label: str, owner: str, cancel: Callable[[], Any] | None,
                           idempotent: bool = False, meta: dict | None = None) -> Job:
         jid = f"job-{uuid.uuid4().hex[:10]}"
-        j = Job(id=jid, kind=kind, label=label[:200], owner=owner, idempotent=idempotent, meta=meta or {})
+        j = Job(id=jid, kind=kind, label=label[:200], owner=owner, idempotent=idempotent, meta=self._origin(owner, meta))
         self.jobs[jid] = j
         if cancel:
             self.cancels[jid] = cancel
