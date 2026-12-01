@@ -277,10 +277,17 @@ def handle(d: dict, shadow: bool, want_pack: bool = False, warm: bool = False) -
         cands, waiting, waiting_age = (list(d.get("candidates") or []), None, None)
         if not cands:
             cands, waiting, waiting_age = subjects(d)
-            if waiting and prev:
+            if waiting and prev and not prev.get("explicit"):     # a native reply names its own exchange's thread
                 prev["thread_id"] = waiting
+        if prev and prev.get("explicit") and prev.get("thread_id") and \
+                prev["thread_id"] not in {c.get("id") for c in cands}:
+            # the thread the owner replies to is a candidate even when the message's words do not bring it up
+            cands.append({"id": prev["thread_id"], "title": str(prev.get("message") or "")[:80],
+                          "last_message": str(prev.get("message") or "")[:200],
+                          "last_answer": str(prev.get("answer") or "")[:200]})
         req = Request(turn_id=str(d.get("turn_id") or f"t{int(t0 * 1000)}"), message=str(d.get("message") or ""),
-                      previous=Exchange(**{k: prev.get(k) for k in ("message", "answer", "age_s", "thread_id")})
+                      previous=Exchange(**{k: prev.get(k) for k in ("message", "answer", "age_s", "thread_id",
+                                                                    "explicit", "quote") if k in prev})
                       if prev else None,
                       candidates=cands, privacy_class=d.get("privacy_class") or "cloud_allowed",
                       default_thread=waiting or d.get("default_thread"), waiting_age_s=waiting_age,

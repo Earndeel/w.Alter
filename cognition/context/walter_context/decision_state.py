@@ -106,7 +106,9 @@ def build(message: str, *, previous: dict | None = None, thread: dict | None = N
     if "last_exchange" in use and previous and (previous.get("message") or previous.get("answer")):
         age = previous.get("age_s")
         ds["last_exchange"] = {"owner": _short(previous.get("message"), 300), "assistant": _short(previous.get("answer"), 400),
-                               "minutes_ago": None if age is None else round(age / 60, 1), "thread": previous.get("thread_id")}
+                               "minutes_ago": None if age is None else round(age / 60, 1), "thread": previous.get("thread_id"),
+                               **({"replied_to_explicitly": True} if previous.get("explicit") else {}),
+                               **({"quoted_passage": _short(previous.get("quote"), 300)} if previous.get("quote") else {})}
         if previous.get("answer"):      # the assistant's own earlier answer is a claim, not a checked fact
             ds["inferences"].append({"claim": _short(previous["answer"], 200), "basis": "réponse précédente de l'assistant",
                                      "verification": "reported"})

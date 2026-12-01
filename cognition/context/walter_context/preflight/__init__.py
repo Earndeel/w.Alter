@@ -121,6 +121,17 @@ class Exchange:
     answer: str = ""
     age_s: float | None = None       # seconds between that exchange and the new message
     thread_id: str | None = None
+    # 2026-12-01 (Telegram native reply): the owner pointed at this exchange himself (a reply to an older message), so
+    # it is the exchange the new message answers whatever its age — a strong signal, which a clear change of subject
+    # still overrides; `quote` = the passage he selected in it, when the door has one
+    explicit: bool = False
+    quote: str | None = None
+
+
+def recent(prev: "Exchange | None", window_s: float) -> bool:
+    """The previous exchange is close enough to be the one the message answers: within `window_s`, or pointed at
+    explicitly by the owner (a native reply), whatever its age."""
+    return bool(prev) and (prev.explicit or (prev.age_s is not None and prev.age_s <= window_s))
 
 
 @dataclass
@@ -149,7 +160,7 @@ def fast_path(req: Request) -> ContextPlan | None:
     prev = req.previous
     waiting = prev.thread_id if prev else None
     words = _words(text)
-    if prev and waiting and prev.age_s is not None and prev.age_s <= REPLY_WINDOW_S and (
+    if prev and waiting and recent(prev, REPLY_WINDOW_S) and (
             len(words) <= 3 or (SHORT.match(text) and len(words) <= 5)):
         return ContextPlan(turn_id=req.turn_id, thread=ThreadChoice(id=waiting), level="L1",
                            act="approve" if APPROVE.match(text) else "continue", fast_path="short_reply")
@@ -272,7 +283,9 @@ def _state(req: Request) -> dict:
     return {"new_message": _message(req.message),
             "previous_exchange": {"thread": req.previous.thread_id, "minutes_ago": round(req.previous.age_s / 60, 1)
                                   if req.previous.age_s is not None else None,
-                                  "message": _line(req.previous.message, 300), "answer": _line(req.previous.answer, 400)}
+                                  "message": _line(req.previous.message, 300), "answer": _line(req.previous.answer, 400),
+                                  **({"replied_to_explicitly": True} if req.previous.explicit else {}),
+                                  **({"quoted_passage": _line(req.previous.quote, 300)} if req.previous.quote else {})}
             if req.previous else None,
             "threads": {k: {x: c.get(x) for x in ("title", "objective", "state", "task", "last_message", "last_answer",
                                                    "keywords", "hours_since_last") if c.get(x)} for k, c in ids.items()}}
@@ -282,10 +295,12 @@ def _thread_options(req: Request) -> dict:
     """One option per candidate thread. The thread the previous exchange went to is said on its own line: its title
     alone does not tell the model that « ok vas-y pour la première » answers it (2026-11-12)."""
     ids = _ids(req)
-    last = req.previous.thread_id if req.previous and req.previous.age_s is not None \
-        and req.previous.age_s <= REPLY_WINDOW_S else None
+    last = req.previous.thread_id if recent(req.previous, REPLY_WINDOW_S) else None
+    mark = (" — the thread of the message the owner explicitly replies to (strong signal, unless the new message "
+            "clearly opens another subject)") if req.previous and req.previous.explicit else \
+        " — the thread of the previous exchange"
     return {k: "continues: " + (c.get("title") or ", ".join(c.get("keywords") or [])[:80] or k)
-            + (" — the thread of the previous exchange" if k == last else "") for k, c in ids.items()}
+            + (mark if k == last else "") for k, c in ids.items()}
 
 
 def questions(req: Request) -> tuple[dict, dict]:
@@ -416,7 +431,8 @@ def decision_state_for(req: Request) -> dict | None:
         except Exception:  # noqa: BLE001 — the living state is an addition: the decision goes on without it
             working = None
     ds = DS.build(req.message, previous={"message": req.previous.message, "answer": req.previous.answer,
-                                         "age_s": req.previous.age_s, "thread_id": req.previous.thread_id}
+                                         "age_s": req.previous.age_s, "thread_id": req.previous.thread_id,
+                                         "explicit": req.previous.explicit, "quote": req.previous.quote}
                   if req.previous else None, thread=thread,
                   objective=(thread or {}).get("objective"),
                   tasks=[{"text": c.get("task") or c.get("title"), "status": "open", "kind": "thread"}
@@ -750,23 +766,22 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
         # observation 2026-11-27 (replay): « correct » (0.20 sure) on the first message of a conversation; approving or
         # amending a previous result needs a previous exchange: without one the message opens or carries on a thread
         act, act_by = ("continue" if thread.id and not thread.new else "new"), "no_previous_exchange"
-    if (act in ANSWERS_PREVIOUS and prev and prev.thread_id and prev.age_s is not None
-            and prev.age_s <= FLOOR_WINDOW_S and thread.id != prev.thread_id):
+    if (act in ANSWERS_PREVIOUS and prev and prev.thread_id and recent(prev, FLOOR_WINDOW_S)
+            and thread.id != prev.thread_id):
         # coherence (2026-11-12): « agrees, says go » and « amends the previous result » are about the previous
         # exchange by definition; the model's own thread pick (0.29 sure on « ok vas-y pour la première seulement »)
         # sent the approval to another subject and cut the task from its follow-up. Its pick stays as an alternate.
         thread = ThreadChoice(id=prev.thread_id, confidence=conf("thread"), alternates=[thread.id] if thread.id else [])
         by = "previous_exchange"
-    elif (act != "new" and prev and prev.thread_id and prev.age_s is not None and prev.age_s <= FLOOR_WINDOW_S
+    elif (act != "new" and prev and prev.thread_id and recent(prev, FLOOR_WINDOW_S)
           and thread.id and thread.id != prev.thread_id and prev.thread_id in thread.alternates
-          and (conf("thread") or 0) < 0.5):
+          and (conf("thread") or 0) < (0.75 if prev.explicit else 0.5)):
         # the model hesitates (no majority for its pick) between the thread just talked about and another one: the
         # conversation stays where it is; a clear switch of subject is honoured
         thread = ThreadChoice(id=prev.thread_id, confidence=conf("thread"),
                               alternates=[thread.id, *(k for k in thread.alternates if k != prev.thread_id)][:2])
         by = "previous_exchange_alternate"
-    elif (act != "new" and thread.new and prev and prev.thread_id and prev.age_s is not None
-          and prev.age_s <= FLOOR_WINDOW_S):
+    elif (act != "new" and thread.new and prev and prev.thread_id and recent(prev, FLOOR_WINDOW_S)):
         # coherence (28/11, observed on the Portal: act « continue » but thread « new » 0.96 sure, 4 minutes after the
         # previous exchange — the second turn lost the first turn's thread and its working state). Continuing the
         # conversation keeps the conversation's thread; this is conversational continuity only (the exchange just
