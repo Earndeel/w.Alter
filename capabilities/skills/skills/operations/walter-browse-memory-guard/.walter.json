@@ -1,10 +1,7 @@
 {
- "created_at": "2026-12-01T04:12:08.890278+00:00",
- "description": "Use when GPT web or Walter Browse tabs freeze, browser memory or swap grows, or Monsieur asks to diagnose, maintain, or test the Browse memory guard on his VM.",
- "domain": "operations",
- "kind": "new",
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
  "reason": "Browser memory incidents and guard maintenance are recurring VM operations, separate from routing signed-in browsing tasks. The session traced repeated cgroup throttling and capture retention, uncovered two warm-tab pitfalls (no conversation marker and stale state winning the creation race), and checked simulated recovery, a real GPT web reply, and 61 passing Browse tests. Sustained production behavior was not verified. [session claude_code/vm/88d38bd9-761e-4e28-81ef-09f721acd0fe]",
- "runtime": "learner",
- "session_id": "claude_code/vm/88d38bd9-761e-4e28-81ef-09f721acd0fe",
- "target": "walter-browse-memory-guard"
+ "store_sha": "d4138367a580ea024179353b05a5f780875c98d8ab7faf49d64461ff2a3e7bbc"
 }
