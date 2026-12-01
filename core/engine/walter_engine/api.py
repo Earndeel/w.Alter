@@ -39,6 +39,32 @@ PRESET_OF = {"web": "web-owner", "telegram": "telegram-owner", "api": "api", "co
 KEY_PREFIXES = ("dsh/vm/", "walter/vm/")
 VIAS = ("voice",)                       # a medium an owner message came through inside its door (a call, 2026-11-29)
 ROUTES = ("gpt-web",)                   # a message relayed as is to another service instead of Walter (GPT web, 2026-11-29)
+
+
+def reply_ref(msg: dict) -> dict | None:
+    """`message.reply_to` (2026-12-01, a door's native reply): the earlier exchange the owner points at — the request
+    id or the turn it belongs to, the passage he quoted, the text his door showed (for a reference the engine no
+    longer has). Validated and bounded here; it is a signal for Context's decision, never an instruction."""
+    r = msg.get("reply_to")
+    if r is None:
+        return None
+    if not isinstance(r, dict):
+        raise ApiError(400, "invalid_reply_to", "reply_to: {request_id?, turn?, role?, quote?, excerpt?}")
+    out: dict = {}
+    if isinstance(r.get("request_id"), str) and 8 <= len(r["request_id"]) <= 200:
+        out["request_id"] = r["request_id"]
+    if isinstance(r.get("turn"), int) and not isinstance(r.get("turn"), bool) and r["turn"] > 0:
+        out["turn"] = r["turn"]
+    if r.get("role") in ("owner", "assistant"):
+        out["role"] = r["role"]
+    for k, n in (("quote", 1024), ("excerpt", 1500)):
+        if isinstance(r.get(k), str) and r[k].strip():
+            out[k] = r[k].strip()[:n]
+    if not out.get("request_id") and not out.get("turn") and not out.get("excerpt"):
+        raise ApiError(400, "invalid_reply_to", "reply_to needs request_id, turn or excerpt")
+    return out
+
+
 RECORD_MAX_LINES, RECORD_MAX_CHARS = 200, 60_000
 MAX_WAIT_MS = 30 * 60_000
 
@@ -150,6 +176,10 @@ def to_client_event(ev: dict, *, rich: bool = False, progress: bool = False) -> 
     t = ev.get("type")
     if t == "turn/start":
         return {**base, "type": "turn.started", "turn": d.get("turn"),
+                # 2026-12-01: the request the turn answers, or for a wake-up turn the owner request its job served
+                # (`origin_request_id`): a door answers that message natively (a reply), not the last one
+                **({"request_id": d["request_id"]} if d.get("request_id") else {}),
+                **({"origin_request_id": d["origin"]} if d.get("origin") else {}),
                 **({"recorded": True, "via": d.get("via")} if d.get("trigger") == "record" else {})}
     if t == "turn/end":
         return {**base, "type": "turn.ended", "turn": d.get("turn"), "status": turn_status(d.get("reason")),
@@ -485,6 +515,7 @@ class EngineApi:
             if (row.get("principal") or {}).get("kind") not in ("owner", "test"):
                 raise ApiError(403, "owner_only")
             mode = "queue"                     # a relayed message never steers a running turn
+        ref = reply_ref(msg)                   # validated before the key is marked as accepted
         a = self.agent(row)
         now = time.time()
         for k in [k for k, t in self.accepted.items() if now - t > 3600]:
@@ -496,7 +527,8 @@ class EngineApi:
                 self.accepted[seen] = now
             # a request a door relays for the owner (the voice model asking Walter during a call): his own words
             # are the recorded lines (turn.record), this text is the relay's wording — marked so, never his quote
-            src = {"kind": "user", **({"via": via, "relay": True} if via else {}), **({"route": route} if route else {})}
+            src = {"kind": "user", **({"via": via, "relay": True} if via else {}), **({"route": route} if route else {}),
+                   **({"reply_to": ref} if ref else {})}
             r = self.e.submit(a, text, request_id=request_id, mode=mode, source=src)
             replay = bool(r.get("replayed"))
         out = {"accepted": True, "session_id": row["session_id"], "request_id": request_id, "walter_session": a.key,
