@@ -45,9 +45,10 @@ episode_summaries = "paused"
 reconsolidation_universal = "active"
 # understanding = what Memory understands and keeps current (understanding.understand from the queue: entities, relations,
 # habits, preferences, behaviour, objectives, decisions, problems). 02/12/2026 (owner: « Oui,
-# suspends temporairement les analyses approfondies automatiques »): paused — the marked keys stay queued and are taken
-# up on "active"; extraction, linking and views keep running.
-understanding = "paused"
+# suspends temporairement les analyses approfondies automatiques »): paused ; same day,
+# active again on the common mechanism (owner's mission of 02/12, point 6). Retour arrière : "paused" (the marked keys
+# stay queued and are taken up on "active"; extraction, linking and views keep running).
+understanding = "active"
 
 # [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
 # waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset
