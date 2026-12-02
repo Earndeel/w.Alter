@@ -9,7 +9,7 @@ from pathlib import Path
 DEFAULTS = {"generations": {"enforce": True}, "extraction": {"mode": "active"}, "working_memory": {"mode": "shadow"},
             "consolidation": {"mode": "shadow", "poste": "general/L3"},
             "episodes": {"mode": "active", "every_s": 600, "plans_every_s": 1800, "plans_per_run": 20, "attest": True},
-            "periods": {"tz": "Asia/Bangkok"}, "kardex": {"mode": "daily", "per_run": 5, "days": 60, "max_messages": 160},
+            "periods": {"tz": "Asia/Bangkok"},
             "privacy": {"cloud_context": "cloud_allowed", "pseudonymise": True, "kardex_cloud": "policy"},
             "stages": {},
             "rules": {"always": "all", "relevance_only_channels": ["contact"], "relevance_only_subjects": ["project:"]},
@@ -19,7 +19,7 @@ DEFAULTS = {"generations": {"enforce": True}, "extraction": {"mode": "active"}, 
 
 # The model-driven stages of the organic chain, each with its own switch (A2, 2026-11-19). A stage absent from
 # [stages] follows [extraction] mode (the single switch of 2026-11-14), so an older config keeps its meaning.
-STAGES = ("extraction", "catchup", "reconcile_existing", "retype", "subjects", "reconsolidation", "episode_summaries",
+STAGES = ("extraction", "catchup", "reconcile_existing", "retype", "episode_summaries",
           "reconsolidation_universal", "understanding")
 
 
@@ -41,7 +41,7 @@ def settings() -> dict:
 
 def stage(name: str) -> dict:
     """{"mode": "active" | "paused", "from": "stages" | "extraction"}: [stages] <name>, else [extraction] mode
-    (owner, 2026-11-14: one pause for L3 extraction, subjects, reconsolidation and run-episode summaries). Raw events
+    (owner, 2026-11-14: one pause for L3 extraction and run-episode summaries). Raw events
     keep being ingested and indexed under any pause; what a paused stage would have done is taken up on resume."""
     if name not in STAGES:
         raise KeyError(f"unknown stage {name!r} (one of {', '.join(STAGES)})")

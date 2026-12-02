@@ -120,7 +120,10 @@ Messages à analyser (numérotés, seuls citables) :
 
 Rends un JSON :
 {{"summary": "2 à 5 phrases : de quoi il a été question, ce qui a été décidé ou fait, où on en est",
-  "topics": ["..."], "people": ["personnes citées hors Monsieur et W.Alter"],
+  "topics": ["..."],
+  "entities": [{{"name": "nom tel qu'écrit dans les messages", "type": "personne | projet | composant | organisation | outil | lieu"}}],
+  "links": [{{"from": "Monsieur ou un nom de entities", "link": "client_de|fournisseur_de|travaille_avec|travaille_sur|famille_de|ami_de|membre_de|possede|situe_a|utilise|fait_partie_de", "to": "Monsieur ou un nom de entities",
+              "when": "actuel | passe | envisage", "msgs": [numéros], "quote": "extrait EXACT d'un des messages cités"}}],
   "items": [{{"type": "fait|preference|contrainte|correction|proposition|hypothese|decision|objectif|action|resultat|etat|annulation",
               "text": "un seul énoncé, autonome et compréhensible sans la conversation ; s'il met à jour une connaissance K, la version complète à jour",
               "author": "monsieur | walter | tiers",
@@ -130,6 +133,7 @@ Rends un JSON :
               "stage": "action : annoncee|en_cours|terminee ; sinon null",
               "scope": "durable | task | until", "until": "AAAA-MM-JJ si scope = until ou si un état a une fin connue, sinon null",
               "about": "K… si l'énoncé porte sur une connaissance déjà enregistrée, sinon null",
+              "names": ["noms de entities dont parle l'énoncé"],
               "msgs": [numéros des messages qui l'établissent],
               "quote": "extrait EXACT (copié mot pour mot, 5 à 25 mots) d'un des messages cités",
               "confidence": 0.0}}]}}
@@ -153,7 +157,7 @@ Domaine, à décider pour CHAQUE énoncé (jamais d'après les projets cités ai
 - relation : une personne et son lien avec Monsieur ;
 - test : données de test, essais, bancs, exemples fictifs (ils ne sont pas gardés).
 Portée (scope) : durable = vaut au-delà du travail en cours ; task = ne vaut que pour le travail en cours ; until = jusqu'à une date.
-Règles : uniquement ce qui est dit dans les messages numérotés ; une affirmation de W.Alter n'est ni une décision de Monsieur ni un fait vérifié ; une affirmation d'un tiers se dit « selon … » ; ne garde pas les détails passagers (commandes lancées, erreurs corrigées en route) sauf s'ils établissent une règle, une décision, un résultat ou un état ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte."""
+Règles : uniquement ce qui est dit dans les messages numérotés ; une affirmation de W.Alter n'est ni une décision de Monsieur ni un fait vérifié ; une affirmation d'un tiers se dit « selon … » ; ne garde pas les détails passagers (commandes lancées, erreurs corrigées en route) sauf s'ils établissent une règle, une décision, un résultat ou un état ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte ; entities : les personnes (hors Monsieur et W.Alter), projets, composants (partie d'un projet), organisations, outils et lieux que les messages nomment et dont un énoncé parle — un vrai nom, jamais un rôle seul (« un client »), un fichier, une commande ou une date ; names d'un énoncé : ceux de ces noms dont il parle ; links : seulement un lien que les messages disent (« A client_de B » = A est le client de B ; « A travaille_sur P » ; « X fait_partie_de P »), jamais déduit du fait que deux noms sont cités ensemble ; sans lien dit, liste vide."""
 PROMPT_HASH = hashlib.sha256(PROMPT.encode()).hexdigest()[:16]
 
 # E2E 20/11: the same typed statements for a conversation between the owner and one of his contacts. Same JSON, same
@@ -172,7 +176,10 @@ Messages à analyser (numérotés, seuls citables ; une note vocale ou un docume
 
 Rends un JSON :
 {{"summary": "1 à 3 phrases : de quoi il a été question, ce qui a été dit, proposé ou convenu",
-  "topics": ["..."], "people": ["personnes citées hors Monsieur et {contact}"],
+  "topics": ["..."],
+  "entities": [{{"name": "nom tel qu'écrit dans les messages", "type": "personne | projet | composant | organisation | outil | lieu"}}],
+  "links": [{{"from": "Monsieur ou un nom de entities", "link": "client_de|fournisseur_de|travaille_avec|travaille_sur|famille_de|ami_de|membre_de|possede|situe_a|utilise|fait_partie_de", "to": "Monsieur ou un nom de entities",
+              "when": "actuel | passe | envisage", "msgs": [numéros], "quote": "extrait EXACT d'un des messages cités"}}],
   "items": [{{"type": "fait|preference|contrainte|correction|proposition|hypothese|decision|objectif|action|resultat|etat|annulation",
               "text": "un seul énoncé, autonome et compréhensible sans la conversation, qui nomme la personne ({contact}, Monsieur…) ; s'il met à jour une connaissance K, la version complète à jour",
               "author": "monsieur | contact",
@@ -181,6 +188,7 @@ Rends un JSON :
               "domain": "personnel | relation | projet | test",
               "stage": "action : annoncee|en_cours|terminee ; sinon null",
               "scope": "durable | until", "until": "AAAA-MM-JJ si l'énoncé ne vaut que jusqu'à une date connue, sinon null",
+              "names": ["noms de entities dont parle l'énoncé"],
               "msgs": [numéros des messages qui l'établissent],
               "quote": "extrait EXACT (copié mot pour mot, 5 à 25 mots) d'un des messages cités",
               "confidence": 0.0}}]}}
@@ -193,7 +201,7 @@ Types (un énoncé = un seul acte) :
 - decision : seulement ce que Monsieur décide ou accepte lui-même ;
 - objectif / preference / contrainte / correction / annulation : ceux de Monsieur seulement ; un souhait du contact est un fait déclaré par lui ;
 - hypothese : une supposition, non vérifiée ; resultat : ce qui a été constaté.
-Règles : uniquement ce qui est dit dans les messages numérotés ; une proposition sans réponse de Monsieur reste une proposition (jamais un rendez-vous accepté) ; une promesse de confirmer plus tard est une action annoncée de celui qui la fait ; un changement (« j'ai quitté Lyon, je vis à Paris ») s'écrit comme la nouvelle version complète, avec about = la connaissance K qu'il remplace ; les salutations, remerciements et banalités ne sont pas des énoncés ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte."""
+Règles : uniquement ce qui est dit dans les messages numérotés ; une proposition sans réponse de Monsieur reste une proposition (jamais un rendez-vous accepté) ; une promesse de confirmer plus tard est une action annoncée de celui qui la fait ; un changement (« j'ai quitté Lyon, je vis à Paris ») s'écrit comme la nouvelle version complète, avec about = la connaissance K qu'il remplace ; les salutations, remerciements et banalités ne sont pas des énoncés ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte ; entities : les personnes (hors Monsieur et W.Alter), projets, composants (partie d'un projet), organisations, outils et lieux que les messages nomment et dont un énoncé parle — un vrai nom, jamais un rôle seul (« un client »), un fichier, une commande ou une date ; names d'un énoncé : ceux de ces noms dont il parle ; links : seulement un lien que les messages disent (« A client_de B » = A est le client de B ; « A travaille_sur P » ; « X fait_partie_de P »), jamais déduit du fait que deux noms sont cités ensemble ; sans lien dit, liste vide."""
 PROMPT_CONTACT_HASH = hashlib.sha256(PROMPT_CONTACT.encode()).hexdigest()[:16]
 
 
@@ -701,7 +709,7 @@ def validate(item: dict, seg: list[dict], known: dict[str, dict], *, chan: str =
             domain = domain if domain == "test" else "relation"
     elif domain == "relation" and not subject and isinstance(item.get("person"), str) and item["person"].strip():
         # what the assistant or the owner says about someone (an analysis of exchanges, 20/11): filed under that
-        # person, resolved to its entity only on an unambiguous name (entities.link_items), never under « other »
+        # person, resolved to its entity only on an unambiguous name (entities.cited), never under « other »
         subject = f"person:{' '.join(item['person'].split())[:80]}"
     project = project_id(item.get("project")) or (project_id(subject) if subject.lower().startswith("project:") else None)
     if domain is None:                            # former format: from the subject
@@ -737,6 +745,7 @@ def validate(item: dict, seg: list[dict], known: dict[str, dict], *, chan: str =
             "about_entities": about_entities,
             "same_as": same, "supersedes": supersedes, "contradicts": contradicts, "about": about, "hint": hint,
             "hint_id": known[hint[1]].get("item_id") if hint else None,
+            "names": [" ".join(x.split())[:80] for x in item.get("names") or [] if isinstance(x, str) and x.strip()][:12],
             "confidence": conf}, None
 
 
@@ -824,7 +833,7 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
     t0 = time.perf_counter()
     res = chat([{"role": "user", "content": prompt}], poste=POSTE, processor=PROCESSOR, processor_version=VERSION,
                privacy_class=seg_class, budget=budget, purpose=f"{source} {thread_id} {len(seg)} msgs",
-               response_format={"type": "json_object"}, max_tokens=6000, timeout=300)
+               response_format={"type": "json_object"}, max_tokens=7000, timeout=300)
     latency = int((time.perf_counter() - t0) * 1000)
     c = res["content"] or ""
     data = json.loads(c[c.find("{"):c.rfind("}") + 1])
@@ -869,14 +878,32 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
             else:
                 verdicts.append(None)
                 pending.append((f"s{j + 1}", st, cands))
+    # ── who and what the statements are about (entities.py): every name they cite, the links the messages state;
+    # what the rules cannot settle joins the decision the statements already need ──
+    from . import attribution, entities
+    named = {"map": {}, "asks": []}
+    if not staged:
+        with connection() as conn:
+            out_attr = attribution.for_segment(kept, conn)   # the real subject, not the assistant's project by default
+            named = entities.cited(conn, data, kept, seg + context, chan=chan)
+    parts = knowledge.batches(pending, int(rc["batch"]))
+    asks = named["asks"]
+    if asks and not parts:
+        parts = [[]]
     decisions = 0
-    for part in knowledge.batches(pending, int(rc["batch"])):
+    for part in parts:
+        room = max(0, knowledge.MAX_QUESTIONS - sum(knowledge.question_count(p[1]) for p in part))
+        mine, asks = asks[:room], asks[room:]
         cls = privacy.strictest(seg_class, *(c["privacy_class"] for _, _, cs in part for c in cs))
-        got = knowledge.judge(part, privacy_class=cls, budget=budget)
+        got = knowledge.judge(part, privacy_class=cls, budget=budget, mentions=mine)
+        for m in mine:
+            entities.settle(named, m, *(got.get(m["id"]) or (None, None)))
         decisions += 1
         for sid, _, _ in part:
             v, t, conf = got[sid]
             verdicts[int(sid[1:]) - 1] = (v, t, conf, f"decision:{knowledge.NEED}")
+    for m in asks:                       # no room left for their question: not known, never guessed
+        entities.settle(named, m, None, None)
 
     # ── writes: one transaction, every change through the gate ──
     out = {"items": 0, "reused": 0, "superseded": 0, "advanced": 0, "contested": 0, "ignored": 0,
@@ -888,9 +915,7 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
                            model=res.get("model"), cost=res.get("cost_usd"), usage=res.get("usage"), latency_ms=latency,
                            prompt_hash=prompt_hash)
         base_refs = {"segment": sid, "thread": thread_id, "source": source}
-        # the real subject, not the assistant's project by default (attribution.py, 19/11): deterministic, no model
-        from . import attribution
-        out["reattributed"] = attribution.for_segment(kept, conn)
+        out["reattributed"] = attribution.for_segment(kept, conn) if staged else out_attr
         seg_projects = sorted({it["project"] for it in kept if it["project"]})
         if data.get("summary") and not backfill:
             conn.execute("""insert into core.derived_items (kind, content, attributes, status, derived_by,
@@ -898,7 +923,7 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
                                 generation)
                             values ('summary', %s, %s, 'derived', %s, %s, %s, %s, %s::uuid[], %s, %s, %s, 'g1')""",
                          (data["summary"], json.dumps({"topics": data.get("topics") or [], "projects": seg_projects,
-                                                       "people": data.get("people") or [], "from": str(seg[0]["occurred_at"]),
+                                                       "from": str(seg[0]["occurred_at"]),
                                                        "to": str(seg[-1]["occurred_at"]), "pipeline": "v1"}, ensure_ascii=False),
                           PROCESSOR, VERSION, res.get("model"), prompt_hash, [str(m["event_id"]) for m in seg],
                           json.dumps({**base_refs, "ref": f"{sid}:summary"}), seg[-1]["occurred_at"], seg_class))
@@ -955,6 +980,8 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
                                 proof_of=lambda st: st.get("proof") or knowledge.proof(conn, source, thread_id, st["at"],
                                                                                          owner=st["by_owner"]))
             resolved[f"seg:{j}"] = r.get("item") or target_id
+            if not staged and resolved[f"seg:{j}"]:
+                entities.attach(gate, resolved[f"seg:{j}"], it, named, key=f"{sid}:{j}", at=it["at"], cls=it["cls"])
             op = r.get("op")
             out["verdicts"][verdict] = out["verdicts"].get(verdict, 0) + 1
             out["items"] += op in ("created", "contested", "enriched", "corrected", "replaced", "older", "complemented")
@@ -963,6 +990,9 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
             out["advanced"] += op in ("advanced", "progress")
             out["contested"] += op == "contested"
             out["ignored"] += op == "ignored"
+        if not staged:
+            out["links"] = entities.links(gate, data, seg, named, key=sid, chan=chan, cls=seg_class)
+            out["entities"] = named["stats"]
         out["runplane"] = len(knowledge.runplane(gate, source, thread_id)) if chan == "agent" else 0
         conn.execute("update extraction.segments set items = %s, reused = %s, superseded = %s where segment_id = %s",
                      (out["items"], out["reused"] + out["advanced"], out["superseded"], sid))
@@ -976,17 +1006,11 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         log.debug("reindex after extraction failed (index_pending catches up): %s", e)
     if staged:
         return out
-    try:   # P1.2: the consolidated views built on this thread are rebuilt from the new state (targeted invalidation);
-        # P1.6: a replaced or contested item also marks the episodes and periods that list it (and their parents)
-        from . import consolidate
-        consolidate.invalidate(threads=[(source, thread_id)], item_ids=sorted(set(gate.changed)) or None)
-        from . import entities
-        seg_items = conn_items_of_segment(sid)
-        linked = entities.link_items(seg_items)
-        if linked.get("project_ids"):     # who those projects involve (Kardex organique): « le projet d'Elie »
-            entities.involve(linked["project_ids"])
-        from . import understanding       # the entities this segment taught something about: their analysis is
-        understanding.mark_entities(seg_items)   # reconsidered once the conversation is calm
+    try:   # a replaced or contested item marks stale the understandings, episodes and periods that rest on it
+        from . import consolidate, understanding
+        consolidate.invalidate(sorted(set(gate.changed)))
+        entities.after(named)              # the names index, what each new or fuller thing is
+        understanding.mark_learned(sorted(named["touched"]), sorted(set(gate.changed)))    # what may have to be revised
     except Exception as e:
         log.warning("view invalidation / entity links failed (extraction kept): %s", e)
     return out
@@ -1009,13 +1033,6 @@ def _target(conn, item_id: str, gens: list[str]) -> dict | None:
             return None
         item_id = nxt
     return None
-
-
-def conn_items_of_segment(sid) -> list[str]:
-    with connection() as conn:
-        return [r["item_id"] for r in conn.execute("""select item_id::text from core.derived_items
-                                                      where derived_by = %s and source_refs->>'ref' like %s""",
-                                                   (PROCESSOR, f"{sid}:%"))]
 
 
 # ───────────────────────────── one thread ─────────────────────────────

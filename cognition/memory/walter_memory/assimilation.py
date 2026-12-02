@@ -24,7 +24,7 @@ What an event marks (one key per processor, coalesced; settle = calm before comp
                                                               account has its entity, duplicates merge, what Monsieur
                                                               writes to wakes up (entities.world, deterministic)
   extraction linked items to entities     registry.qualify    the entity id: what it is (Walter Decision, once)
-  extraction linked items to entities     understanding.entity the entity id, after 30 min of calm (Kardex organique,
+  extraction linked items to entities     memory.understanding <use>:<target>, after 30 min of calm (understanding.py,
                                                               02/12): its analysis is redone only when due() finds the
                                                               change significant — otherwise no model call
 Model calls happen only in plans and attestation, through processing.decide_once: unchanged inputs reuse their recorded
@@ -62,7 +62,7 @@ SETTLE = {"flows.visits": 300, "flows.conversations": 60, "flows.appointments": 
 BURST_SETTLE = timedelta(minutes=15)      # plans are read once a burst has been calm this long (a deadline)
 ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "registry.world", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
-         "registry.qualify", "media.derive", "understanding.entity"]   # last: model calls of a media burst or of an entity's analysis
+         "registry.qualify", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
                                                      # never delay the index, triage or flows
 RECONCILE_S = 6 * 3600
 COMMITMENT_DAYS = 62
@@ -296,9 +296,9 @@ def _run_one(processor: str, row: dict) -> dict:
         return {"changed": r["goals"]}
     if processor == "episodic.plans":
         return episodic.plan_burst(key)
-    if processor == "understanding.entity":
+    if processor == "memory.understanding":
         from . import understanding
-        r = understanding.consolidate(key)
+        r = understanding.understand(key)
         return {"changed": int(r.get("status") == "stored")}
     if processor == "episodic.episodes":
         return episodic.build_day(date.fromisoformat(key))
@@ -328,7 +328,7 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
     t0 = time.monotonic()
     try:
         for proc in ORDER:
-            if proc == "understanding.entity" and organic.paused("understanding"):
+            if proc == "memory.understanding" and organic.paused("understanding"):
                 continue                      # keys stay queued, taken up when the stage is active again
             for row in processing.due(proc, now):
                 if time.monotonic() - t0 > max_seconds:

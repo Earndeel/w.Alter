@@ -27,6 +27,7 @@ before anything is written, and every write goes through this module.
 from __future__ import annotations
 
 import itertools
+import hashlib
 import json
 import logging
 import re
@@ -222,6 +223,11 @@ def _declared() -> tuple[dict, dict, dict]:
     return sig["reconcile_target"]["question"], sig["reconcile"]["question"], sig["reconcile_work"]["question"]
 
 
+def _signal(name: str) -> dict:
+    p = Path(__file__).resolve().parent.parent / "manifest" / "decisions.json"
+    return json.loads(p.read_text())["signals"][name]["question"]
+
+
 def open_work(pool: list[dict], k: int = 6) -> list[dict]:
     """The goals, requests, decisions and commitments still open among an statement's surroundings (this thread's
     items, similar ones from other conversations, the segment's earlier statements), most recent last: what an action
@@ -278,8 +284,9 @@ def batches(pending: list, size: int) -> list[list]:
     return out + ([cur] if cur else [])
 
 
-def judge(batch: list[tuple[str, dict, list[dict]]], *, privacy_class: str, budget: str) -> dict:
+def judge(batch: list[tuple[str, dict, list[dict]]], *, privacy_class: str, budget: str, mentions: list[dict] = ()) -> dict:
     """One Walter Decision for a batch of (sid, statement, candidates) → {sid: (verdict, target item_id, confidence)}.
+    mentions: names the statements cite that several entities may bear (entities.cited) → {mention id: (choice, confidence)}.
     Memoised on its exact inputs (processing.decide_once): a replay of the same statements never asks again."""
     from . import llm, processing
     tq, vq, wq = _declared()
@@ -311,8 +318,13 @@ def judge(batch: list[tuple[str, dict, list[dict]]], *, privacy_class: str, budg
         questions[f"{sid}_verdict"] = {"type": "choice", "criteria": vq["criteria"],
                                        "instructions": f"{vq['instructions']} Statement {sid}, against the target "
                                                        f"you chose for {sid}_target."}
+    for m in mentions:
+        questions[m["id"]] = {"type": "choice", "criteria": m["criteria"],
+                              "instructions": f"{_signal('entity_cited')['instructions']} Name: « {m['name']} »."}
     state = {"statements": statements, "items": {k: {kk: vv for kk, vv in v.items() if kk != "id"}
                                                  for k, v in items.items()}}
+    if mentions:
+        state["names"] = {m["id"]: {"name": m["name"], "said_in": m["said_in"]} for m in mentions}
 
     def call():
         a = llm.decide(state, questions, processor=NEED, privacy_class=privacy_class, budget=budget,
@@ -322,11 +334,14 @@ def judge(batch: list[tuple[str, dict, list[dict]]], *, privacy_class: str, budg
                       "verdict": (ans.get(f"{sid}_verdict") or {}).get("choice"),
                       "confidence": _answer_conf(ans.get(f"{sid}_verdict")),
                       "work": (ans.get(f"{sid}_work") or {}).get("choice"),
-                      "work_confidence": _answer_conf(ans.get(f"{sid}_work"))} for sid, _, _ in batch}, a.get("model")
+                      "work_confidence": _answer_conf(ans.get(f"{sid}_work"))} for sid, _, _ in batch} | {
+                m["id"]: {"choice": (ans.get(m["id"]) or {}).get("choice"), "confidence": _answer_conf(ans.get(m["id"]))}
+                for m in mentions}, a.get("model")
 
     outcome, _ = processing.decide_once(NEED, VERSION, {"state": state, "questions": questions}, call,
                                         privacy_class=privacy_class, refs=refs)
-    res = {}
+    res = {m["id"]: ((outcome.get(m["id"]) or {}).get("choice"), (outcome.get(m["id"]) or {}).get("confidence"))
+           for m in mentions}
     for sid, _, _ in batch:
         o = outcome.get(sid) or {}
         w = o.get("work")
@@ -564,6 +579,45 @@ class Gate:
         extra = ", updated_at = now()" if table == "entities" else ""
         self.conn.execute(f"update {sql} set {', '.join(sets)}{extra} where {pk} = %s", (*args, row_id))
         return "applied"
+
+    def understand(self, key: str, view: dict, texts: dict, *, refs: dict, watermark, model, builder: str,
+                   evidence: list[tuple[str, str]], decided_by: str, reason: str | None = None) -> int:
+        """A new version of one understanding (a view): its text at every depth, the proofs of each point (indexed: a
+        proof that falls makes it stale), its former version kept. → the version number. Undone by revert()."""
+        import uuid
+        from .consolidate import view_status
+        last = self.conn.execute("""select coalesce((select max(version) from views.version where view_key = %s), 0) v,
+                                           (select status from views.view where view_key = %s) st""", (key, key)).fetchone()
+        self.conn.execute("""
+            insert into views.view (view_key, domain, horizon, title, status, generation, kind, entity_ids, privacy_class, attributes,
+                                    first_at, last_at) values (%s, %s, %s, %s, %s, 'g1', %s, %s::uuid[], %s, %s, now(), %s)
+            on conflict (view_key) do update set title = excluded.title, status = excluded.status, kind = excluded.kind,
+              domain = excluded.domain, entity_ids = excluded.entity_ids, last_at = excluded.last_at, updated_at = now(),
+              attributes = (views.view.attributes - 'looked_at' - 'put_off') || excluded.attributes""",
+                          (key, view["domain"], view["horizon"], view["title"], view_status(), view["kind"], view["entity_ids"],
+                           view["privacy_class"], json.dumps(view["attributes"]), view["last_at"]))
+        keep = [f"{k}:{i}" for k, i in evidence]
+        self.conn.execute("""delete from views.evidence where view_key = %s and added_by = %s
+                             and not (ref_kind || ':' || ref_id = any(%s))""", (key, builder, keep))
+        self.conn.execute("""insert into views.evidence (view_key, ref_kind, ref_id, role, privacy_class, added_by)
+                             select %s, 'derived', item_id::text, 'contains', privacy_class, %s from core.derived_items
+                             where item_id = any(%s::uuid[]) on conflict do nothing""",
+                          (key, builder, [i for k, i in evidence if k == "derived"]))
+        cls = self.conn.execute("""update views.view set privacy_class = case when views.rank(%s) > views.rank(privacy_class)
+                                     then %s else privacy_class end where view_key = %s returning privacy_class""",
+                                (view["privacy_class"], view["privacy_class"], key)).fetchone()["privacy_class"]
+        v = last["v"] + 1
+        for depth, content in texts.items():
+            self.conn.execute("""insert into views.version (view_key, depth, version, content, source_refs, watermark, builder, model,
+                                     privacy_class, inputs_hash) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                              (key, depth, v, content, json.dumps(_j(refs), ensure_ascii=False), watermark, builder, model, cls,
+                               hashlib.sha256(content.encode()).hexdigest()[:32]))
+        first = last["v"] == 0 or last["st"] == "retired"
+        self._record(key=f"understand:{key}:{v}", item_id=str(uuid.uuid5(uuid.NAMESPACE_URL, key)),
+                     op="create" if first else "reconcile", verdict="new" if first else "enriches", decided_by=decided_by,
+                     before=None if first else {"view_key": key, "version": last["v"]}, after={"view_key": key, "version": v},
+                     proof={"items": refs.get("items"), "given_up": refs.get("given_up")}, reason=reason, table="views")
+        return v
 
     def links(self, identity_id: str) -> list[dict]:
         return [_j(dict(r)) for r in self.conn.execute(
@@ -967,7 +1021,7 @@ def reconcile_existing(limit: int = 120, *, tag: str | None = None, budget: str 
         try:
             search.reindex_derived(sorted(set(changed)))
             from . import consolidate
-            consolidate.invalidate(item_ids=sorted(set(changed)))
+            consolidate.invalidate(sorted(set(changed)))
         except Exception as e:  # noqa: BLE001 — derived: the index and views catch up
             log.warning("reindex / views after reconciliation failed: %s", e)
     with connection() as conn:
@@ -1181,6 +1235,20 @@ def revert(tag: str | None = None, *, group: str | None = None, confirm: bool = 
                     out["restored"] += 1
                 else:
                     out["kept_later_edits"] += 1
+            elif table == "views":
+                now_ = conn.execute("select max(version) v from views.version where view_key = %s", (after["view_key"],)).fetchone()
+                if not now_ or now_["v"] != after["version"]:
+                    out["kept_later_edits"] += 1                       # a later version stands: nothing to undo
+                elif not before:
+                    conn.execute("update views.view set status = 'retired', updated_at = now() where view_key = %s", (after["view_key"],))
+                    out["restored"] += 1
+                else:                                                  # the former version is in force again (history kept)
+                    conn.execute("""insert into views.version (view_key, depth, version, content, source_refs, watermark, builder,
+                                        model, privacy_class, inputs_hash)
+                                    select v.view_key, depth, %s, content, source_refs, watermark, builder, model, w.privacy_class, inputs_hash
+                                    from views.version v join views.view w using (view_key) where v.view_key = %s and v.version = %s""",
+                                 (after["version"] + 1, after["view_key"], before["version"]))
+                    out["restored"] += 1
             elif table in REGISTRY:
                 sql, pk, known = REGISTRY[table]
                 if before == {} and ch["op"] in ("create", "relate") and ch["before"] is None:
