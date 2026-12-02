@@ -36,12 +36,15 @@ DEGRADED = ("Attention : l'intention de ce message n'a pas pu être évaluée (p
             "logs_search, memory_context) si la demande en a besoin.")
 LATE = ("Contexte incomplet : {names} n'a pas répondu à temps pour ce message ; si la demande en dépend, lis-le avec "
         "les outils de mémoire (memory_context, memory_search, logs_search).")
+PARTIAL = ("Contexte incomplet : {names} n'a répondu qu'en partie à temps pour ce message (le reste — en général les "
+           "connaissances et sources retrouvées par la recherche — manque) ; si la demande en dépend, lis-le avec les "
+           "outils de mémoire (memory_context, memory_search, memory_events).")
 UNSETTLED = ("Préparation de ce message : des lectures du message ne concordent pas et n'ont pas été tranchées "
              "(Walter Decision) — {what}. Tranche toi-même en relisant le message.")
 LATE_NAMES = {"memory": "la mémoire", "session_state": "l'état de travail du fil", "subject": "la synthèse du sujet",
               "board": "le tableau des sujets", "tasks": "la liste des objectifs", "experience": "l'expérience d'exécution",
               "records": "le registre des décisions", "recent": "les derniers échanges", "tool_cards": "les fiches d'outils",
-              "capabilities": "la carte des modules", "people": "les fiches des personnes nommées"}
+              "capabilities": "la carte des modules", "people": "les entités du message"}
 NEVER_CUT = {"now", "position"}     # position (18/11): asked only when the answer depends on it
 SHRUNK = "\n(… coupé : budget du contexte de ce message)"
 
@@ -69,10 +72,17 @@ class Pack:
         return [n.split(":", 1)[0] for n in self.notes if n.endswith(": " + LATE_NOTE)]
 
     @property
+    def partial(self) -> list[str]:
+        """Sources that were late but gave what they had computed (Memory's sections, 02/12): said as partial."""
+        return [n.split(":", 1)[0] for n in self.notes if f": {LATE_NOTE} (partial" in n]
+
+    @property
     def lead(self) -> str:
         said = [DEGRADED] if self.degraded else []
         if self.late:
             said.append(LATE.format(names=", ".join(LATE_NAMES.get(n, n) for n in self.late)))
+        if self.partial:
+            said.append(PARTIAL.format(names=", ".join(LATE_NAMES.get(n, n) for n in self.partial)))
         unsettled = ((self.plan.decision or {}).get("resolution") or {}).get("unsettled")
         if unsettled and not self.degraded:
             said.append(UNSETTLED.format(what=" ; ".join(unsettled[:2])))

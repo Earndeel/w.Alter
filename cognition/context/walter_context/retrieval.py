@@ -12,6 +12,7 @@ asked for those layers at 0 so the pack never shows them twice.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import re
@@ -432,7 +433,7 @@ RECORDS_HEAD = "## Décisions et règles consignées"
 
 
 def _memory_block(message: str, budget: dict, *, recent_hours: float | None = None,
-                  before_rerank=None, domains=None, conversation=None) -> list[Block] | None:
+                  before_rerank=None, domains=None, conversation=None, partial: dict | None = None) -> list[Block] | None:
     """Memory's assembly for the message, as blocks: the curated records it matched (decisions register, consignes
     written in the records) become the `records` block, cut first over the budget like the records block itself, and
     the rest stays `memory`. Until 27/11 they were one block: at L0 the records (600 tokens, partly unrelated: a
@@ -446,7 +447,26 @@ def _memory_block(message: str, budget: dict, *, recent_hours: float | None = No
         kw["before_rerank"] = before_rerank
     if conversation is not None:  # 28/11: a portée is recognised from the conversation the message carries on
         kw["conversation"] = conversation
-    r = context.get_context(message, budget=budget, include_profile=False, **kw)
+    if partial is not None:       # 02/12: what is ready is kept if the whole is late (partial_memory)
+        kw["partial"] = partial
+    return _memory_blocks(context.get_context(message, budget=budget, include_profile=False, **kw))
+
+
+def partial_memory(partial: dict) -> list[Block] | None:
+    """The memory sections already computed when the whole block is late (Kardex organique 02/12): before, a late
+    memory block was lost entirely (14 of 521 Walter turns 24/11–02/12), with the owner's rules, tasks and people
+    already found. The pack says which sections are missing."""
+    from walter_memory import context
+    secs = dict(partial.get("sections") or {})
+    if not secs:
+        return None
+    r = context.assemble(secs, {"sections": dict((partial.get("trace") or {}).get("sections") or {})},
+                         exclude_universal=partial.get("exclude_universal", False))
+    blocks = _memory_blocks({**r, "trace": partial.get("trace") or {}})
+    return blocks
+
+
+def _memory_blocks(r: dict) -> list[Block] | None:
     if not r.get("text"):
         return None
     secs = (r.get("trace") or {}).get("sections", {})
@@ -492,10 +512,11 @@ def conversation_of(plan: ContextPlan | None, session_key: str | None) -> tuple[
     return {"claude-code": "claude_code"}.get(source, source), thread
 
 
-def memory(plan: ContextPlan, message: str, session_key: str | None = None) -> list[Block] | None:
+def memory(plan: ContextPlan, message: str, session_key: str | None = None,
+           partial: dict | None = None) -> list[Block] | None:
     budget = _memory_budget(plan)
     return _memory_block(message, budget, recent_hours=chronological(plan), domains=list(plan.domains),
-                         conversation=conversation_of(plan, session_key)) if budget is not None else None
+                         conversation=conversation_of(plan, session_key), partial=partial) if budget is not None else None
 
 
 def records(plan: ContextPlan, message: str) -> Block | None:
@@ -601,10 +622,61 @@ def now(at: "datetime | None" = None, plan: ContextPlan | None = None) -> Block:
                  sources=[f"tz:{tz}", *(["preflight:dates"] if extra else [])])
 
 
+ENTITY_VIEWS = 2                               # entities shown by their view at most (the rest: one line each)
+PEOPLE_TITLE = "Personnes concernées (Kardex)"   # Memory's own people section, replaced by the entity views
+
+
+def entity_views(plan: ContextPlan) -> Block | None:
+    """The entities the plan resolved (ContextPlan v4 `entities`, Kardex organique 02/12): each certain or probable one
+    seen through the needs the plan gives it (Walter Memory composes the view: identity, recent exchanges verbatim,
+    commitments, style, relationship, analysis, projects), an ambiguous one by its candidates, said as candidates.
+    A probable entity is presented as an assumption: the model checks before acting on it."""
+    ents = [e for e in (plan.entities or []) if e.get("status") in ("certain", "probable", "ambiguous")]
+    if not ents:
+        return None
+    from walter_memory import resolve, understanding
+    from walter_memory.db import connection
+    total = PACK.get("entity_tokens", 900)
+    shown = [e for e in ents if e.get("entity_id") and e["status"] != "ambiguous"][:ENTITY_VIEWS]
+    parts, sources, missing = [], [], []
+    with connection() as conn:
+        for e in shown:
+            v = understanding.view(e["entity_id"], e.get("needs") or None, budget=total // max(len(shown), 1),
+                                   status=e["status"], ref=e.get("ref"), conn=conn)
+            if v.get("text"):
+                parts.append(v["text"])
+                sources += v.get("sources") or []
+                missing += [f"{e.get('ref')}: {m}" for m in v.get("missing") or []]
+        for e in ents:
+            if e["status"] != "ambiguous" or not e.get("candidates"):
+                continue
+            cands = [c if isinstance(c, str) else c.get("entity_id") for c in e["candidates"][:3]]  # plan: ids
+            cands = [c for c in cands if c]
+            lines = [f"« {e.get('ref')} » peut désigner plusieurs entités (préciser laquelle avant d'agir) :"]
+            seen = collections.Counter(resolve.describe(conn, c) for c in cands)   # homonyms alike: said once, counted
+            lines += [f"- {d}" + (f" (× {k} entités semblables)" if k > 1 else "") for d, k in seen.items()]
+            parts.append("\n".join(lines))
+            sources += [f"entity:{c}" for c in cands]
+    if not parts:
+        return None
+    text = "Entités du message (Kardex, vues selon ce que la demande en exige) :\n\n" + "\n\n".join(parts)
+    if missing:
+        text += "\nNon disponible dans la mémoire : " + " ; ".join(missing[:6]) + "."
+    b = Block("people", 4, text, sources=list(dict.fromkeys(sources))[:30])
+    b.entities = [e["entity_id"] for e in shown]
+    return b
+
+
 def people(plan: ContextPlan, message: str) -> Block | None:
-    """The people the message names (preflight observation `people`, Walter Decision 2.0) matched to the people the
-    owner talks with, their Kardex card (cloud-safe; Walter Memory resolves and reads, never this module). Those the
-    memory block already shows by its own name match are left to it: a person is shown once."""
+    """The entities the message designates. Since 02/12 (Kardex organique) the plan's resolved `entities` are shown
+    by their view (entity_views); without them, as before: the people the message names (preflight observation
+    `people`, Walter Decision 2.0) matched to the people the owner talks with, their Kardex card (cloud-safe; Walter
+    Memory resolves and reads, never this module). Those the memory block already shows by its own name match are
+    left to it: a person is shown once."""
+    if plan.entities:
+        b = entity_views(plan)
+        if b is not None:
+            return b
     names = [p["text"] for p in ((plan.observations or {}).get("people") or []) if p.get("text")]
     if not names:
         return None
@@ -616,6 +688,15 @@ def people(plan: ContextPlan, message: str) -> Block | None:
         return None
     return Block("people", 4, "Personnes nommées dans le message (Kardex) :\n" + r["text"],
                  sources=[f"entity:{e}" for e in r.get("matched") or []])
+
+
+def _without_section(text: str, title: str) -> str:
+    """The memory block's text without one of its sections (« ## title » up to the next section)."""
+    head, sep, rest = text.partition(f"## {title}\n")
+    if not sep:
+        return text
+    _, nxt, after = rest.partition("\n\n## ")
+    return (head.rstrip() + ("\n\n## " + after if nxt else "")).strip()
 
 
 def _ago(seconds: float) -> str:
@@ -715,9 +796,11 @@ class Prefetch:
         self._conversation: tuple[str, str] | None = None   # the conversation the message carries on, once known
         w.submit(_notes)                         # warms the shared notes; their blocks read the cache
         self.state = w.submit(_timed, lambda: session_state(None, message, session_key, socle_rules))
+        self.memory_partial: dict = {}
         self.memory = w.submit(_timed, lambda: _memory_block(message, self.memory_budget, before_rerank=self._gate,
                                                              domains=lambda: self._domains,
-                                                             conversation=lambda: self._conversation))
+                                                             conversation=lambda: self._conversation,
+                                                             partial=self.memory_partial))
 
     def _gate(self) -> bool:
         """Memory asks before its rerank call: wait for the plan; rerank only if the plan takes this memory."""
@@ -781,7 +864,7 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
         return step
     steps = [("capabilities", lambda: capabilities(plan)), ("tool_cards", lambda: tool_cards(plan)),
              ("now", settled(lambda: now(plan=plan)))]
-    if pending is not None or (plan.observations or {}).get("people"):
+    if pending is not None or (plan.observations or {}).get("people") or plan.entities:
         steps.append(("people", settled(lambda: people(plan, message))))
     if "location" in (plan.personal or []):
         steps.append(("position", lambda: position(plan)))
@@ -789,14 +872,17 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
         steps += [("board", lambda: board(plan)), ("session_state", lambda: session_state(plan, message, session_key, socle_rules)),
                   ("subject", lambda: subject(plan))]
     steps += [("tasks", lambda: tasks(plan, session_key=session_key)), ("experience", lambda: experience(plan, message))]
+    mem_partial: dict = {}
     if _gets_memory(plan):
-        steps.append(("memory", lambda: memory(plan, message, session_key)))
+        steps.append(("memory", lambda: memory(plan, message, session_key, partial=mem_partial)))
     if plan.level != "L0":
         steps.append(("recent", lambda: recent(session_key, native_history)))
     if not _gets_memory(plan):
         steps.append(("records", lambda: records(plan, message)))
 
     early = prefetch.taken(plan, message, session_key) if prefetch is not None else {}
+    if "memory" in early:
+        mem_partial = prefetch.memory_partial
     if prefetch is not None:                    # an early source this plan does not ask for: not started, never will
         for f in (prefetch.state, prefetch.memory):
             if f not in early.values():
@@ -808,7 +894,18 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
             wait([f], timeout=max(deadline - time.monotonic(), PACK["late_grace_s"]))
             if not f.done():                        # (a source's own TimeoutError is a failure, not a late source)
                 f.cancel()                          # not started yet: never will; started: its result is dropped
-                notes.append(f"{name}: {LATE}")
+                part = None
+                if name == "memory" and mem_partial:
+                    try:
+                        part = partial_memory(mem_partial)
+                    except Exception:  # noqa: BLE001 — the late note stays
+                        part = None
+                if part:
+                    have = sorted((mem_partial.get("sections") or {}).keys())
+                    notes.append(f"{name}: {LATE} (partial: {', '.join(have)})")
+                    blocks += part
+                else:
+                    notes.append(f"{name}: {LATE}")
                 continue
         try:
             b = f.result()
@@ -820,4 +917,8 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
             blocks += [x for x in b if x is not None]
         elif b is not None:
             blocks.append(b)
+    if any(getattr(b, "entities", None) is not None for b in blocks if b.id == "people"):
+        for b in blocks:            # the entity views replace Memory's fixed cards: a person is shown once
+            if b.id == "memory":
+                b.text = _without_section(b.text, PEOPLE_TITLE)
     return blocks, notes

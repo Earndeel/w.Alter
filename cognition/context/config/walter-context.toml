@@ -224,6 +224,7 @@ gateway_timeout_s = 1.5             # per Memory gateway call of the pack (tasks
 workers = 16                        # threads asking the pack's sources together (up to 9 sources per message)
 late_grace_s = 0.25                 # a source is given at least this long once the answer's deadline has passed
 people_tokens = 300                 # people the message names (preflight observation, Walter Decision 2.0): their cards
+entity_tokens = 900                 # the entities the plan resolved (Kardex organique 02/12): their views by need, all together
 readings_wait_s = 1.0               # the most `now` / `people` wait for readings asked apart, counted from the message
                                     # (never past the deadline); 17/11 bench, cal split: readings p95 0.75 s
 

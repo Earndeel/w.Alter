@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -181,3 +182,25 @@ def _warm() -> None:
             digest.warm()
     except Exception:  # noqa: BLE001
         pass
+    _keep_fresh()
+
+
+FRESH_S = 45                  # under the catalog's 60 s; the names (10 min) every NAMES_EVERY rounds
+NAMES_EVERY = 8
+
+
+def _keep_fresh() -> None:
+    """The warm-up thread then keeps the digest's caches renewed between messages (digest.refresh), so a message that
+    follows a silence does not pay for them inside its own budget. A failed round is retried at the next."""
+    from . import DIGEST
+    if not DIGEST["enabled"]:
+        return
+    n = 0
+    while True:
+        time.sleep(FRESH_S)
+        n += 1
+        try:
+            from walter_memory import digest
+            digest.refresh(names=n % NAMES_EVERY == 0)
+        except Exception:  # noqa: BLE001
+            pass

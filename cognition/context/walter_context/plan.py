@@ -18,6 +18,11 @@ depends on, even when the message only implies it (« une pizza autour de moi »
 agenda): Context fetches it (the position block for `location`, memory for the rest); `observations` adds the places
 and the amounts or quantities the message names; `assessment` = urgency and clarity of the request; `media` = what an
 attached image shows (the main model then needs vision). A v1, v2 or v3 plan still reads (none of them).
+v4 addition (2026-12-02, Kardex organique; optional, additive: a plan without it reads the same): `entities` = the
+entities the message refers to, as Walter Memory resolved them (`walter_memory.resolve`: name, approximate spelling,
+sound, role, description) and, when a reference stayed uncertain, as Walter Decision chose among its candidates
+(`memory.entity_ref`), with the dimensions of each entity the answer needs (`memory.entity_needs`). A probable or
+ambiguous entity is never presented as certain; Context composes each entity's view from its `needs`.
 """
 from __future__ import annotations
 
@@ -26,6 +31,20 @@ from typing import Any
 
 VERSION = 1                 # SessionState, ThreadHint, MemoryViewQuery
 PLAN_VERSION = 4            # ContextPlan
+
+ENTITY_STATUS = ("certain", "probable", "ambiguous", "impossible")
+ENTITY_BY = ("memory", "decision", "default")
+# the dimensions of an entity a reader can ask for (walter_memory.understanding.view)
+ENTITY_NEEDS = {
+    "identity": "who or what it is: type, names, how Monsieur knows them, their role toward him",
+    "recent": "the latest exchanges or events, verbatim and dated (what was just said, even not yet consolidated)",
+    "commitments": "open promises, plans, requests and follow-ups between Monsieur and them",
+    "style": "how Monsieur writes to them and how they write (tone, register, words each uses), to write as he does",
+    "relationship": "the relationship over time: rhythm, who initiates, changes, its history",
+    "analysis": "Walter's current understanding of them (a sourced synthesis, an interpretation, not a fact)",
+    "projects": "the projects or work they are involved in with Monsieur, and their state",
+}
+ENTITY_KEYS = ("ref", "kind", "status", "entity_id", "name", "type", "by", "needs", "candidates", "confidence")
 
 # Context level: how much the model needs to see beyond the message itself.
 LEVELS = {
@@ -117,6 +136,7 @@ class ContextPlan:
     personal: list[str] = field(default_factory=list)     # v4: the owner's situation the answer depends on
     assessment: dict = field(default_factory=dict)        # v4: {urgency, clarity}
     media: dict = field(default_factory=dict)             # v4: {image: kind} of an attached image
+    entities: list[dict] = field(default_factory=list)    # v4 (02/12): the entities referred to, resolved
     version: int = PLAN_VERSION
 
     def validate(self) -> "ContextPlan":
@@ -156,6 +176,17 @@ class ContextPlan:
             _one_of("media.image", self.media["image"], IMAGE_KINDS)
         if "audio" in self.media and not isinstance(self.media["audio"], bool):
             raise ContractError("media.audio: a boolean (the voice note itself was read)")
+        if not isinstance(self.entities, list):
+            raise ContractError("entities: a list")
+        for e in self.entities:
+            if not isinstance(e, dict) or set(e) - set(ENTITY_KEYS) or not isinstance(e.get("ref"), str):
+                raise ContractError(f"entities: items {{{', '.join(ENTITY_KEYS)}}} with their ref")
+            _one_of("entities.status", e.get("status"), ENTITY_STATUS)
+            if "by" in e:
+                _one_of("entities.by", e["by"], ENTITY_BY)
+            _subset("entities.needs", e.get("needs") or [], ENTITY_NEEDS)
+            if e["status"] == "certain" and not e.get("entity_id"):
+                raise ContractError("entities: a certain reference names its entity")
         return self
 
     def to_dict(self) -> dict:
@@ -177,7 +208,7 @@ class ContextPlan:
                        decision=dict(d.get("decision") or {}), answer=d.get("answer"),
                        observations=dict(d.get("observations") or {}), personal=list(d.get("personal") or []),
                        assessment=dict(d.get("assessment") or {}), media=dict(d.get("media") or {}),
-                       version=version)
+                       entities=list(d.get("entities") or []), version=version)
         except (KeyError, TypeError) as exc:
             raise ContractError(f"malformed ContextPlan: {exc}") from exc
         return plan.validate()
@@ -315,6 +346,16 @@ def schemas() -> dict[str, dict]:
                     "image": _enum(IMAGE_KINDS), "audio": {"type": "boolean"}},
                     "description": "what an attached image shows (the main model then needs vision); audio = the "
                                    "voice note itself was read by the decision model, beside its transcript"},
+                "entities": {"type": "array", "description": (
+                    "v4 addition 2026-12-02: the entities the message refers to as Walter Memory resolved them "
+                    "(by = memory) or Walter Decision chose among the candidates (by = decision); probable / "
+                    "ambiguous are never certain; needs = the dimensions of the entity the answer needs"),
+                    "items": {"type": "object", "required": ["ref", "status"], "additionalProperties": False,
+                              "properties": {"ref": {"type": "string"}, "kind": {"enum": ["name", "role", "conversation"]},
+                                             "status": _enum(ENTITY_STATUS), "entity_id": {"type": ["string", "null"]},
+                                             "name": {"type": "string"}, "type": {"type": "string"},
+                                             "by": _enum(ENTITY_BY), "needs": _set_of(ENTITY_NEEDS),
+                                             "candidates": _STRS, "confidence": _PROB}}},
                 "decision": {"type": "object", "description": (
                     "trace only; degraded = true with error (exception class + short scrubbed reason) when the "
                     "decision failed and the plan is the prudent default (SOCLE A2, 2026-11-11)"),

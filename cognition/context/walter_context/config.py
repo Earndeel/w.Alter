@@ -107,7 +107,7 @@ PACK_KEYS = {"budget": dict, "cut_order": list, "people_tokens": int, "min_block
              "tasks_others": int, "experience_tokens": int, "experience_items": int,
              "experience_recent_days": (int, float), "gateway_timeout_s": (int, float), "memory_budget": dict,
              "records_budget": dict, "state_budget": dict, "workers": int, "late_grace_s": (int, float),
-             "readings_wait_s": (int, float)}
+             "readings_wait_s": (int, float), "entity_tokens": int}
 
 
 def _section(name: str, keys: dict, path: str | Path | None) -> dict:

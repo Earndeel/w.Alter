@@ -29,7 +29,7 @@ from pathlib import Path
 
 from ..config import anchors_settings, digest_settings, preflight_settings, state_settings
 from ..plan import (ACTS, CAPABILITIES, DOMAINS, HORIZONS, LEVELS, MODEL_LEVELS, ContextPlan, ModelProfile,
-                    ThreadChoice, OBSERVATIONS, PERSONAL, URGENCY, CLARITY, IMAGE_KINDS)
+                    ThreadChoice, OBSERVATIONS, PERSONAL, URGENCY, CLARITY, IMAGE_KINDS, ENTITY_NEEDS)
 
 SETTINGS = preflight_settings()
 ANCHORS = anchors_settings()                     # payload lot 1 (23/11): a known name is a hint or a trigger
@@ -545,7 +545,8 @@ def _digest_start(req: Request):
 
     def build(t0=time.perf_counter()):
         d = D.build(req.message, previous=req.previous.message if req.previous else None,
-                    previous_age_s=req.previous.age_s if req.previous else None, max_tokens=DIGEST["max_tokens"])
+                    previous_age_s=req.previous.age_s if req.previous else None, max_tokens=DIGEST["max_tokens"],
+                    **({"carry": carry} if (carry := turn_entities(req.session_id)) else {}))
         d["wall_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         return d
     return _readers().submit(build), time.perf_counter()
@@ -563,12 +564,129 @@ def _digest_take(started, req: Request) -> dict | None:
     except Exception as exc:  # noqa: BLE001 — late or failed: the decision goes on without it, said in the plan
         object.__setattr__(req, "_digest", {"late" if type(exc).__name__ == "TimeoutError" else "error":
                                             error_text(exc, 80) or type(exc).__name__})
+        carry = turn_entities(req.session_id)    # the previous turn's subject still holds, probable, unseen by Decision
+        if carry:
+            object.__setattr__(req, "_entities", [
+                {"text": c["text"], "kind": "conversation", "status": "probable", "late": True,
+                 "candidates": [{"entity_id": c["entity_id"], "type": c.get("type"), "name": c.get("name"),
+                                 "score": 1.0, "basis": "désigné dans l'échange précédent", "line": c.get("name")}]}
+                for c in carry[:2]])
         return None
     from walter_memory import digest as D
+    object.__setattr__(req, "_entities", d.get("entities") or [])
     object.__setattr__(req, "_digest", {"kinds": d["kinds"], "tokens": d["tokens"], "ms": d["ms"],
+                                        **({"entities": [e["status"] for e in d["entities"]]} if d.get("entities") else {}),
                                         **({"cut": d["cut"]} if d.get("cut") else {}),
                                         **({"already_shown": d["known"]} if d.get("known") else {})})
     return D.block(d)
+
+
+# ── entities (Kardex organique, 02/12/2026) ─────────────────────────────────────────────────────────────────────
+# Walter Memory resolves the message's references (walter_memory.resolve, in the digest: deterministic, ~100 ms);
+# Walter Decision is asked to choose only when one stayed uncertain (memory.entity_ref, options = its candidates), and
+# which dimensions the answer needs only when an entity is in play (memory.entity_needs) — in the same single call.
+ENTITY_SURE = 0.85                    # a choice of Decision at least this sure is the turn's entity (nothing written)
+ENTITY_LIKELY = 0.5
+DEFAULT_NEEDS = (                     # without Decision's answer: the dimensions the words of the message call for
+    (re.compile(r"(?i)\b(r[ée]ponds?|r[ée]pondre|[ée]cris|[ée]crire|envoie|dis[- ]lui|dis[- ]leur|relance|"
+                r"r[ée]dige|message [àa]|brouillon)\b"), ("recent", "commitments", "style")),
+    (re.compile(r"(?i)\b(analyse|relation|comment (il|elle) (va|est)|qu'est-ce qu'(il|elle) pense|conseille)\b"),
+     ("relationship", "analysis", "recent")),
+    (re.compile(r"(?i)\b(projets?|o[uù] en est|avancement|livr|commande|site|vid[ée]o)\b"), ("projects", "commitments")),
+    (re.compile(r"(?i)\b(qui est|c'est qui|tu connais)\b"), ("identity",)),
+    (re.compile(r"(?i)\b(m'a (dit|[ée]crit|envoy[ée]|r[ée]pondu)|a r[ée]pondu|a dit|derni(er|[eè]re)s? (message|nouvelle)s?)\b"),
+     ("recent",)),
+)
+
+
+_TURN_ENTITIES: dict[str, tuple[float, list[dict]]] = {}    # session → (when, the last turn's entities); process
+CARRY_S = 7200                                              # memory only, never written: a follow-up keeps its subject
+
+
+def turn_entities(session_id: str | None) -> list[dict] | None:
+    hit = _TURN_ENTITIES.get(session_id or "")
+    return hit[1] if hit and time.time() - hit[0] <= CARRY_S else None
+
+
+def keep_turn_entities(session_id: str | None, entities: list[dict]) -> None:
+    """Remember the turn's certain / probable entities for the session's next message (a turn with none keeps the
+    previous ones: « c'est trop long » designates no one but stays on the subject; a new request drops them in
+    plan_entities). Bounded: the oldest sessions are forgotten first."""
+    if not session_id:
+        return
+    kept = [{"text": e["ref"], "entity_id": e["entity_id"], "name": e.get("name") or "", "type": e.get("type") or "",
+             **({"needs": e["needs"]} if e.get("needs") else {})}
+            for e in entities if e.get("entity_id") and e.get("status") in ("certain", "probable")]
+    if kept:
+        _TURN_ENTITIES[session_id] = (time.time(), kept)
+    elif any(e.get("by") == "decision" and e.get("status") == "impossible" and e.get("kind") == "conversation"
+             for e in entities):              # Decision said the carried entity is not the one meant
+        _TURN_ENTITIES.pop(session_id, None)
+    elif session_id in _TURN_ENTITIES:
+        _TURN_ENTITIES[session_id] = (time.time(), _TURN_ENTITIES[session_id][1])
+    while len(_TURN_ENTITIES) > 500:
+        _TURN_ENTITIES.pop(min(_TURN_ENTITIES, key=lambda k: _TURN_ENTITIES[k][0]))
+
+
+def entity_inputs(entities: list[dict]) -> tuple[list[str], dict]:
+    """(facts, options) the entity signals need: `entity_candidates` + its options for the FIRST uncertain reference
+    (one choice per call keeps the question small; the others stay uncertain in the plan), `entity_known` when an
+    entity is in play."""
+    facts, opts = [], {}
+    if any(e.get("status") in ("certain", "probable", "ambiguous") for e in entities):
+        facts.append("entity_known")
+    first = next((e for e in entities if e.get("status") in ("probable", "ambiguous") and e.get("candidates")), None)
+    if first:
+        facts.append("entity_candidates")
+        said = (f"« {first['text']} » (sujet de l'échange précédent ; ce message ne nomme personne)"
+                if first.get("kind") == "conversation" else f"« {first['text']} »")
+        opts["entity_candidates"] = {f"e{i + 1}": f"{said} = {c.get('line') or c.get('name')}"
+                                     for i, c in enumerate(first["candidates"][:3])}
+    return facts, opts
+
+
+def plan_entities(entities: list[dict], sig: dict, message: str, carried: list[dict] | None = None) -> list[dict]:
+    """ContextPlan.entities from Memory's resolution and Decision's answers. A probable or ambiguous reference is never
+    turned into a certainty by Context: only a choice of Decision at least ENTITY_SURE sure makes it the turn's entity
+    (by = decision), and nothing of it is written to the identities."""
+    if (sig.get("context.act") or {}).get("choice") == "new":     # a new request: the previous exchange's entity
+        entities = [e for e in entities or [] if e.get("kind") != "conversation"]    # is not carried over
+    if not entities:
+        return []
+    nprobs = (sig.get("memory.entity_needs") or {}).get("probabilities") or {}
+    needs = [k for k in ENTITY_NEEDS if isinstance(nprobs.get(k), (int, float)) and nprobs[k] >= 0.5]
+    kept_needs = {c["entity_id"]: c.get("needs") for c in carried or [] if c.get("needs")}
+    decided = bool(needs)
+    if not needs:
+        needs = list(dict.fromkeys(n for rx, ns in DEFAULT_NEEDS if rx.search(message or "") for n in ns)) \
+            or ["identity", "recent"]
+    ref = sig.get("memory.entity_ref") or {}
+    first = next((e for e in entities if e.get("status") in ("probable", "ambiguous") and e.get("candidates")), None)
+    out = []
+    for e in entities[:4]:
+        c = e.get("candidates") or []
+        item = {"ref": e["text"], "kind": e.get("kind") or "name", "status": e["status"], "by": "memory",
+                "candidates": [x["entity_id"] for x in c[:3] if x.get("entity_id")]}
+        top = c[0] if c else None
+        if e is first and ref.get("choice"):
+            choice, p = ref["choice"], (ref.get("probabilities") or {}).get(ref["choice"])
+            conf = ref.get("confidence") if isinstance(ref.get("confidence"), (int, float)) else p
+            idx = int(choice[1:]) - 1 if re.fullmatch(r"e\d", str(choice)) else None
+            if idx is not None and idx < len(c) and isinstance(conf, (int, float)) and conf >= ENTITY_LIKELY:
+                top = c[idx]
+                item.update(by="decision", confidence=round(float(conf), 2),
+                            status="certain" if conf >= ENTITY_SURE else "probable")
+            elif choice == "none" and isinstance(conf, (int, float)) and conf >= ENTITY_SURE:
+                top, item["by"], item["status"] = None, "decision", "impossible"
+        if top and item["status"] in ("certain", "probable"):
+            item.update(entity_id=top["entity_id"], name=top.get("name") or "", type=top.get("type") or "")
+        elif item["status"] == "certain":
+            item["status"] = "ambiguous"
+        if item["status"] != "impossible":           # a follow-up without Decision's answer keeps the subject's needs
+            item["needs"] = (kept_needs.get(item.get("entity_id")) if not decided and e.get("kind") == "conversation"
+                             else None) or needs
+        out.append(item)
+    return out
 
 
 def _decide_turn(req: Request, timeout: float, purpose: str) -> tuple[dict, dict, dict, Readings | None]:
@@ -593,6 +711,9 @@ def _decide_turn(req: Request, timeout: float, purpose: str) -> tuple[dict, dict
     known = _digest_take(started, req)
     if known:                               # what Memory already knows of the message's references (adaptive)
         state["known_state"] = known
+    efacts, eopts = entity_inputs(getattr(req, "_entities", None) or [])
+    if efacts or eopts:
+        facts, opts = [*facts, *(f for f in efacts if f not in facts)], {**opts, **eopts}
     readings = None
     if READINGS_APART:
         def read(t0=time.perf_counter()):
@@ -820,6 +941,12 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
                   **({"thread_by": by} if by else {}), **({"act_by": act_by} if act_by else {}), **({"memory_by": memory_by} if memory_by else {}),
                   "confidence": {k: conf(k) for k in ("thread", "act", "plan", "domain", "horizon", "task")
                                  if conf(k) is not None}, **({"anchors": named} if named else {})})
+    plan.entities = plan_entities(getattr(req, "_entities", None) or [], sig, req.message,
+                                  carried=turn_entities(req.session_id))
+    if (sig.get("context.act") or {}).get("choice") == "new" and not plan.entities:
+        _TURN_ENTITIES.pop(req.session_id or "", None)        # a new subject without an entity ends the carry
+    else:
+        keep_turn_entities(req.session_id, plan.entities)
     rb = resolution_brief(res)
     if rb:
         plan.decision["resolution"] = rb

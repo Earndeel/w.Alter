@@ -163,6 +163,14 @@ nourrissent plusieurs consommateurs sans nouvel appel : le bloc `now` du pack (�
 `people` (fiches Kardex des personnes nommées, résolues par Memory, une homonymie dite sans nommer les candidats) ;
 extraire n'est pas mémoriser (rien n'est écrit). Une lecture qu'aucun modèle de la chaîne ne porte est dite
 `unavailable` dans `decision.signals` ; le plan tient sans elle.
+**Entités (Kardex organique, 02/12/2026)** : le condensé de Memory résout les références du message (`walter_memory.resolve`
+: certain / probable / ambigu / impossible) ; Decision choisit parmi les candidats d'une référence incertaine
+(`memory.entity_ref`, options e1…, « none », « unclear ») et dit les dimensions utiles (`memory.entity_needs`) dans le
+**même** appel. Le plan porte `entities` [{ref, status, by, entity_id, needs}] ; `retrieval.entity_views` compose
+`understanding.view` (≤ 2 entités, `entity_tokens`) au lieu de la fiche fixe ; un ambigu liste ses candidats, jamais
+choisis. Un message qui ne nomme personne garde l'entité du tour précédent de la même session (`_TURN_ENTITIES`, en
+mémoire du processus seulement, 2 h, probable au plus ; abandonnée sur une nouvelle demande ou un « none » de
+Decision). Un bloc mémoire en retard livre ses sections déjà prêtes (« PARTIAL ») au lieu de rien.
 **Lectures à part** (`[preflight] readings_apart = true`) : jugements (couche `inference`) et lectures (couche
 `observation`, posées sur le seul message, un échantillon) partent en deux appels parallèles ; le plan n'attend que
 les jugements, le pack attend les lectures au plus `[pack] readings_wait_s` (borné par l'échéance de la réponse) pour

@@ -87,3 +87,41 @@ def test_switched_off_the_preflight_is_unchanged(wired, monkeypatch):
     monkeypatch.setattr(preflight, "DIGEST", {"enabled": False, "max_tokens": 250, "timeout_ms": 200})
     p = run(Request("t", "Où en est Sagora ?"))
     assert not built and "known_state" not in calls[0][0] and "digest" not in p.decision
+
+
+def test_a_follow_up_keeps_the_previous_turn_entity_until_a_new_request():
+    """Kardex organique (02/12/2026): « c'est trop long » after « réponds à Eli » keeps Eli (probable, never
+    written); a new request without an entity ends the carry; Decision saying « none » about it too."""
+    from walter_context import preflight as P
+    P._TURN_ENTITIES.clear()
+    eli = {"ref": "Eli", "entity_id": "x1", "name": "Elie", "type": "person", "status": "certain"}
+    P.keep_turn_entities("s", [eli])
+    assert P.turn_entities("s") == [{"text": "Eli", "entity_id": "x1", "name": "Elie", "type": "person"}]
+    P.keep_turn_entities("s", [{"ref": "le frérot", "status": "impossible", "by": "memory"}])
+    assert P.turn_entities("s")[0]["entity_id"] == "x1"           # an unknown word does not end the subject
+    P.keep_turn_entities("s", [{"ref": "Eli", "kind": "conversation", "status": "impossible", "by": "decision"}])
+    assert P.turn_entities("s") is None
+    assert P.turn_entities(None) is None
+
+
+def test_the_service_keeps_the_digest_caches_fresh_between_messages(monkeypatch):
+    """02/12/2026: the first message after a silence rebuilt the caches inside its own 300 ms and lost its digest."""
+    from walter_context.preflight import service
+    from walter_memory import digest
+    seen = []
+
+    class Stop(BaseException):
+        pass
+
+    def refresh(names=True):
+        seen.append(names)
+        if len(seen) == 2:
+            raise RuntimeError("a failed round is retried at the next")
+        if len(seen) == service.NAMES_EVERY:
+            raise Stop
+    monkeypatch.setattr(preflight, "DIGEST", {**preflight.DIGEST, "enabled": True})
+    monkeypatch.setattr(service.time, "sleep", lambda s: None)
+    monkeypatch.setattr(digest, "refresh", refresh)
+    with pytest.raises(Stop):
+        service._keep_fresh()
+    assert seen == [False] * (service.NAMES_EVERY - 1) + [True]
