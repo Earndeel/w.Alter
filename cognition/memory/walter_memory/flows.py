@@ -168,10 +168,12 @@ def _place(conn, stay: dict) -> str:
                 _m((a["lat"], a["lng"]), stay["centre"]) <= PLACE_RADIUS_M:
             wifis = sorted(set(a.get("wifis") or []) | ({stay["wifi"]} if stay["wifi"] else set()))
             if wifis != sorted(a.get("wifis") or []):
-                conn.execute("update core.entities set attributes = attributes || %s, updated_at = now() where entity_id = %s",
-                             (json.dumps({"wifis": wifis}), r["entity_id"]))
+                entities.gate(conn).alter("entities", r["entity_id"], {"attributes": {**a, "wifis": wifis}}, op="relate",
+                                          key=f"place:wifis:{r['entity_id']}:{len(wifis)}", decided_by="deterministic:flows.visits")
             return r["entity_id"]
-    name = stay["wifi"] or f"Lieu {stay['centre'][0]:.4f}, {stay['centre'][1]:.4f}"
+    name = f"Lieu {stay['centre'][0]:.4f}, {stay['centre'][1]:.4f}"           # a Wi-Fi network's name is not a place's name
+    if stay["wifi"]:
+        name = f"Lieu du Wi-Fi « {stay['wifi']} »"
     return entities.ensure(conn, "place", name, attributes={"lat": round(stay["centre"][0], 6),
                                                             "lng": round(stay["centre"][1], 6), "radius_m": PLACE_RADIUS_M,
                                                             "wifis": [stay["wifi"]] if stay["wifi"] else [],
@@ -237,6 +239,9 @@ def visits(since: datetime | None = None, until: datetime | None = None) -> dict
     return {"samples": len(samples), "visits": len(keep), "changed": len(changed), "retracted": retracted, "home": homes}
 
 
+HOME = "Domicile probable"
+
+
 def mark_home(conn) -> int:
     """The place with the most local night hours (00:00-06:00) over its visits is the probable home (written only
     when it changes)."""
@@ -255,13 +260,22 @@ def mark_home(conn) -> int:
     if not nights:
         return 0
     home = nights.most_common(1)[0][0]
-    cur = [r["entity_id"] for r in conn.execute("""select entity_id::text from core.entities
-                                                   where entity_type = 'place' and attributes ? 'home'""")]
-    if cur == [home]:
+    from . import entities
+    rows = {r["id"]: r for r in conn.execute("""select entity_id::text id, canonical_name name, aliases, attributes from core.entities
+                                                where entity_type = 'place' and (attributes ? 'home' or entity_id = %s)""", (home,))}
+    cur = [i for i, r in rows.items() if "home" in (r["attributes"] or {})]
+    if home not in rows or cur == [home] and rows[home]["name"] == HOME:
         return 0
-    conn.execute("""update core.entities set attributes = attributes - 'home' where entity_type = 'place'
-                    and attributes ? 'home' and entity_id <> %s""", (home,))
-    conn.execute("""update core.entities set attributes = attributes || '{"home": true}' where entity_id = %s""", (home,))
+    g, day = entities.gate(conn), datetime.now(timezone.utc).date().isoformat()
+    for i, r in rows.items():
+        a = {k: v for k, v in (r["attributes"] or {}).items() if k != "home"}
+        name = HOME if i == home else "Ancien domicile probable" if r["name"] == HOME else r["name"]
+        al = r["aliases"] or []
+        g.alter("entities", i, {"attributes": {**a, **({"home": True} if i == home else {})}, "canonical_name": name,
+                                "aliases": al if name == r["name"] or r["name"] in (HOME, *al) else [*al, r["name"]]},
+                op="relate", key=f"home:{i}:{i == home}:{day}", decided_by="deterministic:flows.visits",
+                reason="lieu où se passent le plus de nuits")
+    entities.changed()
     return 1
 
 
