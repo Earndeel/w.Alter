@@ -15,8 +15,7 @@ One script, several hosts (the wire format is Claude Code's, which Hermes' shell
                                    it records what it would have cut; the model still gets the full output)
                PreCompact        → journal the transcript synchronously, so the recovery pointer is true
                Stop / SessionEnd → journal the transcript in the background (connector agent_sessions)
-                                   + bus turn.ended / session.ended (+ Walter Memory subject views, detached;
-                                   WALTER_HOOK_VIEWS=off disables it)
+                                   + bus turn.ended / session.ended
   Hermes       pre_llm_call      → same memory context, answered as {"context": …}
                `walter_hook.py hermes-skills` (config.yaml hooks.pre_llm_call): ONLY the walter-skills shortlist —
                Hermes keeps its own memory and its own skill index (parallel mode, P10)
@@ -289,24 +288,16 @@ def journal(transcript: str | None, *, wait: bool, runtime_flag: str | None = No
             subprocess.Popen(args, stdin=null, stdout=null, stderr=null, start_new_session=True)
 
 
-VIEWS_DELAY_S = 30   # walter-logs-watch ingests the turn within seconds; the subject views read it from there
+INGESTED_S = 30      # walter-logs-watch ingests the turn within seconds; the episode reads it from there
 
 
 def emit(type: str, source: str, subject: str | None, payload: dict | None = None) -> None:
-    """One event on the Walter bus (fail-open, ~10 ms). After a turn, Walter Memory's subject views are brought up
-    to date in a detached process (one runner at a time: an overlapping run steps aside)."""
+    """One event on the Walter bus (fail-open, ~10 ms)."""
     try:
         from walter_memory import bus
         bus.emit(type, source, subject, payload)
     except Exception as e:
         log(f"bus {type} failed {type(e).__name__}: {str(e)[:160]}")
-    if type == "turn.ended" and os.environ.get("WALTER_HOOK_VIEWS", "on") != "off" and source != "dsh":
-        try:
-            subprocess.Popen(["sh", "-c", f"sleep {VIEWS_DELAY_S}; exec walter-memory views run --limit 40"],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
-        except OSError as e:
-            log(f"views run failed {type(e).__name__}: {str(e)[:160]}")
 
 
 def run_start(runtime: str, session_key: str, prompt: str, *, channel: str = "owner", dedupe: str | None = None,
@@ -363,7 +354,7 @@ def run_end(runtime: str, session_key: str, *, record_pid: int | None = None, st
             run_id = runs.end_open(session_key, status)
         if run_id and os.environ.get("WALTER_EPISODES", "on") != "off":
             # P4: the run's episode, once the transcript is journaled (detached; a trivial run gets none)
-            subprocess.Popen(["sh", "-c", f"sleep {VIEWS_DELAY_S}; exec walter-memory episodes build {run_id}"],
+            subprocess.Popen(["sh", "-c", f"sleep {INGESTED_S}; exec walter-memory episodes build {run_id}"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
     except Exception as e:  # noqa: BLE001 — fail-open
