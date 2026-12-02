@@ -21,7 +21,8 @@ correct, sourced answer within a bounded context.
 | `core.events` | Canonical append-only history, idempotent, privacy-classed |
 | `core.objects` | Registry of raw files (Raw Vault, module `raw-vault`) |
 | `core.derived_items`, `core.provenance` | Extracted knowledge (generations g0 and g1), always linked to its evidence; superseded items keep their history |
-| `kardex.*` | Social layer: identities, relationships, measures, communication deviations; written only by Walter Memory processors |
+| `views.*` | Understandings (`entity:…`, `relation:…`, `habit:owner`…), episodes, periods: versions kept, each point cites its evidence |
+| `kardex.*` | Relationship measures and communication deviations, computed from events; no knowledge of its own |
 | `search.chunks` | Multilingual full-text index + local vectors; rebuildable |
 | `processing.*` | Event-driven assimilation state (queue, memoised model decisions) |
 | Connectors (`walter-memory-*` timers, bus consumers) | Beeper, Google (Gmail, Calendar), agent sessions (Claude Code, Codex, engine), index, social, extraction, triage |

@@ -1,11 +1,11 @@
 # Walter Memory
 
 **Role.** The durable truth of {{owner.address}}'s life, usable by every agent: events from every source, knowledge
-derived from them (always linked to its evidence), the social layer (Kardex: people, identities, relationships) and
-durable tasks. It answers who / when / what with sources and dates, and records durable facts.
+derived from them (always linked to its evidence), what it understands of people, projects, habits and decisions
+(Kardex = its reading by entity) and durable tasks. It answers who / when / what with sources and dates, and records durable facts.
 
-**Organisation.** Append-only canonical history (`core.events`); derived knowledge with provenance; Kardex (schema
-`kardex`); full-text + semantic search index; connectors that feed it (Beeper, Google, agent sessions…); a single
+**Organisation.** Append-only canonical history (`core.events`); derived knowledge with provenance;
+sourced understandings; relationship measures (schema `kardex`); full-text + semantic search index; connectors that feed it (Beeper, Google, agent sessions…); a single
 write door (library or gateway). Privacy classes: `cloud_allowed`, `redacted_cloud`, `local_only`.
 
 **Tools**
