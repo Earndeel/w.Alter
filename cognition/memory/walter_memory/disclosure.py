@@ -59,7 +59,7 @@ def recipient(conn, to: str | None) -> dict:
 
 def _local_places(conn) -> list[str]:
     rows = conn.execute("""select canonical_name, attributes->'wifis' wifis from core.entities
-                           where entity_type = 'place' and privacy_class = 'local_only' and status = 'active'""").fetchall()
+                           where entity_type = 'place' and privacy_class = 'local_only' and status <> 'merged'""").fetchall()
     names = set()
     for r in rows:
         names.add(r["canonical_name"])
