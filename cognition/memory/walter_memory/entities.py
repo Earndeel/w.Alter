@@ -565,7 +565,7 @@ select e.entity_id::text id, e.status, e.entity_type, case
     when e.entity_type = 'place' then case when e.attributes ? 'home' then 'domicile probable'
          when e.entity_id in (select id from stays where days >= 2 or hours >= 4) then 'il y revient ou y reste'
          when e.entity_id in (select id from known) then 'connaissances' end
-    when e.attributes->'qualification'->>'nature' in ('topic', 'none') then null
+    when e.entity_type = 'topic' then null
     when e.entity_id in (select id from known) or e.attributes ? 'path' or e.attributes ? 'module' then 'connaissances'
     end why
 from core.entities e where e.status <> 'merged' and (%(ids)s::uuid[] is null or e.entity_id = any(%(ids)s::uuid[]))"""
@@ -596,10 +596,8 @@ def relevance(ids: list[str] | None = None, *, tag: str | None = None, apply: bo
 
 
 # ───────────────────────────── qualification: what a thing is ─────────────────────────────
-NATURES = {"project_owner": ("project", "personal"), "project_client": ("project", "client"), "idea": ("project", "idea"),
-           "abandoned": ("project", "abandoned"), "external": ("project", "external"), "component": ("component", "component"),
-           "tool": ("tool", "tool"), "service": ("service", "service"), "organization": ("organization", "organization"),
-           "person": ("person", "person"), "place": ("place", "place"), "topic": ("topic", "topic")}
+NATURES = {"project": "project", "component": "component", "tool": "tool", "organization": "organization", "other": "topic"}
+STANDINGS = ("owner", "client", "idea", "abandoned", "external")
 QUALIFY_BATCH = 10
 QUALIFY_SAMPLE = 8
 
@@ -645,20 +643,20 @@ def qualify(ids: list[str] | None = None, *, limit: int = 60, tag: str | None = 
         out["seen"] += 1
         a = r["attributes"] or {}
         if a.get("kind") in ("walter_module", "umbrella"):
-            done.append((r, "component" if a["kind"] == "walter_module" else "project_owner", 1.0, "deterministic:walter_module"))
+            done.append((r, *(("component", "owner") if a["kind"] == "walter_module" else ("project", "owner")), 1.0, "deterministic:walter_module"))
         elif a.get("path"):
-            done.append((r, "project_owner" if a.get("client") in (None, r["canonical_name"], "walter", "lucas", "perso")
-                         else "project_client", 0.7, "deterministic:projects_folder"))
+            done.append((r, "project", None, 1.0, "deterministic:projects_folder"))
         elif r["ev"]["n"]:
             todo.append(r)
     out["rules"] = len(done)
-    q = _question("entity_nature")
+    q, qs = _question("entity_nature"), _question("entity_standing")
     for b in range(0, len(todo), QUALIFY_BATCH):
         part = todo[b:b + QUALIFY_BATCH]
         state = {"entities": {f"e{i + 1}": {"names": [r["canonical_name"], *[x for x in (r["aliases"] or [])[:4]]],
                                             "knowledge_items": r["ev"]["n"], "latest": r["ev"]["lines"]} for i, r in enumerate(part)}}
-        questions = {f"e{i + 1}": {"type": "choice", "criteria": q["criteria"],
-                                   "instructions": f"{q['instructions']} Entity e{i + 1}."} for i in range(len(part))}
+        questions = {f"e{i + 1}{suffix}": {"type": "choice", "criteria": x["criteria"],
+                                           "instructions": f"{x['instructions']} Entity e{i + 1}."}
+                     for i in range(len(part)) for suffix, x in (("", q), ("_standing", qs))}
         from . import privacy
         cls = privacy.strictest("cloud_allowed", *(x["privacy_class"] for r in part for x in r["ev"]["rows"][:QUALIFY_SAMPLE]))
 
@@ -672,25 +670,20 @@ def qualify(ids: list[str] | None = None, *, limit: int = 60, tag: str | None = 
                                              privacy_class=cls, refs=[x["id"] for r in part for x in r["ev"]["rows"][:QUALIFY_SAMPLE]])
         out["calls"] += not reused
         for i, r in enumerate(part):
-            o = got.get(f"e{i + 1}") or {}
-            if o.get("choice") in NATURES and (o.get("confidence") or 0) >= 0.5:
-                done.append((r, o["choice"], o["confidence"], "decision:memory.reconcile"))
-                out["decided"] += 1
-            else:
-                out["unsure"] += 1
-                done.append((r, None, o.get("confidence") or 0, "decision:memory.reconcile"))
+            o, s = got.get(f"e{i + 1}") or {}, got.get(f"e{i + 1}_standing") or {}
+            nature = o.get("choice") if o.get("choice") in NATURES and (o.get("confidence") or 0) >= 0.5 else None
+            standing = s.get("choice") if s.get("choice") in STANDINGS and (s.get("confidence") or 0) >= 0.5 else None
+            out["decided" if nature else "unsure"] += 1
+            done.append((r, nature, standing, o.get("confidence") or 0, "decision:memory.reconcile"))
     with connection() as conn:
         g = gate(conn, tag)
-        for r, nature, conf, by in done:
+        for r, nature, standing, conf, by in done:
             out["natures"][nature or "unsure"] = out["natures"].get(nature or "unsure", 0) + 1
-            out["done"].append({"id": r["id"], "name": r["canonical_name"], "nature": nature, "confidence": conf, "n": r["ev"]["n"]})
+            out["done"].append({"id": r["id"], "name": r["canonical_name"], "nature": nature, "standing": standing, "confidence": conf, "n": r["ev"]["n"]})
             if not apply:
                 continue
-            etype, sub = NATURES.get(nature, (r["entity_type"], "unsure"))
-            if etype in ("person", "place", "service"):
-                etype = r["entity_type"]           # its accounts or stays make a person, a place or a service: a name
-                                                   # alone says the nature, it does not build the entity
-            attrs = {**(r["attributes"] or {}), "qualification": {"nature": sub, "by": by, "confidence": round(conf, 2),
+            etype, sub = NATURES.get(nature, r["entity_type"]), nature or "unsure"
+            attrs = {**(r["attributes"] or {}), "qualification": {"nature": sub, "standing": standing, "by": by, "confidence": round(conf, 2),
                                                                   "at": datetime.now(timezone.utc).isoformat()[:19],
                                                                   "items": r["ev"]["n"]}}
             g.alter("entities", r["id"], {"entity_type": etype, "attributes": attrs}, op="qualify",

@@ -111,12 +111,13 @@ def test_a_project_like_name_is_qualified_by_decision_once_and_never_against_the
 
     def decide(state, questions, **kw):
         asked.append(state)
-        return {"answers": {k: {"choice": "tool", "confidence": 0.9} for k in questions}, "model": "t"}
+        return {"answers": {k: {"choice": "external" if k.endswith("_standing") else "tool", "confidence": 0.9}
+                            for k in questions}, "model": "t"}
     r = entities.qualify([e, mine], decide=decide)
     assert r["decided"] == 1 and len(asked) == 1
     with connection() as conn:
         row = conn.execute("select entity_type, attributes->'qualification' q from core.entities where entity_id = %s", (e,)).fetchone()
-        assert row["entity_type"] == "tool" and row["q"]["nature"] == "tool"
+        assert row["entity_type"] == "tool" and row["q"]["nature"] == "tool" and row["q"]["standing"] == "external"
         assert conn.execute("select entity_type t from core.entities where entity_id = %s", (mine,)).fetchone()["t"] == "project"
 
 
