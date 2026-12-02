@@ -277,3 +277,24 @@ def test_the_project_a_conversation_is_about_gathers_the_other_conversations_on_
                           (f"{t}{i}", e, json.dumps({"source": "codex", "thread": f"{t}-{e[:8]}"})))
         assert entities.about_thread(c, "codex", f"a-{e[:8]}")["id"] == e
         assert working._threads(c, "codex", f"a-{e[:8]}", True) == [("codex", f"a-{e[:8]}"), ("codex", f"b-{e[:8]}")]
+
+
+def test_old_knowledge_is_linked_to_what_it_names_sure_names_only_and_undone_by_its_tag():
+    letters = "".join(chr(97 + int(x, 16)) for x in uuid.uuid4().hex[:6])
+    full, word = f"Zora{letters} Belmont", f"Kolibri{letters}"
+    p, proj = thing("person", full), thing("project", word)
+    with connection() as c:
+        c.execute("update core.entities set aliases = array[canonical_name] where entity_id = any(%s::uuid[])", ([p, proj],))
+        ids = [c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation) values
+                              ('memory', %s, 'legacy_derived', 'hindsight', 'g0') returning item_id::text id""", (t,)).fetchone()["id"]
+               for t in (f"On a vu {full} pour {word}", "Rien de connu ici", f"{full.split()[0]} seule ne prouve rien")]
+    entities.changed()
+    tag = f"pytest-{uuid.uuid4().hex[:6]}"
+    assert entities.link_stock(5000)["linked"] >= 1                           # a dry run writes nothing
+    entities.link_stock(5000, apply=True, tag=tag)
+    with connection() as c:
+        got = [c.execute("select subject_entity_ids::text[] s, attributes->'mentions' m from core.derived_items where item_id = %s", (i,)).fetchone() for i in ids]
+    assert set(got[0]["s"]) == {p, proj} == set(got[0]["m"]) and not got[1]["s"] and not got[2]["s"]
+    assert knowledge.revert(tag=tag, confirm=True)["restored"] >= 1
+    with connection() as c:
+        assert not c.execute("select subject_entity_ids s from core.derived_items where item_id = %s", (ids[0],)).fetchone()["s"]

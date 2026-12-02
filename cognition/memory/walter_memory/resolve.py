@@ -115,7 +115,9 @@ def _index() -> dict:
               and coalesce(e.attributes->>'is_self', 'false') <> 'true' order by e.created_at""").fetchall()
         me = conn.execute("""select l.entity_id::text from core.identity_links l join core.source_identities s
                              on s.identity_id = l.identity_id where s.is_self limit 1""").fetchone()
+        own = conn.execute("select canonical_name, aliases from core.entities where entity_id = %s", (me["entity_id"],)).fetchone() if me else None
     owner = me["entity_id"] if me else None
+    owner_names = {fold(n) for n in [own["canonical_name"], *(own["aliases"] or [])] if " " in fold(n)} if own else set()
     by_fold, by_first, by_phon, latent, by_key = {}, {}, {}, {}, {}
     kept = []
     for r in rows:
@@ -141,7 +143,7 @@ def _index() -> dict:
                     by_phon.setdefault(phonetic(first), set()).add(r["id"])
                 by_phon.setdefault(phonetic(f), set()).add(r["id"])
     _CACHE.update(at=time.time(), rows=kept, by_id={r["id"]: r for r in kept}, by_fold=by_fold, by_first=by_first,
-                  by_phon=by_phon, latent=latent, by_key=by_key, owner=owner)
+                  by_phon=by_phon, latent=latent, by_key=by_key, owner=owner, owner_names=owner_names)
     for k in ("talkers", "project_names"):
         _CACHE.pop(k, None)
     return _CACHE
@@ -178,6 +180,11 @@ def find(name: str, types: tuple | list | None = ("person",), *, first: bool = T
             break
         expire()
     return sorted((idx["by_id"][i] for i in ids), key=lambda r: (-r["messages"], r["created_at"]))
+
+
+def is_owner(name: str) -> bool:
+    """The owner's own full name: never someone else, even when another account bears it."""
+    return fold(name) in _index()["owner_names"]
 
 
 def get(entity_id: str) -> dict | None:
