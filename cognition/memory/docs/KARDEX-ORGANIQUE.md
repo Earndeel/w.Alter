@@ -76,7 +76,7 @@ preuves vérifiées par le code ; versions gardées, retour arrière par étique
 | Report d'entité | `_TURN_ENTITIES` (processus, 2 h, par session) | rejeu Elie : 7 messages sur 7 portent l'entité (avant : 1) |
 | Bloc mémoire partiel | `get_context(partial=…)` ; sections prêtes livrées | vérifié avec un rerank ralenti |
 | Style | mesuré à la lecture, jamais stocké | « frérot » : 0 sur 396 messages de Monsieur à Elie, 0 sur 380 d'Elie ; il ne vient donc pas de ces messages |
-| Liens `involves` | déterministes, réversibles ; **retirés le soir même** (une co-occurrence n'est pas un lien) | 28 puis 0 |
+| Liens `involves` | déterministes, réversibles ; le soir même, retirés quand seul le nom du projet les fondait | 28 puis 9 (appuyés par des messages) |
 | Consolidation (remplacée le soir par la compréhension commune) | file `understanding.entity`, déclenchée par `due()` | 7 analyses stockées (échantillon compris) |
 | Objectifs | `runs._goal` sans marqueur de porte | 1 objectif ouvert réparé |
 | Caches tenus à jour | `digest.refresh`, boucle du service préflight (45 s) | 50 à 74 ms par tour de boucle, 121 ms toutes les 6 min ; message 1 d'Elie après ~7 min de silence : avant, condensé perdu (1 essai) ; après, 231 ms (première version, 1 essai) puis 107, 98 et 129 ms (version finale, 3 essais), entité reconnue à chaque fois |
@@ -93,4 +93,19 @@ passé dégradé. Corrigé par « none » + « unclear ». Un seul tour réel da
 un silence reconstruisait les caches dans ses 300 ms, et le plan partait sans entités. Le swap de la VM, plein, n'est ni
 confirmé ni écarté comme cause aggravante.
 
-@@5@@
+## 5. État au 02/12/2026 au soir (mission « Assainissement et évolution organique »)
+
+Le Kardex n'a plus d'intelligence ni de stockage propres : il lit Memory (ARCHITECTURE §8).
+
+- **En service** : résolveur unique (messages, extraction, stock ancien), qualification des entités (nature puis
+  statut), compréhension commune, domicile probable, tout par `knowledge.Gate` (étiquette + `knowledge.revert`).
+- **Compris** : 166 (160 entités, 6 sur Monsieur), 915 points, 280 questions ouvertes ; 221 clés regardées, les autres
+  n'avaient rien à dire ou plus rien en vigueur. 171 appels gpt-6.2-sol, 366 k jetons lus, 0 $ (Codex), 44 min.
+- **Liens** : 49 compris (`part_of` 20, `works_with` 18, `works_on` 11), 9 `involves` ; à ma lecture, une douzaine des
+  49 sont discutables (`works_on` surtout).
+- **Stock ancien (g0)** : 11 711 / 55 609 reliées (21 %), plus 2 005 g1 ; les autres : aucun nom connu, ou ambigu.
+- **Retirés** : vues de sujets (397 retirées), reconsolidation P1.2, `kardex_enrich`, `consolidate(entity)`, 13 anciennes
+  analyses, 286 `works_on` et 19 `involves` sans preuve, `views run` du hook, bancs morts.
+- **Limites** : connaissances mal reliées avant le 02/12 ; travaux finis (rien en vigueur) non analysés ; g0 reliées mais
+  pas encore preuves d'une compréhension ; aucune relation analysée (aucune paire n'a 4 énoncés communs) ; qualité du
+  texte final de Walter non mesurée ; report d'entité perdu au redémarrage.
