@@ -305,6 +305,7 @@ _lock = threading.Lock()
 
 def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
     """Process the due keys, upstream first. Bounded in time; what is left stays due. Never raises."""
+    from . import organic
     if engine() != "events":
         return {}
     if not _lock.acquire(blocking=False):
@@ -313,6 +314,8 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
     t0 = time.monotonic()
     try:
         for proc in ORDER:
+            if proc == "understanding.entity" and organic.paused("understanding"):
+                continue                      # keys stay queued, taken up when the stage is active again
             for row in processing.due(proc, now):
                 if time.monotonic() - t0 > max_seconds:
                     return out

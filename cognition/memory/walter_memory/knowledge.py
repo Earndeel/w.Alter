@@ -45,7 +45,17 @@ VERSION = "1"
 VERDICTS = ("new", "confirms", "enriches", "corrects", "replaces", "contradicts", "ignore")
 LIVE = ("derived", "verified")
 FIELDS = ("status", "content", "attributes", "source_event_ids", "valid_to", "stage", "lineage_id", "confidence",
-          "epistemic", "scope")
+          "epistemic", "scope", "subject_entity_ids")
+# the registry rows the gate also writes (02/12/2026): what is asserted about entities goes through the same door, with
+# the same history and the same undo, as what is asserted about the world
+REGISTRY = {"entities": ("core.entities", "entity_id", ("entity_type", "canonical_name", "aliases", "attributes", "status",
+                                                        "merged_into", "kardex_contact_id", "privacy_class")),
+            "relationships": ("core.relationships", "relationship_id",
+                              ("subject_id", "object_id", "predicate", "status", "valid_from", "valid_to", "confidence",
+                               "source_event_ids", "privacy_class", "attributes", "derived_by"))}
+CASTS = {"source_event_ids": "::uuid[]", "subject_entity_ids": "::uuid[]", "attributes": "::jsonb", "aliases": "::text[]",
+         "lineage_id": "::uuid", "merged_into": "::uuid", "subject_id": "::uuid", "object_id": "::uuid"}
+SETS = {"source_event_ids", "subject_entity_ids", "aliases"}        # undone element by element
 # lifecycle order of a goal / decision / commitment: a stage only moves forward; closing stages end it
 ORDER = {"proposed": 0, "requested": 0, "stated": 0, "decided": 1, "accepted": 1, "open": 1, "in_progress": 2,
          "executed": 3, "verified": 4, "done": 5, "cancelled": 5, "abandoned": 5}
@@ -498,6 +508,7 @@ class Gate:
         self.where = where                  # "source/thread" of the statements: an item stated in several threads
                                             # lists them (attributes.threads), so each thread's readers see it
         self.pilot = generation != "g1"
+        self.group: str | None = None       # several changes that are one decision (a merge): undone together
         self.changed: list[str] = []        # items whose readable state changed (views, index)
         self.staged: list[dict] = []
 
@@ -506,16 +517,73 @@ class Gate:
                                      from core.derived_items where item_id = %s for update""", (item_id,)).fetchone()
 
     def _record(self, *, key, item_id, op, verdict=None, decided_by=None, confidence=None, before=None, after=None,
-                provenance=None, proof=None, reason=None, staged=False, lineage=None) -> bool:
+                provenance=None, proof=None, reason=None, staged=False, lineage=None, table="derived_items") -> bool:
         r = self.conn.execute("""insert into core.derived_changes (key, item_id, lineage_id, op, verdict, decided_by,
-                                     confidence, tag, segment_id, generation, staged, before, after, provenance, proof, reason)
-                                 values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                     confidence, tag, segment_id, generation, staged, before, after, provenance, proof,
+                                     reason, target_table, change_group)
+                                 values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                  on conflict (key) do nothing returning change_id""",
                               (key, item_id, lineage, op, verdict, decided_by, confidence, self.tag, self.segment,
                                self.generation, staged, json.dumps(_j(before)) if before is not None else None,
                                json.dumps(_j(after)) if after is not None else None,
-                               json.dumps(provenance or []), json.dumps(_j(proof)) if proof else None, reason)).fetchone()
+                               json.dumps(provenance or []), json.dumps(_j(proof)) if proof else None, reason,
+                               table, self.group)).fetchone()
         return bool(r)
+
+    # ── the registry: entities, their relations, the identities behind them ──
+    def add(self, table: str, row: dict, *, key: str, verdict: str, decided_by: str, confidence=None, reason=None,
+            op: str = "create") -> str:
+        """A new registry row (entity or relationship) → its id; recorded with what decided it."""
+        sql, pk, _ = REGISTRY[table]
+        cols = list(row)
+        vals = [json.dumps(_j(row[c]), ensure_ascii=False) if c == "attributes" else row[c] for c in cols]
+        rid = self.conn.execute(f"""insert into {sql} ({', '.join(cols)}) values
+                                    ({', '.join('%s' + CASTS.get(c, '') for c in cols)}) returning {pk}::text as id""",
+                                vals).fetchone()["id"]
+        self._record(key=f"{key}:{rid}", item_id=rid, op=op, verdict=verdict, decided_by=decided_by, confidence=confidence,
+                     after=row, reason=reason, table=table)
+        return rid
+
+    def alter(self, table: str, row_id: str, fields: dict, *, op: str, key: str, verdict=None, decided_by=None,
+              confidence=None, proof=None, reason=None) -> str:
+        """Change a registry row: 'applied', 'unchanged' (already so), 'duplicate' (this very change is recorded)."""
+        sql, pk, known = REGISTRY[table]
+        row = self.conn.execute(f"select {', '.join(known)} from {sql} where {pk} = %s for update", (row_id,)).fetchone()
+        if row is None:
+            return "missing"
+        fields = {k: v for k, v in fields.items() if _j(row[k]) != _j(v)}
+        if not fields:
+            return "unchanged"
+        if not self._record(key=key, item_id=row_id, op=op, verdict=verdict, decided_by=decided_by, confidence=confidence,
+                            before={k: row[k] for k in fields}, after=fields, proof=proof, reason=reason, table=table):
+            return "duplicate"
+        sets, args = [], []
+        for k, v in fields.items():
+            sets.append(f"{k} = %s" + CASTS.get(k, ""))
+            args.append(json.dumps(_j(v), ensure_ascii=False) if k == "attributes" else list(v) if k in SETS else v)
+        extra = ", updated_at = now()" if table == "entities" else ""
+        self.conn.execute(f"update {sql} set {', '.join(sets)}{extra} where {pk} = %s", (*args, row_id))
+        return "applied"
+
+    def links(self, identity_id: str) -> list[dict]:
+        return [_j(dict(r)) for r in self.conn.execute(
+            """select entity_id::text, status, confidence, method, provenance from core.identity_links
+               where identity_id = %s order by entity_id""", (identity_id,))]
+
+    def identify(self, identity_id: str, links: list[dict], *, key: str, verdict: str, decided_by: str, confidence=None,
+                 reason=None) -> str:
+        """The links of one identity become `links` ([{entity_id, status, confidence, method, provenance}]): which
+        entity it belongs to (confirmed), may belong to (proposed: a hypothesis) or does not (rejected)."""
+        before = self.links(identity_id)
+        after = sorted((_j({"provenance": {}, **l}) for l in links), key=lambda l: l["entity_id"])
+        if before == after:
+            return "unchanged"
+        if not self._record(key=key, item_id=identity_id, op="identify", verdict=verdict, decided_by=decided_by,
+                            confidence=confidence, before={"links": before}, after={"links": after}, reason=reason,
+                            table="identity_links"):
+            return "duplicate"
+        write_links(self.conn, identity_id, after)
+        return "applied"
 
     def _prov(self, target: str, stype: str, sid: str, role: str) -> dict | None:
         r = self.conn.execute("""insert into core.provenance (target_table, target_id, source_type, source_id, role)
@@ -564,8 +632,8 @@ class Gate:
                 sets.append("attributes = %s::jsonb"); args.append(json.dumps(_j(v), ensure_ascii=False))
             elif k == "source_event_ids":
                 sets.append("source_event_ids = %s::uuid[]"); args.append(list(v))
-            elif k == "lineage_id":
-                sets.append("lineage_id = %s::uuid"); args.append(v)
+            elif k in ("lineage_id", "subject_entity_ids"):
+                sets.append(f"{k} = %s{CASTS[k]}"); args.append(list(v) if k in SETS else v)
             else:
                 sets.append(f"{k} = %s"); args.append(v)
         self.conn.execute(f"update core.derived_items set {', '.join(sets)} where item_id = %s", (*args, item_id))
@@ -1040,58 +1108,101 @@ def _runplane_backfill(apply: bool) -> dict:
 
 
 # ───────────────────────────── revert and history ─────────────────────────────
-def revert(tag: str, *, confirm: bool = False) -> dict:
-    """Undo every change of a tagged run, newest first, field by field: a field still as this run left it gets its
-    former value back; a field changed since by someone else keeps that change (only this run's own part is removed:
-    its evidence events, its attribute keys). Items it created are retracted; provenance rows it added are deleted.
-    Staged changes (never applied) are only marked. Dry run unless confirm."""
+def write_links(conn, identity_id: str, links: list[dict]) -> None:
+    conn.execute("delete from core.identity_links where identity_id = %s and not (entity_id = any(%s::uuid[]))",
+                 (identity_id, [l["entity_id"] for l in links]))
+    for l in links:
+        conn.execute("""insert into core.identity_links (identity_id, entity_id, status, confidence, method, provenance)
+                        values (%s, %s, %s, %s, %s, %s)
+                        on conflict (identity_id, entity_id) do update set status = excluded.status, updated_at = now(),
+                          confidence = excluded.confidence, method = excluded.method, provenance = excluded.provenance""",
+                     (identity_id, l["entity_id"], l["status"], l["confidence"], l["method"], json.dumps(l["provenance"])))
+
+
+def _undo_fields(cur: dict, before: dict, after: dict, out: dict) -> tuple[list[str], list]:
+    """Field by field: a field still as the run left it gets its former value back; one changed since keeps that
+    change (only the run's own part of a list or of the attributes is removed)."""
+    sets, args = [], []
+    for k, b in before.items():
+        now_v, a = _j(cur[k]), after.get(k)
+        if k in SETS:
+            added, removed = set(a or []) - set(b or []), set(b or []) - set(a or [])
+            v = sorted((set(now_v or []) - added) | removed)
+            if v != sorted(now_v or []):
+                sets.append(f"{k} = %s{CASTS[k]}"); args.append(v)
+        elif k == "attributes":
+            v = dict(now_v or {})
+            for kk in set(b or {}) | set(a or {}):
+                if (b or {}).get(kk) == (a or {}).get(kk):
+                    continue
+                if v.get(kk) == (a or {}).get(kk):
+                    if kk in (b or {}):
+                        v[kk] = b[kk]
+                    else:
+                        v.pop(kk, None)
+                else:
+                    out["kept_later_edits"] += 1
+            if v != now_v:
+                sets.append("attributes = %s::jsonb"); args.append(json.dumps(v, ensure_ascii=False))
+        elif now_v == a:
+            sets.append(f"{k} = %s{CASTS.get(k, '')}"); args.append(b)
+        elif now_v != b:
+            out["kept_later_edits"] += 1
+    return sets, args
+
+
+def revert(tag: str | None = None, *, group: str | None = None, confirm: bool = False) -> dict:
+    """Undo every change of a tagged run — or of one group (a merge) —, newest first, field by field: a field still as
+    this run left it gets its former value back; a field changed since by someone else keeps that change. Items it
+    created are retracted, entities it created become inactive, relations it created are retracted; provenance rows it
+    added are deleted. Staged changes (never applied) are only marked. Dry run unless confirm."""
+    if not tag and not group:
+        raise ValueError("tag or group")
     with connection() as conn:
-        rows = conn.execute("""select * from core.derived_changes where tag = %s and reverted_at is null
-                               order by change_id desc""", (tag,)).fetchall()
-        out = {"tag": tag, "changes": len(rows), "created": sum(r["op"] == "create" for r in rows),
+        rows = conn.execute("""select * from core.derived_changes where reverted_at is null
+                                 and (%(t)s::text is null or tag = %(t)s) and (%(g)s::text is null or change_group = %(g)s)
+                               order by change_id desc""", {"t": tag, "g": group}).fetchall()
+        out = {"tag": tag, "group": group, "changes": len(rows), "created": sum(r["op"] == "create" for r in rows),
                "staged": sum(r["staged"] for r in rows), "restored": 0, "kept_later_edits": 0, "executed": confirm}
         if not confirm:
             return out
         touched = []
         for ch in rows:
+            table = ch["target_table"]
+            before, after = ch["before"] or {}, ch["after"] or {}
             if ch["staged"]:
                 pass
-            elif ch["op"] == "create":
+            elif table == "identity_links":
+                gate_links = Gate(conn, generation="g1", tag=None, segment=None).links(str(ch["item_id"]))
+                if gate_links == after.get("links"):
+                    alive = {r["id"] for r in conn.execute("select entity_id::text id from core.entities where entity_id = any(%s::uuid[])",
+                                                           ([l["entity_id"] for l in before["links"]],))}
+                    write_links(conn, str(ch["item_id"]), [l for l in before["links"] if l["entity_id"] in alive])
+                    out["restored"] += 1
+                else:
+                    out["kept_later_edits"] += 1
+            elif table in REGISTRY:
+                sql, pk, known = REGISTRY[table]
+                if before == {} and ch["op"] in ("create", "relate") and ch["before"] is None:
+                    conn.execute(f"update {sql} set status = %s where {pk} = %s",
+                                 ("inactive" if table == "entities" else "retracted", ch["item_id"]))
+                else:
+                    cur = conn.execute(f"select {', '.join(known)} from {sql} where {pk} = %s for update", (ch["item_id"],)).fetchone()
+                    if cur:
+                        sets, args = _undo_fields(cur, before, after, out)
+                        if sets:
+                            conn.execute(f"update {sql} set {', '.join(sets)} where {pk} = %s", (*args, ch["item_id"]))
+                            out["restored"] += 1
+            elif table == "derived_items" and ch["op"] == "create":
                 conn.execute("""update core.derived_items set status = 'retracted', valid_to = coalesce(valid_to, now()),
                                   attributes = attributes || jsonb_build_object('retracted_by', 'knowledge.revert', 'tag', %s::text)
-                                where item_id = %s""", (tag, ch["item_id"]))
+                                where item_id = %s""", (tag or group, ch["item_id"]))
                 conn.execute("""update search.chunks set hidden = true, hidden_reason = 'knowledge_revert'
                                 where kind = 'derived' and ref_id = %s""", (ch["item_id"],))
-            else:
+            elif table == "derived_items":
                 cur = conn.execute(f"select {', '.join(FIELDS)} from core.derived_items where item_id = %s for update",
                                    (ch["item_id"],)).fetchone()
-                before, after = ch["before"] or {}, ch["after"] or {}
-                sets, args = [], []
-                for k, b in before.items():
-                    now_v, a = _j(cur[k]), after.get(k)
-                    if k == "source_event_ids":
-                        added = set(a or []) - set(b or [])
-                        v = sorted(set(now_v or []) - added) if added else now_v
-                        if v != now_v:
-                            sets.append("source_event_ids = %s::uuid[]"); args.append(v)
-                    elif k == "attributes":
-                        v = dict(now_v or {})
-                        for kk in set(b or {}) | set(a or {}):
-                            if (b or {}).get(kk) == (a or {}).get(kk):
-                                continue
-                            if v.get(kk) == (a or {}).get(kk):
-                                if kk in (b or {}):
-                                    v[kk] = b[kk]
-                                else:
-                                    v.pop(kk, None)
-                            else:
-                                out["kept_later_edits"] += 1
-                        if v != now_v:
-                            sets.append("attributes = %s::jsonb"); args.append(json.dumps(v, ensure_ascii=False))
-                    elif now_v == a:
-                        sets.append(f"{k} = %s" + ("::uuid" if k == "lineage_id" else "")); args.append(b)
-                    elif now_v != b:
-                        out["kept_later_edits"] += 1
+                sets, args = _undo_fields(cur, before, after, out)
                 if sets:
                     conn.execute(f"update core.derived_items set {', '.join(sets)} where item_id = %s",
                                  (*args, ch["item_id"]))
@@ -1103,12 +1214,14 @@ def revert(tag: str, *, confirm: bool = False) -> dict:
             # the key is freed (kept, suffixed): a replay after an undo writes again instead of being taken for done
             conn.execute("""update core.derived_changes set reverted_at = now(), key = key || ':reverted:' || change_id
                             where change_id = %s""", (ch["change_id"],))
-            touched.append(str(ch["item_id"]))
-    try:
-        from . import search
-        search.reindex_derived(sorted(set(touched)))
-    except Exception as e:  # noqa: BLE001 — the index is derived: rebuildable
-        log.warning("reindex after revert failed: %s", e)
+            if table == "derived_items" and (ch["op"] == "create" or set(before) - {"subject_entity_ids"}):
+                touched.append(str(ch["item_id"]))      # the index holds no entity id: a link alone changes nothing in it
+    if touched:
+        try:
+            from . import search
+            search.reindex_derived(sorted(set(touched)))
+        except Exception as e:  # noqa: BLE001 — the index is derived: rebuildable
+            log.warning("reindex after revert failed: %s", e)
     return out
 
 
