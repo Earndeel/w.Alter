@@ -121,12 +121,25 @@ def _project_line(conn, key: str, name: str, now: datetime) -> str:
     return " ; ".join(bits)
 
 
+def _fold_name(s: str) -> str:
+    from .resolve import fold
+    return fold(s)
+
+
+def _talkers_named(message: str) -> set[str]:
+    """The folded names of people Monsieur talks with (≥ 20 messages) the message writes as whole words."""
+    from .context import _known_people
+    from .resolve import fold
+    q = f" {fold(message)} "
+    return {fold(n) for n, _ in _known_people() if f" {fold(n)} " in q}
+
+
 def _people_names(message: str, taken: list[str]) -> list[str]:
     """The person names in the message: Memory's known names (≥ 20 messages, whole words, longest first), then
     capitalised words that are not common words nor a project already found."""
-    from .context import _known_people
+    from .context import _known_people, word_rx
     q = f" {message.lower()} "
-    known = sorted({n for n, _ in _known_people() if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", q)}, key=len, reverse=True)
+    known = sorted({n for n, _ in _known_people() if word_rx(n).search(q)}, key=len, reverse=True)
     out: list[str] = []
     low = {t.lower() for t in taken}                 # a project's name is the project's, never a person (an entity
     for n in known:                                  # named like a project, e.g. a bot account, is not a homonym)
@@ -173,7 +186,11 @@ def _person_line(conn, name: str, now: datetime) -> str | None:
         bits.append(f"{len(loops)} engagement(s) ouvert(s) dans Kardex")
     if s.get("follow_up"):
         bits.append(f"{len(s['follow_up'])} point(s) à suivre éventuellement")
-    projects = (s.get("contexts") or {}).get("projects") or []
+    projects = (s.get("contexts") or {}).get("projects") or [x["canonical_name"] for x in conn.execute(
+        """select p.canonical_name from core.relationships r join core.entities p on p.entity_id = r.subject_id
+           where r.object_id = %s and r.predicate = 'involves' and r.status = 'derived'
+           order by (r.attributes->>'n')::int desc nulls last, r.attributes->>'last_at' desc limit 3""",
+        (c[0]["entity_id"],)).fetchall()]
     if projects:
         bits.append("projets : " + ", ".join(projects[:3]))
     return " ; ".join(bits)
@@ -340,7 +357,7 @@ RECENT_S = 1800        # a previous exchange this recent already put its project
 
 
 def build(message: str, *, previous: str | None = None, previous_age_s: float | None = None, max_tokens: int = 250,
-          conn=None) -> dict:
+          conn=None, carry: list[dict] | None = None) -> dict:
     """→ {"lines": [...], "kinds": [...], "tokens": n, "ms": x, "cut": k, "known": j}. `lines` empty = nothing to
     add. A project the previous exchange (≤ 30 min) already named is not repeated (`known` counts them)."""
     import contextlib
@@ -354,7 +371,15 @@ def build(message: str, *, previous: str | None = None, previous_age_s: float | 
     if conn is None:
         conn = stack.enter_context(connection())
     with stack:
+        from .context import NOT_A_NAME, owner_words
+        msg = NOT_A_NAME.sub(" ", owner_words(msg)).strip()       # a path or a door marker names nobody
         projects, anchors = _projects(conn, msg)
+        people = _talkers_named(msg)       # a project named like a person Monsieur talks with (« Élie ») is not what
+        if people:                         # « Qui est Elie ? » asks: the person keeps the name, unless « projet X »
+            drop = {a for a in anchors if _fold_name(a) in people
+                    and f"projet {_fold_name(a)}" not in f" {_fold_name(msg)} "}
+            projects = [(k, n) for k, n in projects if n not in drop]
+            anchors = [a for a in anchors if a not in drop]
         before = _projects(conn, previous)[1] if previous else []
         recent = {b.lower() for b in before} if previous_age_s is not None and previous_age_s <= RECENT_S else set()
         known = 0
@@ -363,10 +388,20 @@ def build(message: str, *, previous: str | None = None, previous_age_s: float | 
                 known += 1
                 continue
             out.append(("project", _project_line(conn, key, name, now)))
+        covered: set[str] = set()
         for name in _people_names(msg, anchors + [n for _, n in projects]):
             line = _person_line(conn, name, now)
             if line:
                 out.append(("person", line))
+                covered.add(name.lower())
+        resolved = _resolve(msg, previous, conn, now)
+        taken = [p.lower() for p in anchors + [n for _, n in projects]]
+        for line in resolve_lines([r for r in resolved if not (r["kind"] == "name" and (
+                r["text"].lower() in covered or any(r["text"].lower() in t for t in taken)))]):
+            out.append(("entity", line))
+        if (previous or carry) and (previous_age_s is None or previous_age_s <= 7200) and \
+                all(r["status"] == "impossible" for r in resolved):   # the message designates no one known itself
+            resolved += _carried(previous, conn, now, carry=carry)
         if previous and anchors and (previous_age_s is None or previous_age_s <= 7200):
             if before and not any(a.lower() in b.lower() or b.lower() in a.lower() for a in anchors for b in before):
                 def uniq(names):                 # one spelling per name: an alias inside a kept name is dropped
@@ -377,7 +412,7 @@ def build(message: str, *, previous: str | None = None, previous_age_s: float | 
                     return kept[:2]
                 out.append(("switch", f"l'échange précédent nommait {', '.join(uniq(before))} ; ce message nomme "
                                       f"{', '.join(uniq(anchors))}"))
-        if not any(k == "person" for k, _ in out):
+        if not any(k in ("person", "entity") for k, _ in out):
             ref = implicit_reference(msg, previous=previous, previous_age_s=previous_age_s, conn=conn, now=now)
             if ref:
                 out.insert(0, ("reference", ref["line"]))
@@ -407,7 +442,62 @@ def build(message: str, *, previous: str | None = None, previous_age_s: float | 
         lines.append((kind, line))
         used += n
     return {"lines": [l for _, l in lines], "kinds": [k for k, _ in lines], "tokens": used if lines else 0,
-            "cut": cut, "known": known, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+            "cut": cut, "known": known, "ms": round((time.perf_counter() - t0) * 1000, 1),
+            "entities": [{"text": r["text"], "kind": r["kind"], "status": r["status"],
+                          "candidates": [{k: c.get(k) for k in ("entity_id", "type", "name", "score", "basis", "line")}
+                                         for c in r["candidates"][:3]]} for r in resolved]}
+
+
+def _resolve(msg: str, previous: str | None, conn, now: datetime) -> list[dict]:
+    """Kardex organique (02/12/2026): every reference of the message with its candidates (resolve.py), all returned
+    to the caller (the plan's entities); the lines skip a name a project took or whose person line is written."""
+    from . import resolve
+    try:
+        return resolve.resolve(msg, previous=previous, conn=conn, now=now)
+    except Exception:  # noqa: BLE001 — the digest never fails on a resolution
+        return []
+
+
+def _carried(previous: str | None, conn, now: datetime, *, carry: list[dict] | None = None) -> list[dict]:
+    """The entities the previous exchange designated, for a message that names none (« fais plus concis, à mon
+    style » after « réponds à Eli »): probable at most — the message may have changed subject, which Walter Decision
+    judges (memory.entity_ref, « aucune ») and the plan drops when the act is new. Never written anywhere.
+    `carry` = the previous turn's own entities as the caller kept them ({text, entity_id, name, type}): a chain of
+    follow-ups (« plus court », « enlève ça ») keeps its subject although none of them names it; without it the
+    previous message is resolved again."""
+    from . import resolve
+    if carry:
+        out = []
+        for e in carry[:2]:
+            if not e.get("entity_id"):
+                continue
+            try:
+                line = resolve.describe(conn, e["entity_id"], now)
+            except Exception:  # noqa: BLE001
+                line = e.get("name") or ""
+            out.append({"text": e.get("text") or e.get("name") or "", "kind": "conversation", "status": "probable",
+                        "candidates": [{"entity_id": e["entity_id"], "type": e.get("type") or "", "name": e.get("name") or "",
+                                        "score": 1.0, "basis": "désigné dans l'échange précédent", "line": line}]})
+        if out:
+            return out
+    if not previous:
+        return []
+    try:
+        prev = resolve.resolve(previous, conn=conn, now=now, describe_top=1)
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for r in prev:
+        if r["status"] in ("certain", "probable") and r["candidates"]:
+            top = dict(r["candidates"][0])
+            top["basis"] = (top.get("basis") or "") + " ; désigné dans l'échange précédent"
+            out.append({"text": r["text"], "kind": "conversation", "status": "probable", "candidates": [top]})
+    return out[:2]
+
+
+def resolve_lines(resolved: list[dict]) -> list[str]:
+    from . import resolve
+    return resolve.lines(resolved)
 
 
 def block(d: dict) -> dict | None:
@@ -415,13 +505,37 @@ def block(d: dict) -> dict | None:
     return {"about": NOTE, "lines": d["lines"]} if d and d.get("lines") else None
 
 
+def refresh(names: bool = True) -> None:
+    """Renew, off any turn, what a digest reads from process caches (project catalog: 60 s; names, entity index and
+    aliases: 10 min). Without it the first message after a few minutes of silence rebuilt them inside its own 300 ms:
+    on 01-02/12/2026, 21 of 53 digests came late, most of them after a pause of 4 min or more. Reads only."""
+    from . import context, entities, resolve
+    from . import projection as P
+    from .db import connection
+    with connection() as conn:
+        P.catalog(conn, fresh=True)
+        # the same path as a message, so its code, rows and index stay in memory (a name nobody has walks all of it)
+        build("Où en est mon agenda demain, on reprend ?", conn=conn)
+        resolve._name_candidates("xqzwk")
+    if not names:
+        return
+    context._names_cache = None
+    context._known_people()
+    resolve._CACHE["at"] = 0.0
+    resolve._index()
+    entities._ANCHOR_AT[0] = 0.0
+    entities.anchors("")
+
+
 def warm() -> None:
     """Load what a first digest would pay for in a fresh process: the project catalog and the largest projects, the
     known names, the agenda query. Reads only."""
     from . import projection as P
+    from . import resolve
     from .context import _known_people
     from .db import connection
     _known_people()
+    resolve.warm()
     with connection() as conn:
         cat = P.catalog(conn)
         for k in sorted(cat, key=lambda k: -cat[k].get("count", 0))[:4]:

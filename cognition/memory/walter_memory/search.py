@@ -185,7 +185,7 @@ def index_pending(limit: int = 20000) -> dict:
         rows = conn.execute("""select e.event_id as ref_id, e.occurred_at, e.ingested_at, e.source, e.event_type as label,
                                       e.thread_id, e.actor_identity_id, e.content as text, e.privacy_class,
                                       exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                                              and r.payload @> jsonb_build_object('target_event_id', e.event_id::text)) as hidden
+                                              and r.payload->>'target_event_id' = e.event_id::text) as hidden
                                from core.events e
                                where e.ingested_at > %s::timestamptz - interval '3 days' and e.event_type = any(%s)
                                  and e.content is not null and length(e.content) > 1

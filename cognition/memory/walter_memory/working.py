@@ -144,7 +144,7 @@ def _pending(conn, threads, allowed, at):
                                 and d.source_event_ids @> array[e.event_id]
                                 and (%s::timestamptz is null or d.created_at <= %s::timestamptz))
               and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                              and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))
+                              and r.payload->>'target_event_id' = e.event_id::text)
             order by e.occurred_at desc limit 60""",
                              (source, thread, allowed, since, since, at, at, since, PROCESSOR, at, at)).fetchall()
         read = {r["event_id"] for r in conn.execute("""

@@ -20,6 +20,9 @@ What an event marks (one key per processor, coalesced; settle = calm before comp
   memory.derived any V1 item              periods.*           its day, week and month (commitments: every period
                                                               from its date to today, they are listed while open)
   memory.view episode                     periods.*           the days of the episode
+  extraction linked items to entities     understanding.entity the entity id, after 30 min of calm (Kardex organique,
+                                                              02/12): its analysis is redone only when due() finds the
+                                                              change significant — otherwise no model call
 Model calls happen only in plans and attestation, through processing.decide_once: unchanged inputs reuse their recorded
 decision (negative ones too). Writes happen only when something differs, so an unchanged recomputation publishes
 nothing and the propagation stops by itself.
@@ -55,7 +58,8 @@ SETTLE = {"flows.visits": 300, "flows.conversations": 60, "flows.appointments": 
 BURST_SETTLE = timedelta(minutes=15)      # plans are read once a burst has been calm this long (a deadline)
 ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
-         "media.derive"]   # last: model calls of a media burst never delay the index, triage or flows
+         "media.derive", "understanding.entity"]   # last: model calls of a media burst or of an entity's analysis
+                                                     # never delay the index, triage or flows
 RECONCILE_S = 6 * 3600
 COMMITMENT_DAYS = 62
 
@@ -278,6 +282,10 @@ def _run_one(processor: str, row: dict) -> dict:
         return {"changed": r["goals"]}
     if processor == "episodic.plans":
         return episodic.plan_burst(key)
+    if processor == "understanding.entity":
+        from . import understanding
+        r = understanding.consolidate(key)
+        return {"changed": int(r.get("status") == "stored")}
     if processor == "episodic.episodes":
         return episodic.build_day(date.fromisoformat(key))
     if processor.startswith("periods."):
