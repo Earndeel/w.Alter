@@ -49,7 +49,7 @@ def test_stays_need_ten_minutes_within_the_radius_or_one_wifi():
 def test_project_mentions_resolve_by_alias_and_phases_are_not_projects():
     with connection() as conn:
         eid = entities.ensure(conn, "project", "Walter Memory", aliases=["organic memory", "memory v1"])
-    entities._aliases.cache_clear()
+    entities.changed()
     assert entities.resolve_project("Walter Memory V1") == eid
     assert entities.resolve_project("Organic Memory") == eid
     assert entities.resolve_project("P1.2") is None

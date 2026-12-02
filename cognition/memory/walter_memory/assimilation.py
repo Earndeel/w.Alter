@@ -20,6 +20,10 @@ What an event marks (one key per processor, coalesced; settle = calm before comp
   memory.derived any V1 item              periods.*           its day, week and month (commitments: every period
                                                               from its date to today, they are listed while open)
   memory.view episode                     periods.*           the days of the episode
+  any chat or e-mail message              registry.world      'world', after 1 min of calm (≤ 10 min while busy): a new
+                                                              account has its entity, duplicates merge, what Monsieur
+                                                              writes to wakes up (entities.world, deterministic)
+  extraction linked items to entities     registry.qualify    the entity id: what it is (Walter Decision, once)
   extraction linked items to entities     understanding.entity the entity id, after 30 min of calm (Kardex organique,
                                                               02/12): its analysis is redone only when due() finds the
                                                               change significant — otherwise no model call
@@ -56,9 +60,9 @@ SIGNALS = ("appointment", "plan", "visit")
 SETTLE = {"flows.visits": 300, "flows.conversations": 60, "flows.appointments": 30, "flows.work_sessions": 120,
           "episodic.episodes": 30}
 BURST_SETTLE = timedelta(minutes=15)      # plans are read once a burst has been calm this long (a deadline)
-ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
+ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "registry.world", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
-         "media.derive", "understanding.entity"]   # last: model calls of a media burst or of an entity's analysis
+         "registry.qualify", "media.derive", "understanding.entity"]   # last: model calls of a media burst or of an entity's analysis
                                                      # never delay the index, triage or flows
 RECONCILE_S = 6 * 3600
 COMMITMENT_DAYS = 62
@@ -130,6 +134,7 @@ def _route_event(conn, p: dict, subject: str | None) -> int:
     if src in CHAT and et in CHAT_TYPES + ("message.edited",) and thread:
         processing.mark(conn, "flows.conversations", src + SEP + thread, at_from=at, reason="message",
                         settle=SETTLE["flows.conversations"])
+        processing.mark(conn, "registry.world", "world", reason="message", settle=60, max_wait=600)
         return 1
     if src == "calendar" and et == "calendar.event" and subject:
         r = conn.execute("select payload->>'event_id' cal from core.events where event_id = %s::uuid",
@@ -150,6 +155,8 @@ def _route_derived(conn, item_id: str, p: dict) -> int:
     kind, by, n = p.get("kind"), p.get("derived_by"), 0
     at, old_at = _ts(p.get("at")), _ts(p.get("old_at"))
     processing.mark(conn, "search.index", "pending", reason="knowledge", settle=10, max_wait=60)
+    if by == "l3.extract" or (kind == "visit" and by == "flows.visits"):   # knowledge or a stay may wake an entity
+        processing.mark(conn, "registry.world", "world", reason=kind or "item", settle=60, max_wait=600)
     if p.get("op") == "update":            # its chunks must follow its new text or status (index_pending adds only)
         processing.mark(conn, "search.reindex", item_id, reason=p.get("status") or "update", settle=10, max_wait=120)
     # a burst of a 1:1 conversation counts even when only the contact wrote (E2E 20/11: « une proposition d'un contact
@@ -261,6 +268,13 @@ def _run_one(processor: str, row: dict) -> dict:
         r = triage.run()
         ingestion.mark_success(triage.CONNECTOR)
         return {"changed": int(r.get("decided", 0) or 0)}
+    if processor == "registry.world":
+        from . import entities
+        return entities.world()
+    if processor == "registry.qualify":
+        from . import entities
+        r = entities.qualify([key])
+        return {"changed": r["decided"] + r["rules"]}
     if processor == "flows.visits":
         return flows.visits(since=(lo or datetime.now(timezone.utc)) - flows.MAX_GAP,
                             until=(hi or lo or datetime.now(timezone.utc)) + timedelta(minutes=1))

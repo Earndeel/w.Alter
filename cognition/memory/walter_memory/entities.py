@@ -30,7 +30,6 @@ import subprocess
 import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
-from functools import lru_cache
 from pathlib import Path
 
 from .db import connection
@@ -149,7 +148,6 @@ def seed() -> dict:
 def changed() -> None:
     """The registry moved: the name index is read again at the next reference (this process)."""
     from . import resolve
-    _aliases.cache_clear()
     resolve.expire()
 
 
@@ -482,6 +480,55 @@ def hypotheses(*, tag: str | None = None) -> int:
     return n
 
 
+def reconcile_projects(*, tag: str | None = None, apply: bool = True) -> dict:
+    """One project, one entity: the entity carries the key of its knowledge (projection: project:x, with the owner's own
+    list of names, projects.toml), and two project-like entities with the same key are merged."""
+    from . import projection
+    out = {"keyed": 0, "merged": 0, "held": 0, "pairs": []}
+    with connection() as conn:
+        cat = projection.catalog(conn, fresh=True)
+        rows = [dict(r) for r in conn.execute("""
+            select entity_id::text id, entity_type, canonical_name, aliases, attributes, status, kardex_contact_id,
+                   (select count(*) from core.derived_items d where d.generation = 'g1'
+                      and d.subject_entity_ids @> array[e.entity_id]) n
+            from core.entities e where entity_type = any(%s) and status <> 'merged' order by created_at""",
+            (list(PROJECT_TYPES),)).fetchall()]
+        by_key: dict[str, list[dict]] = {}
+        for r in rows:
+            k = projection.resolve(r["canonical_name"])
+            if k in cat:
+                by_key.setdefault(k, []).append(r)
+        g = gate(conn, tag)
+        for k, es in by_key.items():
+            es.sort(key=lambda r: ("path" in (r["attributes"] or {}) or "module" in (r["attributes"] or {}), r["n"]), reverse=True)
+            for d in es[1:]:
+                if conflict(es[0], d, [], []):
+                    out["held"] += 1
+                    continue
+                out["pairs"].append((es[0]["canonical_name"], d["canonical_name"]))
+                if apply:
+                    merge(conn, es[0]["id"], d["id"], by="deterministic:same_project_key", reason=k, tag=tag)
+                    out["merged"] += 1
+            if apply and (es[0]["attributes"] or {}).get("project_key") != k:
+                cur = conn.execute("select attributes from core.entities where entity_id = %s", (es[0]["id"],)).fetchone()["attributes"]
+                g.alter("entities", es[0]["id"], {"attributes": {**(cur or {}), "project_key": k}}, op="qualify",
+                        key=f"project_key:{es[0]['id']}:{k}", decided_by="deterministic:project_key")
+                out["keyed"] += 1
+    if apply and (out["keyed"] or out["merged"]):
+        changed()
+    return out
+
+
+def world() -> dict:
+    """What an event of the world may change in the registry, in order (assimilation `registry.world`): a new account,
+    a project's name, what becomes part of the owner's world. Deterministic, ~1 s, writes only differences."""
+    r = {"identities": reconcile_identities(), "projects": reconcile_projects(), "relevance": relevance()}
+    r["changed"] = (r["identities"]["created"] + r["identities"]["linked"] + r["identities"]["merged"] + r["projects"]["merged"]
+                    + r["projects"]["keyed"] + r["relevance"]["woken"] + r["relevance"]["latent"])
+    r["identities"].pop("pairs", None); r["projects"].pop("pairs", None); r["relevance"].pop("by_type", None)
+    return r
+
+
 # ───────────────────────────── relevance: part of the owner's world, or latent ─────────────────────────────
 PROJECT_TYPES = ("project", "component", "tool", "organization", "topic")
 RELEVANT_SQL = """
@@ -590,6 +637,9 @@ def qualify(ids: list[str] | None = None, *, limit: int = 60, tag: str | None = 
             order by updated_at desc limit %s""", (list(PROJECT_TYPES), ids, ids, ids, limit)).fetchall()]
         for r in rows:
             r["ev"] = _evidence(conn, r["id"])
+        # asked again only when what is known has grown: twice the evidence of the last answer
+        rows = [r for r in rows if not (r["attributes"] or {}).get("qualification")
+                or r["ev"]["n"] >= 2 * (r["attributes"]["qualification"].get("items") or 0) + 4]
     todo, done = [], []
     for r in rows:
         out["seen"] += 1
@@ -651,28 +701,20 @@ def qualify(ids: list[str] | None = None, *, limit: int = 60, tag: str | None = 
     return out
 
 
-@lru_cache(maxsize=1)
-def _aliases() -> list[tuple[str, str, str]]:
-    """(normalized alias, entity_id, type) of projects/organisations, longest first (for containment)."""
-    with connection() as conn:
-        rows = conn.execute("""select entity_id::text, entity_type, canonical_name, aliases from core.entities
-                               where entity_type in ('project', 'organization') and status = 'active'""").fetchall()
-    out = []
-    for r in rows:
-        for a in {r["canonical_name"], *(r["aliases"] or [])}:
-            if norm(a):
-                out.append((norm(a), r["entity_id"], r["entity_type"]))
-    return sorted(out, key=lambda x: -len(x[0]))
-
-
 def resolve_project(name: str) -> str | None:
+    """A project name as written → its entity: exact alias, the owner's own list of names (projects.toml, through the
+    projection's key), else an alias contained as whole words."""
+    from . import projection, resolve
     n = norm(name)
     if not n or PHASE.match(n):
         return None
-    al = _aliases()
+    al = resolve.project_names()
     for a, eid, _ in al:
         if a == n:
             return eid
+    eid = resolve._index()["by_key"].get(projection.resolve(name))
+    if eid:
+        return eid
     for a, eid, _ in al:          # "walter memory v1" → walter memory; whole words only, aliases of 4+ chars
         if len(a) >= 4 and re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", n):
             return eid
@@ -682,8 +724,6 @@ def resolve_project(name: str) -> str | None:
 # Project names that are also everyday words: alone they say nothing about the owner's memory.
 COMMON_ALIASES = {"llm", "ops", "bus", "lab", "logs", "soul", "core", "arena", "memory", "backup", "browse", "skills",
                   "secrets", "context", "runtime", "computer", "guardian", "paysages"}
-ANCHOR_TTL_S = 600
-_ANCHOR_AT = [0.0]
 
 
 # What names a thing without mentioning the project: a URL, a file path (« /walter/docs »), a file name, a code
@@ -705,14 +745,11 @@ def anchors(text: str) -> list[dict]:
     per entity. Deterministic and local, no model: walter-context uses it so a named project always reaches the
     owner's memory, whatever a decision model guessed (« Le site EDGEWISE, c'est où ? » planned as a web question,
     07/11). Names only, never content."""
-    import time
-    if time.time() - _ANCHOR_AT[0] > ANCHOR_TTL_S:     # long-lived callers see new projects within minutes
-        _aliases.cache_clear()
-        _ANCHOR_AT[0] = time.time()
+    from . import resolve
     n = f" {norm(_NOT_MENTIONS.sub(' ', text or ''))} "
     out, seen = [], set()
-    for a, eid, etype in _aliases():
-        if eid in seen or len(a) < 3 or a in COMMON_ALIASES:
+    for a, eid, etype in resolve.project_names():
+        if eid in seen or etype == "tool" or not resolve.get(eid)["active"] or len(a) < 3 or a in COMMON_ALIASES:
             continue
         if _alias_rx(a).search(n):
             seen.add(eid)
@@ -720,14 +757,10 @@ def anchors(text: str) -> list[dict]:
     return out
 
 
-def resolve_person(conn, name: str) -> str | None:
-    n = (name or "").strip().lower()
-    if len(n) < 3:
-        return None
-    rows = conn.execute("""select entity_id::text from core.entities where entity_type = 'person' and status = 'active'
-                           and (lower(canonical_name) = %s or %s = any(select lower(a) from unnest(aliases) a))
-                           limit 2""", (n, n)).fetchall()
-    return rows[0]["entity_id"] if len(rows) == 1 else None      # ambiguous: no link (a wrong merge is worse)
+def resolve_person(name: str) -> str | None:
+    from . import resolve
+    rows = resolve.find(name, ("person",), first=False)
+    return rows[0]["id"] if len(rows) == 1 else None      # ambiguous: no link (a wrong link is worse)
 
 
 def mentions_of(item: dict) -> list[tuple[str, str]]:
@@ -763,9 +796,9 @@ def link_items(item_ids: list[str] | None = None, *, limit: int = 5000) -> dict:
                     if eid is None and name and not PHASE.match(norm(name)) and len(norm(name)) >= 3:
                         eid = ensure(conn, "project", name, attributes={"confirmed": False, "origin": BUILDER})
                         stats["candidates"] += 1
-                        _aliases.cache_clear()
+                        changed()
                 elif kind == "person":
-                    eid = resolve_person(conn, name)
+                    eid = resolve_person(name)
                 elif kind == "entity":
                     eid = name
                 if eid and eid not in ents:

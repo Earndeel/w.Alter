@@ -9,7 +9,7 @@ import pytest
 
 from test_projection import filler, item, projects  # noqa: F401 — fixture reused
 from test_relation import person
-from walter_memory import digest, events, llm, personal
+from walter_memory import digest, events, llm, personal, resolve
 from walter_memory.db import connection
 
 NOW = datetime.now(timezone.utc)
@@ -66,7 +66,7 @@ def _letters() -> str:
 
 def test_a_name_several_people_bear_is_ambiguous_never_resolved():
     from walter_memory import context
-    context._names_cache = None
+    resolve.expire()
     name = f"Ilan Double{_letters()}"
     person(name, messages=300)
     person(name, contact=False, messages=40)

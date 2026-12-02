@@ -519,11 +519,8 @@ def refresh(names: bool = True) -> None:
         resolve._name_candidates("xqzwk")
     if not names:
         return
-    context._names_cache = None
-    context._known_people()
-    resolve._CACHE["at"] = 0.0
+    resolve.expire()
     resolve._index()
-    entities._ANCHOR_AT[0] = 0.0
     entities.anchors("")
 
 

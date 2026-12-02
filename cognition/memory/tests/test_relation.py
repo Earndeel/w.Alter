@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from walter_memory import context, events, llm, projection, relation
+from walter_memory import context, events, llm, projection, relation, resolve
 from walter_memory.db import connection
 
 NOW = datetime.now(timezone.utc)
@@ -36,6 +36,7 @@ def person(name, *, contact=True, messages=120):
                                 first_contact, last_contact, processor_version)
                             values (%s, %s, %s, %s, %s, 2.0, 0.5, 120, 300, %s, %s, 'pytest')""",
                          (eid, w, n, n // 2, n - n // 2, NOW - timedelta(days=200), NOW - timedelta(days=1)))
+    resolve.expire()             # the registry moved: the shared name index is read again
     return eid, cid
 
 
@@ -189,7 +190,7 @@ def test_memory_view_check_and_context_serve_the_relation(monkeypatch):
     c = projection.check([f"person:{eid[:8]}"], limit_ms=5000)
     assert c["projects"][0]["ok"], c
     assert relation.REL_HINT.search(f"Où en est ma relation avec {name} ?")
-    context._names_cache = None
+    resolve.expire()
     out = context.get_context(f"Où en est ma relation avec {name} ?", include_profile=False)
     st = out["trace"]["sections"]["state"]
     assert st["key"] == f"person:{eid}" and st["tokens"] <= st["budget"]

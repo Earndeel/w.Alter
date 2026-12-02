@@ -96,6 +96,8 @@ def similarity(a: str, b: str) -> float:
 
 # ───────────────────────────── the names Memory knows ─────────────────────────────
 _CACHE: dict = {"at": 0.0, "rows": [], "by_fold": {}, "by_first": {}, "by_phon": {}}
+FRESH_S = 5                      # find(fresh=True): the index is read again at most this often
+TALK_MIN = 20                    # messages from which someone is « a person Monsieur talks with »
 
 
 def _index() -> dict:
@@ -104,16 +106,17 @@ def _index() -> dict:
         return _CACHE
     with connection() as conn:
         rows = conn.execute("""
-            select e.entity_id::text id, e.entity_type type, e.canonical_name name, e.aliases,
-                   coalesce(b.messages, 0) messages, b.last_contact
+            select e.entity_id::text id, e.entity_type type, e.canonical_name name, e.aliases, e.status = 'active' as active,
+                   e.attributes->'qualification'->>'nature' nature, e.attributes->>'project_key' project_key,
+                   e.privacy_class, e.created_at, coalesce(b.messages, 0) messages, b.last_contact
             from core.entities e left join kardex.relationship_baselines b
               on b.entity_id = e.entity_id and b.window_name = 'all'
-            where e.status = 'active' and e.entity_type <> 'agent'
-              and coalesce(e.attributes->>'is_self', 'false') <> 'true'""").fetchall()
+            where e.status <> 'merged' and e.entity_type <> 'agent'
+              and coalesce(e.attributes->>'is_self', 'false') <> 'true' order by e.created_at""").fetchall()
         me = conn.execute("""select l.entity_id::text from core.identity_links l join core.source_identities s
                              on s.identity_id = l.identity_id where s.is_self limit 1""").fetchone()
     owner = me["entity_id"] if me else None
-    by_fold, by_first, by_phon = {}, {}, {}
+    by_fold, by_first, by_phon, latent, by_key = {}, {}, {}, {}, {}
     kept = []
     for r in rows:
         if r["id"] == owner:
@@ -122,6 +125,12 @@ def _index() -> dict:
         names = {n for n in [r["name"], *(r["aliases"] or [])] if n and not re.match(r"^[@+\d]", n) and len(fold(n)) >= 2}
         r["names"] = sorted(names)
         kept.append(r)
+        if r["project_key"]:
+            by_key.setdefault(r["project_key"], r["id"])
+        if not r["active"]:              # latent: found by its exact name only, behind any active entity
+            for n in names:
+                latent.setdefault(fold(n), set()).add(r["id"])
+            continue
         for n in names:
             f = fold(n)
             by_fold.setdefault(f, set()).add(r["id"])
@@ -132,7 +141,9 @@ def _index() -> dict:
                     by_phon.setdefault(phonetic(first), set()).add(r["id"])
                 by_phon.setdefault(phonetic(f), set()).add(r["id"])
     _CACHE.update(at=time.time(), rows=kept, by_id={r["id"]: r for r in kept}, by_fold=by_fold, by_first=by_first,
-                  by_phon=by_phon, owner=owner)
+                  by_phon=by_phon, latent=latent, by_key=by_key, owner=owner)
+    for k in ("talkers", "project_names"):
+        _CACHE.pop(k, None)
     return _CACHE
 
 
@@ -143,6 +154,69 @@ def warm() -> None:
 def expire() -> None:
     """The registry changed: read the names again at the next reference."""
     _CACHE["at"] = 0.0
+
+
+# ───────────────────────────── the lookups every reader shares (one index, 02/12/2026) ─────────────────────────────
+def find(name: str, types: tuple | list | None = ("person",), *, first: bool = True, latent: bool = True,
+         fresh: bool = False) -> list[dict]:
+    """The entities this name designates, the most exchanged with first: exact name or alias (accents, case and
+    punctuation ignored) → else, for people, the name as whole words inside a longer one (a first name). A latent
+    entity only when no active one bears the exact name. Never merged: each is one entity."""
+    f = fold(name)
+    if len(f) < 2:
+        return []
+    for _ in range(2):           # fresh: a name nobody bears is looked up once more in a re-read index (just created)
+        idx = _index()
+        ok = lambda i: i in idx["by_id"] and (types is None or idx["by_id"][i]["type"] in types)   # noqa: E731
+        ids = [i for i in idx["by_fold"].get(f, ()) if ok(i)]
+        if not ids and first and (types is None or "person" in types):
+            p = f" {f} "
+            ids = [r["id"] for r in idx["rows"] if r["active"] and r["type"] == "person" and f" {fold(r['name'])} ".find(p) >= 0]
+        if not ids and latent:
+            ids = [i for i in idx["latent"].get(f, ()) if ok(i)]
+        if ids or not fresh or time.time() - idx["at"] < FRESH_S:
+            break
+        expire()
+    return sorted((idx["by_id"][i] for i in ids), key=lambda r: (-r["messages"], r["created_at"]))
+
+
+def get(entity_id: str) -> dict | None:
+    return _index().get("by_id", {}).get(str(entity_id))
+
+
+def talkers() -> list[tuple[str, str]]:
+    """(lowercase name, entity_id) of the people Monsieur talks with; a name two of them bear is the most spoken with's."""
+    idx = _index()
+    if "talkers" not in idx:
+        best: dict[str, dict] = {}
+        for r in idx["rows"]:
+            if r["type"] == "person" and r["messages"] >= TALK_MIN:
+                for n in r["names"]:
+                    if len(n) >= 3 and (n.lower() not in best or best[n.lower()]["messages"] < r["messages"]):
+                        best[n.lower()] = r
+        idx["talkers"] = sorted((n, r["id"]) for n, r in best.items())
+    return idx["talkers"]
+
+
+PROJECT_TYPES = ("project", "component", "tool", "organization")
+
+
+def project_names() -> list[tuple[str, str, str]]:
+    """(normalized alias, entity_id, type) of the project-like entities, longest first; a name several bear is the
+    active project's."""
+    from .entities import norm
+    idx = _index()
+    if "project_names" not in idx:
+        best: dict[str, dict] = {}
+        rank = lambda r: (r["active"], r["type"] == "project")   # noqa: E731
+        for r in idx["rows"]:
+            if r["type"] in PROJECT_TYPES:
+                for n in r["names"]:
+                    k = norm(n)
+                    if k and (k not in best or rank(best[k]) < rank(r)):
+                        best[k] = r
+        idx["project_names"] = sorted(((k, r["id"], r["type"]) for k, r in best.items()), key=lambda x: (-len(x[0]), x[0]))
+    return idx["project_names"]
 
 
 # ───────────────────────────── references ─────────────────────────────
@@ -226,6 +300,8 @@ def _name_candidates(text: str) -> dict[str, tuple[float, str]]:
             if i in idx["by_id"] and score > out.get(i, (0, ""))[0]:
                 out[i] = (score, basis)
     put(idx["by_fold"].get(f, ()), 1.0, "nom exact")
+    if not out and (" " in f or len(f) >= 5):       # someone latent (no exchange, no knowledge yet): the exact name only
+        put(idx["latent"].get(f, ()), 0.95, "nom exact, jamais échangé avec Monsieur")
     if " " not in f:
         put(idx["by_first"].get(f, ()), 0.9, "prénom")
     p = phonetic(f)
@@ -256,7 +332,7 @@ def _role_candidates(conn, role: str, qualifier: str | None) -> dict[str, tuple[
         select e.entity_id::text id, count(*) n,
                count(*) filter (where %s::text is not null and d.content ~* %s) q
         from core.derived_items d join core.entities e on e.entity_id = any(d.subject_entity_ids)
-        where e.entity_type = 'person' and e.status = 'active' and d.generation = 'g1'
+        where e.entity_type = 'person' and e.status <> 'merged' and d.generation = 'g1'
           and d.status in ('derived', 'verified') and (d.valid_to is null or d.valid_to > now())
           and d.privacy_class = any(%s) and d.content ~* %s
         group by 1 order by 3 desc, 2 desc limit 12""",
@@ -359,7 +435,7 @@ def resolve(message: str, *, previous: str | None = None, conn=None, now: dateti
                 r = idx["by_id"].get(eid)
                 if not r:
                     continue
-                if r["type"] == "person" and not r["messages"] and s < 1.0:
+                if r["type"] == "person" and r["active"] and not r["messages"] and s < 1.0:
                     continue                      # an approximate name never designates someone never talked with
                 if r["type"] != "person" and s < 0.9 and ref["kind"] == "name":
                     continue                      # projects, groups, services: their name, not a resemblance

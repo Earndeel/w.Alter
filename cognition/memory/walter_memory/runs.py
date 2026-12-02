@@ -798,10 +798,8 @@ def _person(conn, entity_id: str | None, name: str | None) -> tuple[dict | None,
         return (dict(r), None) if r else (None, {"error": "unknown entity", "entity_id": entity_id})
     if not name:
         return None, None
-    rows = conn.execute("""select entity_id::text id, canonical_name name, entity_type type from core.entities
-                           where merged_into is null and coalesce(status, 'active') <> 'retired'
-                             and (lower(canonical_name) = lower(%s) or lower(%s) = any(aliases))
-                           order by updated_at desc nulls last limit 6""", (name.strip(), name.strip())).fetchall()
+    from . import resolve
+    rows = [{k: r[k] for k in ("id", "name", "type")} for r in resolve.find(name, None, first=False, fresh=True)][:6]
     if len(rows) == 1:
         return dict(rows[0]), None
     return None, {"error": "ambiguous person" if rows else "unknown person", "name": name,

@@ -118,3 +118,34 @@ def test_a_project_like_name_is_qualified_by_decision_once_and_never_against_the
         row = conn.execute("select entity_type, attributes->'qualification' q from core.entities where entity_id = %s", (e,)).fetchone()
         assert row["entity_type"] == "tool" and row["q"]["nature"] == "tool"
         assert conn.execute("select entity_type t from core.entities where entity_id = %s", (mine,)).fetchone()["t"] == "project"
+
+
+def test_a_new_project_like_entity_of_the_same_declared_name_joins_the_first_one(monkeypatch):
+    from walter_memory import projection
+    u = uuid.uuid4().hex[:8]
+    key = f"project:orga{u}"
+    monkeypatch.setattr(projection, "resolve", lambda s: key if u in s else "project:none")
+    monkeypatch.setattr(projection, "catalog", lambda conn, fresh=False: {key: {"key": key}})
+    with connection() as conn:
+        a = entities.ensure(conn, "project", f"Orga {u}")
+        b = entities.ensure(conn, "project", f"L'orga {u} de l'été")
+    r = entities.reconcile_projects(tag=f"p-{u}")
+    assert r["merged"] == 1
+    with connection() as conn:
+        assert {entities.live(conn, a), entities.live(conn, b)} == {entities.live(conn, a)}
+        assert conn.execute("select attributes->>'project_key' k from core.entities where entity_id = %s",
+                            (entities.live(conn, a),)).fetchone()["k"] == key
+
+
+def test_one_index_answers_every_reader_and_a_latent_person_comes_last():
+    from walter_memory import resolve
+    u = "".join(chr(97 + int(c, 16)) for c in uuid.uuid4().hex[:7])
+    with connection() as conn:
+        act = entities.ensure(conn, "person", f"Zélie {u}")
+        conn.execute("""insert into core.entities (entity_type, canonical_name, status) values ('person', %s, 'inactive')""", (f"Zélie {u}",))
+        lat = conn.execute("""insert into core.entities (entity_type, canonical_name, status) values ('person', %s, 'inactive')
+                              returning entity_id::text i""", (f"Ouma {u}",)).fetchone()["i"]
+    entities.changed()
+    assert [r["id"] for r in resolve.find(f"zelie {u}")] == [act]             # an active one hides the latent homonym
+    assert [r["id"] for r in resolve.find(f"OUMA {u}")] == [lat]              # nobody else: the latent one is found
+    assert resolve.find(f"OUMA {u}", latent=False) == []

@@ -161,7 +161,7 @@ def stays(samples: list[dict]) -> list[dict]:
 def _place(conn, stay: dict) -> str:
     from . import entities
     rows = conn.execute("""select entity_id::text, attributes from core.entities where entity_type = 'place'
-                           and status = 'active' and privacy_class = 'local_only'""").fetchall()
+                           and status <> 'merged' and privacy_class = 'local_only'""").fetchall()
     for r in rows:
         a = r["attributes"] or {}
         if (stay["wifi"] and stay["wifi"] in (a.get("wifis") or [])) or \
