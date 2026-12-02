@@ -37,10 +37,10 @@ assimilation (index, triage, flows, plans, épisodes, périodes) et extraction l
 | Ce qui s'est passé | `core.events` (+ Raw Vault) | tout, en dernier recours |
 | Identité d'une entité, alias, comptes | `core.entities`, `identity_links`, `source_identities` | résolution, vues |
 | Ce que Walter a appris (faits, décisions, engagements, consignes…) | `core.derived_items` g1, une lignée par énoncé | vues, contexte |
-| Liens entre entités | `core.relationships` (`works_on`, `member_of`, `exchanged_with`, **`involves`** nouveau) | résolution, vues |
+| Liens entre entités | `core.relationships`, écrits par la porte `knowledge.Gate` (dits ou compris, avec source) | résolution, vues |
 | Mesures de relation | `kardex.relationship_baselines`, `communication_deviations` | vues |
 | Style observé | **calculé à la lecture** depuis `core.events` (`style.py`), mis en cache par entité et dernier message | vue `style` |
-| Compréhension actuelle (analyse) | `core.derived_items` kind **`understanding`**, une lignée par entité, `epistemic=inferred`, preuves = items et événements cités (jamais une autre analyse) | vue `analysis` |
+| Compréhension actuelle | vue `views.view` (clé `entity:…`, `relation:…`, `habit:owner`…), versions gardées, preuves = items et événements cités (jamais une autre compréhension) | Context, `memory_view`, vue `analysis` |
 | Résolution d'une référence dans un message | éphémère (plan du préflight) ; arbitrages de Decision mémoïsés par leurs entrées | Context, moteur |
 
 ## 3. Flux cibles
@@ -58,14 +58,13 @@ porte `entities` [{ref, entity_id, status, needs}] ; Context compose la vue de l
 (`understanding.view`) au lieu de la fiche fixe. Sans réponse de Decision : statut déterministe et dimensions par
 défaut selon l'acte (répondre / écrire → récent, engagements, style).
 
-**Actualisation incrémentale** : inchangée pour les connaissances (extraction, liaison) ; ajout du lien `involves`
-projet ↔ personne (déterministe) et des messages bruts récents dans la vue (`recent`) : une information du jour est
-utilisable avant sa consolidation.
+**Actualisation incrémentale** : extraction → liens vers les entités par le même résolveur → `mark_learned`. Les messages
+bruts récents restent dans la vue (`recent`) : une information du jour sert avant sa consolidation.
 
-**Consolidation profonde** (`understanding.consolidate`) : déclenchée par significativité (nouvelles connaissances
-pondérées depuis la dernière analyse, contradictions, changement d'étape, ancienneté), via la file `processing` de
-l'assimilation ; modèle choisi par le Router (poste `memory_extraction`) ; chaque point d'analyse cite ses preuves,
-vérifiées par le code ; l'ancienne analyse est remplacée (historique conservé).
+**Compréhension commune** (`understanding.understand`, remplace l'analyse propre au Kardex) : un mécanisme, huit usages
+(entité, relation, habitude, comportement, préférence, objectif, décision, problème). File `memory.understanding` ; le
+code pèse les preuves nouvelles, Decision tranche une révision, le Router choisit le modèle ; chaque point cite des
+preuves vérifiées par le code ; versions gardées, retour arrière par étiquette.
 
 ## 4. Journal des lots (02/12/2026)
 
@@ -76,9 +75,9 @@ vérifiées par le code ; l'ancienne analyse est remplacée (historique conserv�
 | Vues | `understanding.view` par dimensions, `entity_tokens` = 900 | Elie 411 à 901 jetons selon le besoin |
 | Report d'entité | `_TURN_ENTITIES` (processus, 2 h, par session) | rejeu Elie : 7 messages sur 7 portent l'entité (avant : 1) |
 | Bloc mémoire partiel | `get_context(partial=…)` ; sections prêtes livrées | vérifié avec un rerank ralenti |
-| Style | mesuré à la lecture, jamais stocké | « frérot » : 0 sur 396 messages de Monsieur à Elie, 0 sur 380 d'Elie → inventé par le modèle |
-| Liens `involves` | déterministes, réversibles | 28 actifs, 5 retirés |
-| Consolidation | file `understanding.entity`, déclenchée par `due()` | 7 analyses stockées (échantillon compris) |
+| Style | mesuré à la lecture, jamais stocké | « frérot » : 0 sur 396 messages de Monsieur à Elie, 0 sur 380 d'Elie ; il ne vient donc pas de ces messages |
+| Liens `involves` | déterministes, réversibles ; **retirés le soir même** (une co-occurrence n'est pas un lien) | 28 puis 0 |
+| Consolidation (remplacée le soir par la compréhension commune) | file `understanding.entity`, déclenchée par `due()` | 7 analyses stockées (échantillon compris) |
 | Objectifs | `runs._goal` sans marqueur de porte | 1 objectif ouvert réparé |
 | Caches tenus à jour | `digest.refresh`, boucle du service préflight (45 s) | 50 à 74 ms par tour de boucle, 121 ms toutes les 6 min ; message 1 d'Elie après ~7 min de silence : avant, condensé perdu (1 essai) ; après, 231 ms (première version, 1 essai) puis 107, 98 et 129 ms (version finale, 3 essais), entité reconnue à chaque fois |
 
@@ -94,12 +93,4 @@ passé dégradé. Corrigé par « none » + « unclear ». Un seul tour réel da
 un silence reconstruisait les caches dans ses 300 ms, et le plan partait sans entités. Le swap de la VM, plein, n'est ni
 confirmé ni écarté comme cause aggravante.
 
-## 5. Réel / théorique
-- **En service** : résolution, choix par Decision, vues, report, bloc partiel, style, `involves`, consolidation au fil de
-  l'eau (seuil `due()`, budget `recurring`).
-- **Pas fait** : analyse de toutes les entités (340 éligibles ; échantillon : ~2 600 jetons lus, 450 écrits, 7–15 s, 0 €
-  Codex ; total ~0,9 M / 150 k, ~1 h) — attend le feu vert de Monsieur.
-- **Prouvé par rejeu seulement** : le cas Elie est rejoué dans le préflight de production (réponses remplacées par un texte
-  fixe, rien envoyé) ; aucune réponse de Walter n'a été régénérée, donc la qualité du texte final n'est pas mesurée.
-- **Limites** : le report vit dans le processus (perdu au redémarrage) ; 1 choix d'entité par message ; Decision peut
-  hésiter sur un suivi ambigu (reste « probable »).
+@@5@@

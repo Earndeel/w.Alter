@@ -215,14 +215,15 @@ def test_the_owners_facets_use_the_same_mechanism(use, kw):
 
 def test_habits_are_counted_by_code_never_by_the_model():
     with connection() as c:
-        place = c.execute("insert into core.entities (entity_type, canonical_name, status) values ('place', %s, 'active') returning entity_id::text",
-                          (f"Salle {uuid.uuid4().hex[:6]}",)).fetchone()["entity_id"]
-        name = c.execute("select canonical_name n from core.entities where entity_id = %s", (place,)).fetchone()["n"]
-        for d in range(1, 9):
-            at = NOW - timedelta(days=3 * d)
-            c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, privacy_class, valid_from, attributes)
-                         values ('visit', 'visite', 'derived', 'flows.visits', 'g1', 'cloud_allowed', %s, %s)""",
-                      (at, json.dumps({"place_id": place, "start": at.isoformat(), "end": at.isoformat()})))
+        for _ in range(3):                                                    # a habit is read from at least three counts
+            name = f"Salle {uuid.uuid4().hex[:6]}"
+            place = c.execute("insert into core.entities (entity_type, canonical_name, status) values ('place', %s, 'active') returning entity_id::text",
+                              (name,)).fetchone()["entity_id"]
+            for d in range(1, 9):
+                at = NOW - timedelta(days=3 * d)
+                c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, privacy_class, valid_from, attributes)
+                             values ('visit', 'visite', 'derived', 'flows.visits', 'g1', 'cloud_allowed', %s, %s)""",
+                          (at, json.dumps({"place_id": place, "start": at.isoformat(), "end": at.isoformat()})))
     m = Model(lambda t: {"points": [point("Va souvent à la salle.", [next(l.split()[0] for l in t.splitlines() if name in l)])]})
     r = understanding.understand("habit:owner", force=True, chat=m)
     assert r["status"] == "stored" and f"visites à « {name} » : 8 en 8 jours distincts" in m.seen[0]
@@ -298,3 +299,27 @@ def test_old_knowledge_is_linked_to_what_it_names_sure_names_only_and_undone_by_
     assert knowledge.revert(tag=tag, confirm=True)["restored"] >= 1
     with connection() as c:
         assert not c.execute("select subject_entity_ids s from core.derived_items where item_id = %s", (ids[0],)).fetchone()["s"]
+
+
+def test_a_weekday_is_never_counted_more_often_than_the_weeks():
+    with connection() as c:
+        for d in range(0, 70):
+            at = NOW - timedelta(days=d)
+            c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, privacy_class, valid_from, attributes)
+                         values ('session', 'séance', 'derived', 'flows.work_sessions', 'g1', 'cloud_allowed', %s, %s)""",
+                      (at, json.dumps({"owner_messages": 1, "end": at.isoformat()})))
+        rows = [r["text"] for r in understanding._habits(c, "owner", ["cloud_allowed"]) if "jour de semaine" in r["text"]]
+    assert len(rows) == 7 and all("8 jours sur 8" in t for t in rows)
+
+
+def test_a_count_takes_the_strictest_class_of_what_it_counts():
+    with connection() as c:
+        place = c.execute("insert into core.entities (entity_type, canonical_name, status) values ('place', %s, 'active') returning entity_id::text",
+                          (f"Lieu {uuid.uuid4().hex[:6]}",)).fetchone()["entity_id"]
+        for d, cls in enumerate(("local_only", "redacted_cloud", "cloud_allowed", "cloud_allowed"), 1):
+            at = NOW - timedelta(days=d)
+            c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, privacy_class, valid_from, attributes)
+                         values ('visit', 'visite', 'derived', 'flows.visits', 'g1', %s, %s, %s)""",
+                      (cls, at, json.dumps({"place_id": place, "start": at.isoformat(), "end": at.isoformat()})))
+        rows = [r for r in understanding._habits(c, "owner", ["cloud_allowed", "redacted_cloud", "local_only"]) if "Lieu" in r["text"]]
+    assert rows and rows[-1]["cls"] == "local_only"

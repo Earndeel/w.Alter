@@ -376,35 +376,36 @@ TROUBLE = r"(?i)\m(panne|échec|échou|erreur|bloqu|problème|cassé|lent(e|eur)
 def _habits(conn, target: str, readable: list[str]) -> list[dict]:
     """What recurs, counted by code from the computed flows (the model never counts): where he goes, when he works, whom he
     talks with, over eight weeks; and what he says of his routines."""
+    from . import privacy
     from .flows import tz
     out, z = [], str(tz())
     for sql, text in (
         ("""select pl.canonical_name what, count(*) n, count(distinct (d.valid_from at time zone %(z)s)::date) days,
                    mode() within group (order by extract(hour from d.valid_from at time zone %(z)s)) h,
                    count(*) filter (where extract(isodow from d.valid_from at time zone %(z)s) >= 6) we,
-                   array_agg(d.item_id::text order by d.valid_from desc) ids, max(d.valid_from) at, max(d.privacy_class) cls
+                   array_agg(d.item_id::text order by d.valid_from desc) ids, max(d.valid_from) at, array_agg(distinct d.privacy_class) cls
             from core.derived_items d join core.entities pl on pl.entity_id = (d.attributes->>'place_id')::uuid
-            where d.derived_by = 'flows.visits' and d.status = 'derived' and d.valid_from > now() - interval '56 days'
+            where d.derived_by = 'flows.visits' and d.status = 'derived' and (d.valid_from at time zone %(z)s)::date > (now() at time zone %(z)s)::date - 56
             group by 1 having count(distinct (d.valid_from at time zone %(z)s)::date) >= 3 order by 3 desc limit 12""",
          "visites à « {what} » : {n} en {days} jours distincts sur 8 semaines, arrivée le plus souvent vers {h:.0f} h, {we} le week-end"),
-        ("""select to_char(d.valid_from at time zone %(z)s, 'ID') what, count(distinct d.attributes->>'day') days,
+        ("""select to_char(d.valid_from at time zone %(z)s, 'ID') what, count(distinct (d.valid_from at time zone %(z)s)::date) days,
                    sum((d.attributes->>'owner_messages')::int) n,
-                   percentile_cont(0.5) within group (order by extract(hour from d.valid_from at time zone %(z)s)) h,
-                   percentile_cont(0.5) within group (order by extract(hour from (d.attributes->>'end')::timestamptz at time zone %(z)s)) we,
-                   array_agg(d.item_id::text order by d.valid_from desc) ids, max(d.valid_from) at, max(d.privacy_class) cls
+                   mode() within group (order by extract(hour from d.valid_from at time zone %(z)s)) h, 0 we,
+                   array_agg(d.item_id::text order by d.valid_from desc) ids, max(d.valid_from) at, array_agg(distinct d.privacy_class) cls
             from core.derived_items d where d.derived_by = 'flows.work_sessions' and d.status = 'derived'
-              and d.valid_from > now() - interval '56 days' group by 1 order by 1""",
-         "travail avec W.Alter, jour de semaine n° {what} (1 = lundi) : {days} jours sur 8, {n} messages, début médian {h:.0f} h, fin médiane {we:.0f} h"),
+              and (d.valid_from at time zone %(z)s)::date > (now() at time zone %(z)s)::date - 56 group by 1 order by 1""",
+         "travail avec W.Alter, jour de semaine n° {what} (1 = lundi) : {days} jours sur 8, {n} messages, séances commencées le plus souvent vers {h:.0f} h"),
         ("""select x.canonical_name what, count(distinct (d.valid_from at time zone %(z)s)::date) days,
                    sum((d.attributes->>'messages')::int) n,
                    mode() within group (order by extract(hour from d.valid_from at time zone %(z)s)) h, 0 we,
-                   array_agg(d.item_id::text order by d.valid_from desc) ids, max(d.valid_from) at, max(d.privacy_class) cls
+                   array_agg(d.item_id::text order by d.valid_from desc) ids, max(d.valid_from) at, array_agg(distinct d.privacy_class) cls
             from core.derived_items d, jsonb_array_elements_text(d.attributes->'participants') p join core.entities x on x.entity_id = p::uuid
-            where d.derived_by = 'flows.conversations' and d.status = 'derived' and d.valid_from > now() - interval '56 days'
+            where d.derived_by = 'flows.conversations' and d.status = 'derived' and (d.valid_from at time zone %(z)s)::date > (now() at time zone %(z)s)::date - 56
               and coalesce(d.attributes->>'chat_type', 'single') <> 'group' and (d.attributes->>'owner_messages')::int > 0
             group by 1 having count(distinct (d.valid_from at time zone %(z)s)::date) >= 4 order by 2 desc limit 12""",
          "échanges directs avec {what} : {days} jours distincts sur 8 semaines, {n} messages, le plus souvent vers {h:.0f} h")):
         for r in conn.execute(sql, {"z": z}).fetchall():
+            r["cls"] = privacy.strictest(*r["cls"])
             if r["cls"] in readable:
                 out.append({"ref": "derived", "id": r["ids"][0], "more": r["ids"][1:12], "at": r["at"], "seen": r["at"],
                             "kind": "comptage", "cls": r["cls"], "who": "mesuré", "text": text.format(**r), "events": [],
