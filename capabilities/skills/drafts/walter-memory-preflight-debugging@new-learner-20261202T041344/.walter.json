@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-02T04:13:44.510355+00:00",
+ "description": "Use when tracing a Walter Telegram turn that missed or misused memory, diagnosing context preflight latency, or verifying a Walter Memory fix on Monsieur's VM.",
+ "domain": "waltervmoperations",
+ "kind": "new",
+ "reason": "This session established a reusable VM-side incident procedure not covered by the chat archive or workflow skills: correlate turn logs with intake, payload, and preflight traces; separate transport-marker false positives from deadline misses; and verify an authorized fix with baseline tests and a real preflight replay. The replay completed in 1.4–2.4 s against a 7 s budget, three test failures reproduced on the pre-change baseline, and the health check exposed the pitfall of treating database dumps as JSON snapshots. [session claude_code/vm/6bf4521b-835d-4382-9a34-24c81169e79d]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/6bf4521b-835d-4382-9a34-24c81169e79d",
+ "target": "walter-memory-preflight-debugging"
+}
