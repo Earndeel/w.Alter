@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-02T04:13:08.044030+00:00",
+ "description": "Use when committing W.Alter changes from a dirty checkout shared with another session, especially when both sessions edit the same file.",
+ "domain": "git",
+ "kind": "new",
+ "reason": "This recurs when multiple W.Alter sessions edit the same repos. The Telegram session reconstructed the saved dirty baseline, applied only its delta to a detached clean worktree, tested there, and checked remaining hunks against the baseline. It also caught a separate failure: staging DECISIONS.md wholesale had included another session's entries, so the commit had to be rebuilt from the committed copy. [session claude_code/vm/8bea869e-7242-4f6f-9942-58a02696506a]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/8bea869e-7242-4f6f-9942-58a02696506a",
+ "target": "isolate-commit-in-shared-worktree"
+}
