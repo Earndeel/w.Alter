@@ -1,149 +1,11 @@
-"""P4 — identities → entities (deterministic), group membership graph, Kardex V1 relationship baselines and
-communication deviations (L0, no LLM), and the fast person card (§24).
-
-Merge only on strong signals (same phone / e-mail, Kardex contact ↔ its Beeper chat, Monsieur's own accounts,
-W.Alter's own accounts). Name-only matches are proposed (core.identity_links status 'proposed'), never merged.
+"""Group membership graph, Kardex V1 relationship baselines and communication deviations (L0, no LLM), and the fast
+person card (§24). Who is who (accounts → entities, merges) is Memory's: entities.py.
 """
 from __future__ import annotations
-
-import re
-from collections import Counter, defaultdict
 
 from .db import connection
 
 VERSION = "social-1"
-WA_PHONE = re.compile(r"^@whatsapp_(\d{8,15}):")
-RAW_ID_NAME = re.compile(r"^@[\w.-]+:[\w.-]+$")
-
-
-def _norm_phone(p: str) -> str | None:
-    d = re.sub(r"\D", "", p or "")
-    return f"+{d}" if 8 <= len(d) <= 15 else None
-
-
-def _good_name(n: str | None) -> str | None:
-    if not n or RAW_ID_NAME.match(n) or n.startswith("+") and n[1:].isdigit():
-        return None
-    return n.strip()
-
-
-class UF:
-    def __init__(self):
-        self.p = {}
-
-    def find(self, x):
-        self.p.setdefault(x, x)
-        while self.p[x] != x:
-            self.p[x] = self.p[self.p[x]]
-            x = self.p[x]
-        return x
-
-    def union(self, a, b):
-        self.p[self.find(a)] = self.find(b)
-
-
-def resolve_identities() -> dict:
-    with connection() as conn:
-        ids = conn.execute("""select identity_id::text, source, account, external_id, display_name, phones, emails, is_self,
-                                     coalesce(attributes->>'author', 'human') author
-                              from core.source_identities""").fetchall()
-        uf, by_key = UF(), defaultdict(list)
-        method: dict[str, str] = {}
-        for i in ids:
-            uf.find(i["identity_id"])
-            keys = {f"phone:{p}" for p in map(_norm_phone, i["phones"] or []) if p}
-            m = WA_PHONE.match(i["external_id"] or "")
-            if m:
-                keys.add(f"phone:+{m.group(1)}")
-            keys |= {f"email:{e.lower()}" for e in i["emails"] or []}
-            if i["is_self"]:
-                keys.add("self:monsieur")
-            if i["author"] == "walter":          # W.Alter on any runtime or network (authors.py, 27/11)
-                keys.add("self:walter")
-            for k in keys:
-                by_key[k].append(i["identity_id"])
-        for k, members in by_key.items():
-            for other in members[1:]:
-                uf.union(members[0], other)
-                method[other] = method[members[0]] = k.split(":")[0]
-        # Kardex contact ↔ the counterpart of its mapped Beeper chat (kardex.channels.platform_id = chat id)
-        pairs = conn.execute("""
-            select distinct ki.identity_id::text a, e.actor_identity_id::text b
-            from kardex.channels ch
-            join core.source_identities ki on ki.source = 'kardex_legacy' and ki.external_id = 'kardex_contact:' || ch.contact_id
-            join core.events e on e.source = 'beeper' and e.thread_id = ch.platform_id
-                               and e.event_type = 'message.received' and (e.payload->'chat'->>'type') = 'single'
-            where ch.platform_id is not null""").fetchall()
-        for p in pairs:
-            uf.union(p["a"], p["b"]); method[p["a"]] = method[p["b"]] = "kardex_channel"
-        clusters = defaultdict(list)
-        for i in ids:
-            clusters[uf.find(i["identity_id"])].append(i)
-        created = linked = 0
-        existing = {r["identity_id"]: r["entity_id"] for r in conn.execute(
-            "select identity_id::text, entity_id::text from core.identity_links where status = 'confirmed'").fetchall()}
-        for members in clusters.values():
-            ent = next((existing[m["identity_id"]] for m in members if m["identity_id"] in existing), None)
-            names = Counter(n for n in (_good_name(m["display_name"]) for m in members) if n)
-            is_self = any(m["is_self"] for m in members)
-            is_walter = any(m["author"] == "walter" for m in members)
-            kinds = {m["author"] for m in members}
-            phones = [p for m in members for p in ([f"+{WA_PHONE.match(m['external_id']).group(1)}"]
-                                                   if WA_PHONE.match(m["external_id"] or "") else []) + list(m["phones"] or [])]
-            name = ("Monsieur" if is_self else "W.Alter" if is_walter else
-                    names.most_common(1)[0][0] if names else phones[0] if phones else members[0]["external_id"])
-            # an entry stands for a person unless none of its identities is human: W.Alter and other agents → agent,
-            # bots → bot, network and automatic accounts → service
-            etype = ("agent" if is_walter or kinds <= {"agent", "walter"} else "bot" if kinds == {"bot"} else
-                     "service" if kinds == {"service"} else "agent" if "human" not in kinds and not is_self else "person")
-            if ent is None:
-                ent = conn.execute("""insert into core.entities (entity_type, canonical_name, aliases, attributes)
-                                      values (%s, %s, %s, %s) returning entity_id::text""",
-                                   (etype, name, sorted(set(names) - {name}),
-                                    '{"is_self": true}' if is_self else '{}')).fetchone()["entity_id"]
-                created += 1
-            else:
-                conn.execute("""update core.entities set
-                                    aliases = coalesce((select array_agg(distinct a) from unnest(aliases || %s::text[]) a), '{}'),
-                                    canonical_name = case when canonical_name ~ '^@' then %s else canonical_name end,
-                                    updated_at = now() where entity_id = %s""", (sorted(set(names)), name, ent))
-            for m in members:
-                if m["identity_id"] not in existing:
-                    how = method.get(m["identity_id"], "single_identity")
-                    conn.execute("""insert into core.identity_links (identity_id, entity_id, status, confidence, method, provenance)
-                                    values (%s, %s, 'confirmed', %s, %s, %s) on conflict do nothing""",
-                                 (m["identity_id"], ent, 1.0 if how != "single_identity" else 0.9, how,
-                                  '{"processor": "%s"}' % VERSION))
-                    linked += 1
-        # a person entry none of whose identities is human (made before the author's nature was known): its type follows
-        # the nature — no event is rewritten, the entry, its links and its history stay
-        retyped = conn.execute("""
-            with k as (select l.entity_id, array_agg(distinct coalesce(si.attributes->>'author', 'human')) kinds,
-                              bool_or(si.is_self) self
-                       from core.identity_links l join core.source_identities si using (identity_id)
-                       where l.status = 'confirmed' group by 1)
-            update core.entities en set updated_at = now(), entity_type =
-                case when k.kinds <@ array['walter', 'agent'] then 'agent' when k.kinds = array['service'] then 'service'
-                     else 'bot' end
-            from k where k.entity_id = en.entity_id and en.entity_type = 'person' and not k.self
-                     and not ('human' = any(k.kinds))""").rowcount
-        # Kardex contacts ↔ entities
-        conn.execute("""update core.entities en set kardex_contact_id = substr(si.external_id, 16)::int
-                        from core.source_identities si join core.identity_links l on l.identity_id = si.identity_id
-                        where si.source = 'kardex_legacy' and si.external_id like 'kardex_contact:%%'
-                          and l.entity_id = en.entity_id and en.kardex_contact_id is null""")
-        conn.execute("""update core.entities set kardex_contact_id = 0 where (attributes->>'is_self')::boolean and kardex_contact_id is null""")
-        # name-only matches across different entities → proposals for Monsieur, never merges
-        proposals = conn.execute("""
-            insert into core.identity_links (identity_id, entity_id, status, confidence, method, provenance)
-            select l2.identity_id, e1.entity_id, 'proposed', 0.4, 'name_match', '{"rule": "same display name, other network"}'
-            from core.entities e1 join core.entities e2 on lower(e1.canonical_name) = lower(e2.canonical_name)
-                 and e1.entity_id < e2.entity_id and e1.entity_type = 'person' and e2.entity_type = 'person'
-                 and length(e1.canonical_name) >= 4 and e1.canonical_name !~ '^@'
-            join core.identity_links l2 on l2.entity_id = e2.entity_id and l2.status = 'confirmed'
-            on conflict do nothing""").rowcount
-    return {"identities": len(ids), "clusters": len(clusters), "entities_created": created, "links": linked,
-            "retyped": retyped, "name_proposals": proposals}
 
 
 def sync_groups() -> dict:
@@ -154,14 +16,17 @@ def sync_groups() -> dict:
                    min(e.occurred_at) first, max(e.occurred_at) last
             from core.events e where e.source = 'beeper' and e.payload->'chat'->>'type' = 'group'
             group by e.thread_id""").fetchall()
-        n_rel = 0
+        from . import entities
+        gate, n_rel = entities.gate(conn), 0
         for g in groups:
             ent = conn.execute("""select entity_id from core.entities where entity_type = 'group' and attributes->>'thread_id' = %s""",
                                (g["thread_id"],)).fetchone()
             if not ent:
-                ent = conn.execute("""insert into core.entities (entity_type, canonical_name, attributes)
-                                      values ('group', %s, jsonb_build_object('thread_id', %s::text, 'network', %s::text))
-                                      returning entity_id""", (g["title"] or g["thread_id"], g["thread_id"], g["network"])).fetchone()
+                # a group seen is not yet part of the owner's world: entities.relevance wakes it when he writes there
+                ent = {"entity_id": gate.add("entities", {"entity_type": "group", "canonical_name": g["title"] or g["thread_id"],
+                                                          "attributes": {"thread_id": g["thread_id"], "network": g["network"],
+                                                                         "origin": "account"}, "status": "inactive"},
+                                             key="entity:create", verdict="new", decided_by="deterministic:observed_group")}
             n_rel += conn.execute("""
                 insert into core.relationships (subject_id, predicate, object_id, valid_from, confidence, status, derived_by,
                                                 processor_version)
