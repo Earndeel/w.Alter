@@ -107,7 +107,7 @@ def _index() -> dict:
     with connection() as conn:
         rows = conn.execute("""
             select e.entity_id::text id, e.entity_type type, e.canonical_name name, e.aliases, e.status = 'active' as active,
-                   e.attributes->'qualification'->>'nature' nature, e.attributes->>'project_key' project_key,
+                   e.attributes->'qualification'->>'nature' nature, e.attributes->>'project_key' project_key, e.attributes->>'named_by' named_by,
                    e.privacy_class, e.created_at, coalesce(b.messages, 0) messages, b.last_contact
             from core.entities e left join kardex.relationship_baselines b
               on b.entity_id = e.entity_id and b.window_name = 'all'
@@ -342,13 +342,17 @@ def _role_candidates(conn, role: str, qualifier: str | None) -> dict[str, tuple[
         score = min(0.9, 0.55 + 0.08 * math.log2(1 + r["n"]) + (0.2 if r["q"] else 0))
         out[r["id"]] = (round(score, 3), f"rôle « {role} » dans {r['n']} connaissance(s)"
                         + (f", « {qualifier} » dans {r['q']}" if r["q"] else ""))
+    from . import entities
     if stems:      # the projects the qualifier names, and who they involve
         for r in conn.execute("""
-                select r.object_id::text id, count(distinct p.entity_id) n, min(p.canonical_name) project
-                from core.entities p join core.relationships r on r.subject_id = p.entity_id and r.predicate = 'involves'
-                  and r.status = 'derived'
+                select x.entity_id::text id, count(distinct p.entity_id) n, min(p.canonical_name) project
+                from core.entities p
+                join core.relationships r on p.entity_id in (r.subject_id, r.object_id) and r.predicate = any(%s)
+                  and r.status = 'derived' and r.valid_to is null
+                join core.entities x on x.entity_id = case when r.subject_id = p.entity_id then r.object_id else r.subject_id end
+                  and x.entity_type = 'person' and x.status <> 'merged'
                 where p.entity_type = 'project' and p.status = 'active' and lower(unaccent(p.canonical_name)) ~ %s
-                group by 1""", ("|".join(stems),)).fetchall():
+                group by 1""", (list(entities.ASSOCIATED), "|".join(stems))).fetchall():
             score = min(0.9, 0.6 + 0.05 * r["n"])
             prev = out.get(r["id"])
             out[r["id"]] = (round(min(1.0, max(score, prev[0]) + 0.1) if prev else score, 3),
@@ -394,12 +398,10 @@ def describe(conn, entity_id: str, now: datetime | None = None) -> str:
         roles = [k for k, n in roles if n][:2]
         if roles:
             bits.append("rôle connu : " + ", ".join(roles))
-    projects = [x["canonical_name"] for x in conn.execute(
-        """select p.canonical_name from core.relationships r join core.entities p on p.entity_id = r.subject_id
-           where r.object_id = %s and r.predicate = 'involves' and r.status = 'derived'
-           order by (r.attributes->>'n')::int desc nulls last limit 3""", (entity_id,)).fetchall()]
-    if projects:
-        bits.append("projets : " + ", ".join(projects))
+    from . import entities
+    tied = entities.related_names(conn, entity_id, PROJECT_TYPES if r["type"] == "person" else ("person",))
+    if tied:
+        bits.append(("projets : " if r["type"] == "person" else "avec : ") + ", ".join(tied))
     line = " ; ".join(bits)
     _DESC[entity_id] = (time.time(), line)
     return line

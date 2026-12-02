@@ -109,9 +109,11 @@ def main(argv=None) -> None:
                                               "reconcile, seed (record decisions taken before the ledger)")
     asm.add_argument("action", choices=["status", "step", "reconcile", "seed"])
     asm.add_argument("--hours", type=int, default=24)
-    cs = sub.add_parser("consolidate", help="P1.2 views rebuilt from current V1 knowledge (shadow): build, tick, expire, reconsolidate, show")
-    cs.add_argument("action", choices=["build", "tick", "expire", "reconsolidate", "show"]); cs.add_argument("--subject")
-    cs.add_argument("--depth", default="overview"); cs.add_argument("--variant", default="cloud"); cs.add_argument("--force", action="store_true")
+    cs = sub.add_parser("consolidate", help="what Memory understands (understanding.py): list, show, understand one key "
+                        "(entity:<id>, relation:<id>+<id>, preference:owner…), tick (universal rules, stock), expire")
+    cs.add_argument("action", choices=["list", "show", "understand", "tick", "expire"]); cs.add_argument("key", nargs="?")
+    cs.add_argument("--depth", default="overview"); cs.add_argument("--force", action="store_true")
+    cs.add_argument("--dry", action="store_true"); cs.add_argument("--tag", default=None)
     gn = sub.add_parser("generations", help="memory generations g0 (pre-V1) / g1 (V1): status, preview, switch, rollback")
     gn.add_argument("action", choices=["status", "preview", "switch", "rollback"]); gn.add_argument("--query", action="append")
     gn.add_argument("--to", default="g1"); gn.add_argument("--confirm", action="store_true"); gn.add_argument("--note", default="")
@@ -149,11 +151,9 @@ def main(argv=None) -> None:
     lg.add_argument("--cloud-safe", action="store_true", help="hide local_only, pseudonymise redacted_cloud")
     lg.add_argument("--json", action="store_true")
     lg.add_argument("--ref", help="timeline/get: a logs_search ref ('session#seq' or 'log:session#seq')")
-    vw = sub.add_parser("views", help="Memory Views (lot 3): attach exchanges to subjects, read a view at a depth")
-    vw.add_argument("action", choices=["run", "read", "board", "stats", "find"])
-    vw.add_argument("key", nargs="?", default="", help="read: a view key (subject:…)")
-    vw.add_argument("--since", help="run: ISO time to start from (else the cursor)"); vw.add_argument("--until")
-    vw.add_argument("--limit", type=int, default=500); vw.add_argument("--dry", action="store_true")
+    vw = sub.add_parser("views", help="Memory views: read one at a depth, list a domain, find the closest")
+    vw.add_argument("action", choices=["read", "board", "stats", "find"])
+    vw.add_argument("key", nargs="?", default="", help="read: a view key (entity:…, habit:owner, episode:…, period:…)")
     vw.add_argument("--depth", default="overview"); vw.add_argument("--domain"); vw.add_argument("--horizon")
     vw.add_argument("--max-tokens", type=int, default=800); vw.add_argument("--json", action="store_true")
     vw.add_argument("--query", default="", help="find: the V1 views closest to these words (subjects, episodes, periods)")
@@ -173,8 +173,8 @@ def main(argv=None) -> None:
     ds = sub.add_parser("disclosure", help="P1.7: may this outgoing message leave? allow | ask | block, with reasons")
     ds.add_argument("action", choices=["check"]); ds.add_argument("--to", default=None); ds.add_argument("--text", default=None)
     ds.add_argument("--channel", default="cli"); ds.add_argument("--no-model", action="store_true")
-    ep2 = sub.add_parser("organic", help="P1.3-P1.6: entities, flows, episodes, periods (seed, link, flows, plans, episodes, periods, period)")
-    ep2.add_argument("action", choices=["seed", "link", "flows", "plans", "episodes", "periods", "period", "kardex"])
+    ep2 = sub.add_parser("organic", help="P1.3-P1.6: entities, flows, episodes, periods (seed, flows, plans, episodes, periods, period)")
+    ep2.add_argument("action", choices=["seed", "flows", "plans", "episodes", "periods", "period"])
     ep2.add_argument("--days", type=int, default=7); ep2.add_argument("--kind", default="day", choices=["day", "week", "month"])
     ep2.add_argument("--date", default=None); ep2.add_argument("--limit", type=int, default=None)
     mg = sub.add_parser("migrate", help="apply this module's migrations in order and record them (status, baseline)")
@@ -389,20 +389,19 @@ def main(argv=None) -> None:
         else:
             _print(episodic.seed_ledger())
     elif a.cmd == "consolidate":
-        from . import consolidate, views
-        if a.action in ("build", "reconsolidate", "show") and not a.subject:
-            p.error(f"consolidate {a.action} needs --subject")
-        if a.action == "build":
-            _print(consolidate.build_subject(a.subject, force=a.force))
+        from . import consolidate, understanding, views
+        if a.action in ("show", "understand") and not a.key:
+            p.error(f"consolidate {a.action} needs a key")
+        if a.action == "list":
+            _print(understanding.listing())
+        elif a.action == "understand":
+            _print(understanding.understand(a.key, force=a.force, dry_run=a.dry, tag=a.tag))
         elif a.action == "tick":
             _print(consolidate.tick())
         elif a.action == "expire":
             _print(consolidate.expire())
-        elif a.action == "reconsolidate":
-            _print(consolidate.reconsolidate(a.subject))
         else:
-            r = views.read({"depth": a.depth, "key": consolidate.key_for(a.subject, a.variant), "shadow": True,
-                            "privacy": "local_only" if a.variant == "local" else "cloud_allowed", "max_tokens": 6000})
+            r = views.read({"depth": a.depth, "key": a.key, "shadow": True, "privacy": "local_only", "max_tokens": 6000})
             print(r.get("content") or r)
     elif a.cmd == "generations":
         from . import generations
@@ -637,11 +636,7 @@ def main(argv=None) -> None:
             raise SystemExit(1)
     elif a.cmd == "views":
         from . import views
-        from datetime import datetime as _dt
-        if a.action == "run":
-            res = views.run(since=_dt.fromisoformat(a.since) if a.since else None,
-                            until=_dt.fromisoformat(a.until) if a.until else None, limit=a.limit, dry=a.dry)
-        elif a.action == "read" and (a.key or "").startswith("derived:"):
+        if a.action == "read" and (a.key or "").startswith("derived:"):
             res = views.read_derived(a.key.partition(":")[2], privacy="local_only" if a.local else "cloud_allowed")
         elif a.action == "read":
             res = views.read({"depth": a.depth, "key": a.key or None, "domain": a.domain, "horizon": a.horizon,
@@ -658,9 +653,8 @@ def main(argv=None) -> None:
         else:
             with connection() as conn:
                 res = {r["k"]: r["n"] for r in conn.execute(
-                    """select 'views' k, count(*) n from views.view union all select 'members', count(*) from views.member
-                       union all select 'versions', count(*) from views.version""").fetchall()}
-        if a.json or a.action in ("run", "stats") or "error" in res:
+                    """select 'views' k, count(*) n from views.view union all select 'versions', count(*) from views.version""").fetchall()}
+        if a.json or a.action == "stats" or "error" in res:
             print(json.dumps(res, default=str, ensure_ascii=False, indent=1))
         else:
             print(res.get("content") or json.dumps(res, default=str, ensure_ascii=False, indent=1))
@@ -681,12 +675,6 @@ def main(argv=None) -> None:
         if a.action == "seed":
             from . import entities
             _print(entities.seed())
-        elif a.action == "link":
-            from . import entities
-            st = entities.link_items()
-            st["involves"] = entities.involve()
-            st["project_ids"] = len(st["project_ids"])
-            _print(st)
         elif a.action == "flows":
             from . import flows
             _print(flows.tick(since))
@@ -699,12 +687,6 @@ def main(argv=None) -> None:
         elif a.action == "periods":
             from . import periods
             _print(periods.tick(days=a.days))
-        elif a.action == "kardex":
-            from . import kardex_enrich
-            r = kardex_enrich.run(a.limit)
-            _print({k: v for k, v in r.items() if k != "results"} | {"per_contact": [
-                {k: v for k, v in x.items() if k in ("messages", "claims", "reused", "rejected", "skipped", "error")}
-                for x in r["results"]]})
         else:
             from . import periods
             _print(periods.build(a.kind, _d.fromisoformat(a.date) if a.date else _dt.now(_tz.utc).date(), force=True))

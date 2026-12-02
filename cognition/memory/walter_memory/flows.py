@@ -449,17 +449,16 @@ def work_sessions(since: datetime | None = None, until: datetime | None = None,
             owner = [m for m in msgs if m["event_type"] == "message.sent"]
             if not owner:
                 continue
-            subj = conn.execute("""select v.view_key, coalesce(g.title, v.title) title from views.member m
-                                   join views.view v on v.view_key = m.view_key
-                                   left join views.view g on g.view_key = 'g1:' || v.view_key
-                                   where m.session_id like %s group by 1, 2 order by count(*) desc limit 1""",
-                                (f"{src}/%/{th}",)).fetchone()
+            from . import entities
+            d0 = datetime.combine(day, datetime.min.time(), z)
+            subj = entities.about_thread(conn, src, th, since=d0, until=d0 + timedelta(days=1), least=1) \
+                or entities.about_thread(conn, src, th)
             cls = privacy.strictest(*(m["privacy_class"] for m in msgs))
             first, last = msgs[0]["occurred_at"], msgs[-1]["occurred_at"]
             content = (f"Travail avec W.Alter ({src}) {_span(first, last, z)} : {len(owner)} messages de Monsieur"
-                       + (f", sujet « {subj['title']} »" if subj and subj["title"] else ""))
+                       + (f", sujet « {subj['name']} »" if subj else ""))
             attrs = {"start": first, "end": last, "source": src, "thread": th, "day": str(day),
-                     "owner_messages": len(owner), "messages": len(msgs), "subject": subj["view_key"] if subj else None,
+                     "owner_messages": len(owner), "messages": len(msgs), "subject": f"entity:{subj['id']}" if subj else None,
                      "tz": str(z)}
             _upsert(conn, kind="work_session", builder="flows.work_sessions", ref=f"work:{src}:{th}:{day}",
                     content=content, attributes=attrs, event_ids=[m["event_id"] for m in owner][:200],

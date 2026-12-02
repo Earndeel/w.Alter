@@ -49,11 +49,17 @@ SUBJECT_GUESS, GUESS_MARGIN = 0.5, 0.1   # a new session's first message: its su
 
 
 def _guess_subject(conn, message: str, at) -> dict | None:
-    """The subject a session not attached yet most likely continues (another runtime picking up the work): the
-    closest active subject by local embedding, only when it is clearly closer than the next one. No model call."""
-    from . import views
+    """The project a new session's first message most likely continues (another runtime picking up the work): the
+    only one it names, else the closest understanding by local embedding, clearly closer than the next. No model call."""
+    from . import entities, views
     from .search import embed
-    rows = views.candidates(conn, {"message": message, "at": at or datetime.now(timezone.utc)}, embed)
+    named = [x["entity_id"] for x in entities.anchors(message) if x["type"] == "project"]
+    if len(named) == 1:
+        e = conn.execute("""select canonical_name from core.entities where entity_id = %s
+                              and coalesce(attributes->>'kind', '') <> 'umbrella'""", (named[0],)).fetchone()
+        if e:
+            return {"key": f"subject:{named[0]}", "title": e["canonical_name"], "similarity": 1.0}
+    rows = views.candidates(conn, message, at or datetime.now(timezone.utc), embed)
     if not rows or rows[0]["sim"] < SUBJECT_GUESS or (len(rows) > 1 and rows[0]["sim"] - rows[1]["sim"] < GUESS_MARGIN):
         return None
     return {"key": rows[0]["view_key"], "title": rows[0]["title"], "similarity": round(float(rows[0]["sim"]), 3)}
@@ -61,30 +67,22 @@ def _guess_subject(conn, message: str, at) -> dict | None:
 
 def _threads(conn, source: str, thread_id: str, subject: bool, message: str = "", at=None,
              guess: dict | None = None) -> list[tuple[str, str]]:
-    """This thread, plus the threads of other sessions attached to the same subject view recently (or to the subject
-    a not-yet-attached session's message most likely continues: `guess` receives it)."""
+    """This thread, plus the other conversations about the same project lately (the project its own knowledge is mostly
+    about, or — a session that taught nothing yet — the one its message most likely continues: `guess` receives it)."""
     out = [(source, thread_id)]
     if not subject:
         return out
-    attached = conn.execute("select 1 from views.member where session_id like %s and view_key is not null limit 1",
-                            (f"%/{thread_id}",)).fetchone()
-    if not attached and message.strip():
+    from . import entities
+    own = entities.about_thread(conn, source, thread_id)
+    eid = own["id"] if own else None
+    if not own and message.strip():
         g = _guess_subject(conn, message, at)
         if g:
             if guess is not None:
                 guess.update(g)
-            rows = conn.execute("""select distinct split_part(session_id, '/', 1) as source,
-                                          split_part(session_id, '/', 3) as thread_id
-                                   from views.member where view_key = %s and occurred_at > now() - %s""",
-                                (g["key"], SUBJECT_WINDOW)).fetchall()
-            out += [(r["source"], r["thread_id"]) for r in rows if r["thread_id"]]
-        return list(dict.fromkeys(out))
-    rows = conn.execute("""
-        select distinct split_part(m2.session_id, '/', 1) as source, split_part(m2.session_id, '/', 3) as thread_id
-        from views.member m1 join views.member m2 on m2.view_key = m1.view_key
-        where m1.session_id like %s and m2.occurred_at > now() - %s and m2.session_id <> m1.session_id""",
-                        (f"%/{thread_id}", SUBJECT_WINDOW)).fetchall()
-    out += [(r["source"], r["thread_id"]) for r in rows if r["thread_id"]]
+            eid = g["key"].partition(":")[2]
+    if eid:
+        out += entities.threads_about(conn, eid, SUBJECT_WINDOW)
     return list(dict.fromkeys(out))
 
 
