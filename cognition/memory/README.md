@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Rôle** | Walter Memory : événements et objets canoniques, leur provenance, les connaissances dérivées, Kardex et l'index de recherche. Héberge aussi le bus Walter et walter-logs. |
+| **Rôle** | Walter Memory : événements et objets canoniques, leur provenance, les connaissances dérivées, leur compréhension (dont la lecture par entité, le Kardex) et l'index de recherche. Héberge aussi le bus Walter et walter-logs. |
 | **Propriétaire** | walter-memory (`/walter/cognition/memory`). |
 | **État** | **active** (constat du 09/11/2026) : `walter-memory-gateway` (:8890), `walter-logs-watch`, timers des connecteurs ; génération g0 active, g1 lue aussi. Nettoyage : phases 0, 1 et 2 faites le 09/11/2026 ([docs/NETTOYAGE-2026-11.md](docs/NETTOYAGE-2026-11.md)). |
 | **Ne fait pas** | Garder les octets bruts (Raw Vault, [vault/](vault/README.md)) ; choisir un modèle (Router) ; décider ce qui entre dans le contexte (Context) ; recopier l'exécution des agents dans `core.events` (elle vit dans `walter_logs` ; `tool.called`/`skill.used` sont des types retirés, refusés à l'écriture — `walter_memory/observability.py`). |
@@ -26,13 +26,15 @@ Walter Memory core (spec and decisions: `/walter/docs/` — ARCHITECTURE, DECISI
   against the day the message was received. `context.resolve_people` / `people_cards`: names read in a message → one
   person (exact name, alias or unique first name among people with ≥ 20 messages) or « N people carry this name »,
   never the candidates. Readings are never written as memory by themselves.
-- **Kardex organique** (02/12/2026, `docs/KARDEX-ORGANIQUE.md`): `resolve.py` (references of a message → candidates of
-  every type by exact name, first name, approximate spelling, sound key, role, description, previous exchange →
-  certain / probable / ambiguous / impossible; never writes an identity), signals `entity_ref` / `entity_needs` in
-  `manifest/decisions.json`, `understanding.py` (`view(entity, needs)`: a view by dimensions instead of a fixed card;
-  `consolidate(entity)`: the entity's analysis, kind `understanding`, every point citing its evidence, redone by
-  significance through the assimilation queue `understanding.entity`), `style.py` (writing style measured from the
-  messages, never stored, never in the Soul), `entities.involve` (project ↔ person links `involves`, reversible).
+- **Understanding and entities** (02/12/2026, `docs/KARDEX-ORGANIQUE.md`; the Kardex is a reading of Memory, it has no
+  intelligence of its own): `resolve.py` (one resolver for messages, extraction and old knowledge: exact name, first
+  name, approximate spelling, sound key, role, description, previous exchange → certain / probable / ambiguous /
+  impossible), `entities.py` (qualification of an entity: nature, then standing; `link_stock` links old knowledge),
+  `understanding.py` (ONE mechanism for entities, relations, habits, preferences, behaviour, objectives, decisions,
+  problems: `understand(key)`, every point citing its evidence, through the queue `memory.understanding`;
+  `view(entity, needs)` composes what a reader asks), signals `entity_ref` / `entity_needs` in
+  `manifest/decisions.json`, `style.py` (measured, never stored). Links and points are written through the knowledge
+  gate: tagged and reversible.
 - `tests/` — `venv/bin/python -m pytest -q tests/`.
 
 - `ops/` — authoritative offsite backup/restore and maintenance scripts; installed entrypoints are symlinks.
