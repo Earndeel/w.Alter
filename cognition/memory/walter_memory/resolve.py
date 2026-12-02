@@ -140,6 +140,11 @@ def warm() -> None:
     _index()
 
 
+def expire() -> None:
+    """The registry changed: read the names again at the next reference."""
+    _CACHE["at"] = 0.0
+
+
 # ───────────────────────────── references ─────────────────────────────
 def references(message: str) -> list[dict]:
     """[{text, kind: name | role, role?, qualifier?}] in the order written, at most MAX_REFS."""

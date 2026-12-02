@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from walter_memory import authors, context, events, ingestion, social
+from walter_memory import authors, context, entities, events, ingestion
 from walter_memory.db import connection
 
 NOW = datetime.now(timezone.utc)
@@ -94,7 +94,7 @@ def test_person_entries_of_non_humans_take_their_nature():
                               returning entity_id""", (f"bot {tag}",)).fetchone()["entity_id"]
         conn.execute("""insert into core.identity_links (identity_id, entity_id, status, confidence, method)
                         values (%s, %s, 'confirmed', 1, 'test')""", (ident["identity_id"], ent))
-    assert social.resolve_identities()["retyped"] >= 1
+    assert entities.reconcile_identities()["retyped"] >= 1
     with connection() as conn:
         assert conn.execute("select entity_type from core.entities where entity_id=%s", (ent,)).fetchone()["entity_type"] == "bot"
 

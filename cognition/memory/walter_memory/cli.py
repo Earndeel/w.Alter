@@ -324,9 +324,9 @@ def main(argv=None) -> None:
         from . import authors
         _print(authors.classify_all(dry_run=a.dry_run))
     elif a.cmd == "social":
-        from . import social
+        from . import entities, social
         if a.action == "refresh":
-            _print({"identities": social.resolve_identities(), "groups": social.sync_groups(),
+            _print({"identities": entities.reconcile_identities(), "groups": social.sync_groups(),
                     "baselines": social.compute_baselines(), "new_deviations": social.detect_deviations()})
         elif a.action == "person":
             found = social.find_entities(a.query or "")
