@@ -133,11 +133,11 @@ def find_entities(query: str, limit: int = 5) -> list[dict]:
                    coalesce(b.messages, 0) messages, b.last_contact
             from core.entities en
             left join kardex.relationship_baselines b on b.entity_id = en.entity_id and b.window_name = 'all'
-            where en.status = 'active' and (en.canonical_name ilike %(q)s or exists (select 1 from unnest(en.aliases) a where a ilike %(q)s)
+            where en.status <> 'merged' and (en.canonical_name ilike %(q)s or exists (select 1 from unnest(en.aliases) a where a ilike %(q)s)
                or exists (select 1 from core.identity_links l join core.source_identities si on si.identity_id = l.identity_id
                           where l.entity_id = en.entity_id and l.status = 'confirmed'
                             and (si.display_name ilike %(q)s or si.handles::text ilike %(q)s or %(raw)s = any(si.phones))))
-            order by coalesce(b.messages, 0) desc limit %(n)s""", {"q": f"%{query}%", "raw": query, "n": limit}).fetchall()
+            order by en.status = 'active' desc, coalesce(b.messages, 0) desc limit %(n)s""", {"q": f"%{query}%", "raw": query, "n": limit}).fetchall()
 
 
 def conversations(conn, entity_id: str, allowed: list[str], limit: int = 8) -> list[dict]:

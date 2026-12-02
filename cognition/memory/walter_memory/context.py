@@ -112,7 +112,6 @@ def _me_hint(message: str) -> bool:
 
 
 STATE_SHARE = 0.6                 # of the knowledge budget, when the caller sets no explicit "state" budget
-_names_cache: tuple[float, list[tuple[str, str]]] | None = None
 
 
 def _window(text: str, query: str, n: int = RECORD_CHARS) -> str:
@@ -146,18 +145,8 @@ def _clip(lines: list[str], budget: int) -> tuple[str, int]:
 
 def _known_people() -> list[tuple[str, str]]:
     """(lowercase name, entity_id) for people Monsieur actually talks with — refreshed every 10 minutes."""
-    global _names_cache
-    if _names_cache and time.time() - _names_cache[0] < 600:
-        return _names_cache[1]
-    with connection() as conn:
-        rows = conn.execute("""select distinct on (lower(n)) lower(n) n, e.entity_id::text
-                               from core.entities e join kardex.relationship_baselines b
-                                 on b.entity_id = e.entity_id and b.window_name = 'all' and b.messages >= 20
-                               cross join lateral unnest(array[e.canonical_name] || e.aliases) n
-                               where e.entity_type = 'person' and length(n) >= 3 and n !~ '^[@+]'
-                               order by lower(n), b.messages desc""").fetchall()
-    _names_cache = (time.time(), [(r["n"], r["entity_id"]) for r in rows])
-    return _names_cache[1]
+    from . import resolve
+    return resolve.talkers()
 
 
 def people_in(query: str) -> list[str]:

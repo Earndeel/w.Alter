@@ -42,7 +42,7 @@ def current(max_privacy: str = "cloud_allowed", recent_s: float = RECENT_S, conn
                               and payload ? 'lat' and payload ? 'lng'
                             order by occurred_at desc limit 1""").fetchone()
         places = c.execute("""select canonical_name, attributes from core.entities where entity_type = 'place'
-                              and status = 'active' and attributes ? 'lat' and attributes ? 'lng'""").fetchall()
+                              and status <> 'merged' and attributes ? 'lat' and attributes ? 'lng'""").fetchall()
         home = next((p for p in places if (p["attributes"] or {}).get("home")), None)
         if not last or last["lat"] is None or last["lng"] is None:
             return {"status": "absent", "home": ({k: v for k, v in _place_view(home, None).items() if k != "home"}

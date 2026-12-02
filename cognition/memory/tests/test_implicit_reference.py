@@ -5,7 +5,7 @@ window is placed at a date of its own so other tests' messages never enter it.""
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from walter_memory import context, digest, events
+from walter_memory import context, digest, events, resolve
 from walter_memory.db import connection
 
 def fresh():   # a window of its own per test (days apart): no other test's message is recent there
@@ -64,6 +64,7 @@ def test_two_recent_contacts_make_it_ambiguous_and_a_group_or_an_old_message_is_
 def test_the_previous_exchange_naming_one_person_is_certain_and_two_are_ambiguous():
     AT = fresh()
     a, b, other = contact(), contact(), contact()
+    resolve.expire()             # the registry moved: the shared name index is read again
     wrote(other, AT - timedelta(minutes=3))
     r = digest.implicit_reference("Mets une tâche pour que je le relance le 10 décembre", now=AT,
                                   previous=f"Que sais-tu de {a['name']} ?", previous_age_s=120)

@@ -108,9 +108,11 @@ def candidates(conn, name: str, limit: int = 8) -> list[dict]:
     if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f-]{4,})?", t.lower()):
         where, args = "e.entity_id::text like %s", [t.lower() + "%"]
     else:
-        where = """(lower(unaccent(e.canonical_name)) = lower(unaccent(%s)) or exists (select 1 from unnest(e.aliases) a
-                    where lower(unaccent(a)) = lower(unaccent(%s))))"""
-        args = [t, t]
+        from . import resolve as names
+        ids = [r["id"] for r in names.find(t)][:limit]
+        if not ids:
+            return []
+        where, args = "e.entity_id = any(%s::uuid[])", [ids]
     sql = f"""select e.entity_id::text, e.canonical_name, e.kardex_contact_id, coalesce(b.messages, 0) messages,
                      b.last_contact, b.channels,
                      (select array_agg(distinct si.source || '|' || coalesce(si.account, ''))
@@ -118,13 +120,9 @@ def candidates(conn, name: str, limit: int = 8) -> list[dict]:
                       where l.entity_id = e.entity_id and l.status = 'confirmed') networks
               from core.entities e left join kardex.relationship_baselines b
                 on b.entity_id = e.entity_id and b.window_name = 'all'
-              where e.entity_type = 'person' and e.status = 'active' and {where}
+              where e.entity_type = 'person' and e.status <> 'merged' and {where}
               order by coalesce(b.messages, 0) desc, e.created_at limit %s"""
     rows = conn.execute(sql, (*args, limit)).fetchall()
-    if not rows and not where.startswith("e.entity_id"):         # a first name alone: whole word in the name
-        rows = conn.execute(sql.replace(where, """(lower(unaccent(e.canonical_name)) ~ ('(^|\\s)' ||
-                  regexp_replace(lower(unaccent(%s)), '([.^$*+?()\\[\\]{}|\\\\])', '\\\\\\1', 'g') || '(\\s|$)'))"""),
-                            (t, limit)).fetchall()
     return [dict(r, networks=_networks(r["networks"])) for r in rows]
 
 

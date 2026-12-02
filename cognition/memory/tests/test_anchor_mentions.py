@@ -3,14 +3,14 @@
 Bench « préflight natif »: « Combien de fichiers .md dans /walter/docs ? » and « Utilise l'outil walter_browse … »
 were sent to the owner's memory because « walter » matched inside the path and the tool's name.
 """
-from walter_memory import entities
+from walter_memory import entities, resolve
 
 
 def _known(monkeypatch):
     aliases = [("walter", "e1", "project"), ("walter browse", "e2", "project"), ("sagora", "e3", "project"),
                ("walter router", "e4", "project")]
-    monkeypatch.setattr(entities, "_aliases", lambda: aliases)
-    monkeypatch.setattr(entities, "_ANCHOR_AT", [1e18])        # no cache refresh in the test
+    monkeypatch.setattr(resolve, "project_names", lambda: aliases)
+    monkeypatch.setattr(resolve, "get", lambda e: {"active": True})
 
 
 def names(text):
