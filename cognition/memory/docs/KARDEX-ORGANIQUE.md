@@ -80,7 +80,7 @@ vérifiées par le code ; l'ancienne analyse est remplacée (historique conserv�
 | Liens `involves` | déterministes, réversibles | 28 actifs, 5 retirés |
 | Consolidation | file `understanding.entity`, déclenchée par `due()` | 7 analyses stockées (échantillon compris) |
 | Objectifs | `runs._goal` sans marqueur de porte | 1 objectif ouvert réparé |
-| Caches tenus à jour | `digest.refresh`, boucle du service préflight (45 s) | 19 à 29 ms par tour, 90 ms toutes les 6 min ; avant/après : voir ci-dessous |
+| Caches tenus à jour | `digest.refresh`, boucle du service préflight (45 s) | 50 à 74 ms par tour de boucle, 121 ms toutes les 6 min ; message 1 d'Elie après ~7 min de silence : avant, condensé perdu (1 essai) ; après, 231 ms (première version, 1 essai) puis 107, 98 et 129 ms (version finale, 3 essais), entité reconnue à chaque fois |
 
 **Tests** : suite mémoire sur base neuve, 611 réussis et 4 échecs ; le code d'avant la mission (HEAD 07ee4b1) donne les
 **4 mêmes** échecs sur base neuve (`test_many_telemetry`, `test_backfill_dry_run`, `test_mcp_cloud_facades`,
