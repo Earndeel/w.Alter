@@ -784,7 +784,7 @@ def _bad_name(name: str, etype: str) -> str | None:
     if etype == "person" and (n in SELF_WORDS or any(re.fullmatch(rf"(?:(?:un|une|le|la|les|mon|ma|mes|son|sa)\s+)?(?:{rx})", n)
                                                      for rx in resolve.ROLES.values())):
         return "rôle sans nom"
-    if n in OWNER_WORDS:
+    if n in OWNER_WORDS or etype == "person" and resolve.is_owner(name):
         return "Monsieur"
     return None
 
@@ -910,7 +910,6 @@ def attach(gate_, item_id: str, st: dict, named: dict, *, key: str, at, cls: str
         if h and h.get("id"):
             about.append(h["id"])
     unclear = []
-    from . import resolve
     for n in st.get("names") or []:
         h = _hit(gate_, named, ANY, n)
         if h and h.get("id"):
@@ -935,6 +934,73 @@ def attach(gate_, item_id: str, st: dict, named: dict, *, key: str, at, cls: str
     if r == "applied":
         named["touched"].update(ids, have)
     return len(ids)
+
+
+@functools.lru_cache(maxsize=1)
+def _ordinary_words_of(day: str) -> frozenset:
+    low, cap = Counter(), Counter()
+    with connection() as conn:
+        for r in conn.execute("select content from core.derived_items where generation = 'g0' and content is not null"):
+            for w in set(re.findall(r"(?<![\w./@-])[A-Za-zÀ-ÿ]{2,}(?![\w/@-])", r["content"])):
+                (cap if w[0].isupper() else low)[norm(w)] += 1
+    return frozenset(w for w, n in low.items() if n >= 5 and 3 * n >= cap[w])
+
+
+def _ordinary_words() -> frozenset:
+    """The words this stock writes without a capital as often as a name would not (cached for the day)."""
+    return _ordinary_words_of(datetime.now(timezone.utc).date().isoformat())
+
+
+def link_stock(limit: int = 1000, *, apply: bool = False, tag: str | None = None, after_id: str | None = None) -> dict:
+    """Knowledge written without any entity (before V1, imports): linked to what its own text names, by the resolver of
+    the extraction, sure names only — no model, nobody created, an ambiguous name left alone; a one-word name that is also
+    an ordinary word of this stock designates nobody, and a project only when capitalised; the umbrella project is everywhere,
+    so it says nothing. Read by slices of `limit` (continue with `last`); an ordinary gate change, undone by its tag."""
+    from . import resolve
+    out = {"seen": 0, "linked": 0, "links": 0, "ambiguous": 0, "by_type": Counter(), "last": None, "sample": []}
+    memo: dict[tuple, dict] = {}
+    with connection() as conn:
+        rows = conn.execute("""select item_id::text id, content, privacy_class cls, coalesce(valid_from, created_at) at
+                               from core.derived_items where (subject_entity_ids is null or cardinality(subject_entity_ids) = 0)
+                                 and status in ('derived', 'verified', 'legacy_derived', 'contested') and content is not null
+                                 and kind <> 'understanding' and (%s::uuid is null or item_id > %s::uuid)
+                               order by item_id limit %s""", (after_id, after_id, limit)).fetchall()
+        g, me, common = gate(conn, tag), owner_id(conn), _ordinary_words()
+        umbrella = {x["id"] for x in conn.execute("select entity_id::text id from core.entities where attributes->>'kind' = 'umbrella'")}
+        plain = lambda n: " " not in resolve.fold(n) and resolve.fold(n) in common   # noqa: E731
+        for r in rows:
+            out["seen"] += 1
+            out["last"] = r["id"]
+            text = r["content"][:4000]
+            names = [("personne", x["text"]) for x in resolve.references(text) if x["kind"] == "name" and not plain(x["text"])]
+            hits = {}
+            for t, n in names:
+                k = (t, resolve.fold(n))
+                if k not in memo:
+                    memo[k] = next(iter(cited(conn, {"entities": [{"type": t, "name": n}]}, [{"text": n}], [], chan="agent")["map"].values()), {})
+                h = memo[k]
+                if h.get("id"):
+                    hits[h["id"]] = h["name"]
+                elif h.get("key") or (h and not h.get("new")):
+                    out["ambiguous"] += 1
+            for x in anchors(text):
+                if not plain(x["alias"]) or re.search(rf"(?<=[\w,;)] ){re.escape(x['alias'].capitalize())}\b(?! [A-Z])", text):
+                    hits[x["entity_id"]] = x["alias"]
+            for x in (me, *umbrella):
+                hits.pop(x, None)
+            if not hits:
+                continue
+            out["linked"] += 1
+            out["links"] += len(hits)
+            out["by_type"].update(resolve.get(i)["type"] for i in hits)
+            out["sample"].append((r["id"], dict(hits)))
+            if apply:
+                named = {"map": {}, "touched": set(), "stats": Counter(), "named_by": "owner"}
+                for i, n in hits.items():
+                    named["map"][(resolve.get(i)["type"], resolve.fold(n))] = {"id": i, "name": n, "type": resolve.get(i)["type"]}
+                attach(g, r["id"], {"names": list(hits.values())}, named, key="stock", at=r["at"], cls=r["cls"])
+    out["by_type"] = dict(out["by_type"])
+    return out
 
 
 def links(gate_, data: dict, seg: list[dict], named: dict, *, key: str, chan: str, cls: str) -> int:
