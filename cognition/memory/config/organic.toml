@@ -47,6 +47,10 @@ episode_summaries = "paused"
 # the universal consignes only (consolidate.reconsolidate_universal, at each new one); the subjects' reconsolidation
 # above stays paused. What it may apply: [consolidation] universal. Retour arrière : "paused".
 reconsolidation_universal = "active"
+# understanding = Walter's deep analysis of an entity (understanding.consolidate from the queue). 02/12/2026 (owner: « Oui,
+# suspends temporairement les analyses approfondies automatiques »): paused — the marked keys stay queued and are taken
+# up on "active"; extraction, linking and views keep running.
+understanding = "paused"
 
 # [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
 # waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset
