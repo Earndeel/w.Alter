@@ -10,7 +10,7 @@ config/authors.toml (+ the instance's additions); an identity they do not recogn
 
 Readers: events.get_events(source="people") = exchanges with humans on any channel (an author that is not human, or a
 one-to-one conversation with one, is left out); source="agents" = the conversations with W.Alter and other agents;
-social.resolve_identities types the entities from it (W.Alter → the existing `agent` entity type)."""
+entities.reconcile_identities types the entities from it (W.Alter → the existing `agent` entity type)."""
 from __future__ import annotations
 
 import re
