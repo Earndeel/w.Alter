@@ -353,7 +353,7 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
                                  where l.entity_id = %s and l.status = 'confirmed' and e.event_type like 'message.%%'
                                    and e.privacy_class = any(%s)
                                    and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                                                   and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))
+                                                   and r.payload->>'target_event_id' = e.event_id::text)
                                  order by e.occurred_at desc limit 8""", (entity_id, allowed)).fetchall()
         if recent:   # a voice note says its words in its transcript (events.attachments), as every reader shows it
             from . import events

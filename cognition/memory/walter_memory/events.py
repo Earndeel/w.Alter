@@ -221,7 +221,7 @@ def get_events(*, source: str | None = None, event_types: list[str] | None = Non
     where.append("e.privacy_class = any(%s)"); args.append(allowed)
     if not include_retracted:
         where.append("""not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                        and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))""")
+                        and r.payload->>'target_event_id' = e.event_id::text)""")
     sql = f"""select e.event_id::text, e.event_type, e.source, e.source_account, e.source_id, e.occurred_at,
                      e.thread_id, e.reply_to, e.content, e.payload, e.object_refs, e.privacy_class,
                      i.display_name as actor_name, i.is_self as actor_is_self,

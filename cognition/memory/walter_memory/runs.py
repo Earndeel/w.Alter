@@ -76,7 +76,8 @@ def _goal(text: str | None, privacy_class: str) -> str | None:
     if not text or privacy_class == "local_only":
         return None
     from .logs import mask
-    return mask(text.strip())[:GOAL_MAX]
+    from .context import owner_words    # a door's marker (« [note vocale… : /chemin] ») is not what he asked (02/12)
+    return mask((owner_words(text) or text).strip())[:GOAL_MAX]
 
 
 def _emit(conn, type_: str, subject: str, payload: dict, dedupe_key: str | None = None) -> None:

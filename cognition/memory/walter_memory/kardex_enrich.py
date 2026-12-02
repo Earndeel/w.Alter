@@ -77,7 +77,7 @@ def messages_with(conn, entity_id: str, days: int, limit: int) -> list[dict]:
           and (coalesce(e.content, '') <> '' or cardinality(e.object_refs) > 0
                or jsonb_array_length(coalesce(e.payload->'attachments', '[]'::jsonb)) > 0)
           and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                          and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))
+                          and r.payload->>'target_event_id' = e.event_id::text)
         order by e.occurred_at desc limit %s""", (entity_id, days, entity_id, days, privacy.model_classes(), limit)).fetchall()
     # a voice note or a document says its words in its file's derived text (transcript), read as every reader does
     for r, text in zip(rows, events.spoken_texts(rows, max_privacy="redacted_cloud")):

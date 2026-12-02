@@ -398,7 +398,7 @@ def pending_events(conn, source: str, thread_id: str, start: datetime | None) ->
           and (%s::timestamptz is null or e.ingested_at >= %s::timestamptz)
           and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)
           and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                          and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))
+                          and r.payload->>'target_event_id' = e.event_id::text)
         order by e.occurred_at, e.event_id""",
                         (source, thread_id, list(MESSAGE_TYPES), start, start, PROCESSOR)).fetchall()
 
@@ -981,7 +981,12 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         from . import consolidate
         consolidate.invalidate(threads=[(source, thread_id)], item_ids=sorted(set(gate.changed)) or None)
         from . import entities
-        entities.link_items(conn_items_of_segment(sid))
+        seg_items = conn_items_of_segment(sid)
+        linked = entities.link_items(seg_items)
+        if linked.get("project_ids"):     # who those projects involve (Kardex organique): « le projet d'Elie »
+            entities.involve(linked["project_ids"])
+        from . import understanding       # the entities this segment taught something about: their analysis is
+        understanding.mark_entities(seg_items)   # reconsidered once the conversation is calm
     except Exception as e:
         log.warning("view invalidation / entity links failed (extraction kept): %s", e)
     return out
@@ -1487,7 +1492,7 @@ def catchup_messages(events: int = 120, *, workers: int = 2, dry: bool = False, 
                and e.ingested_at >= %s and e.ingested_at < %s
                and not exists (select 1 from extraction.covered cv where cv.processor = %s and cv.event_id = e.event_id)
                and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                               and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))"""
+                               and r.payload->>'target_event_id' = e.event_id::text)"""
     with connection() as conn:
         v1, ls = v1_start(conn), live_start(conn)
         if v1 is None or ls is None:
