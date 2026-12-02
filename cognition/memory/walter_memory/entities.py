@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import functools
 import re
 import subprocess
 import unicodedata
@@ -143,6 +144,13 @@ _NOT_MENTIONS = re.compile(r"https?://\S+|\S*[/\\]\S*|\b[\w.-]+\.(?:md|py|json|t
                            r"jsonl|csv|pdf)\b|\b\w+_\w+\b|`[^`]*`", re.I)
 
 
+@functools.lru_cache(maxsize=8192)
+def _alias_rx(alias: str) -> re.Pattern:
+    """One compiled pattern per alias, kept: the aliases outnumber re's own cache (512), which then recompiled every
+    one of them on each message (02/12/2026)."""
+    return re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])")
+
+
 def anchors(text: str) -> list[dict]:
     """The owner's projects and organisations a message names (whole words, distinctive aliases of 3+ chars), one
     per entity. Deterministic and local, no model: walter-context uses it so a named project always reaches the
@@ -157,7 +165,7 @@ def anchors(text: str) -> list[dict]:
     for a, eid, etype in _aliases():
         if eid in seen or len(a) < 3 or a in COMMON_ALIASES:
             continue
-        if re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", n):
+        if _alias_rx(a).search(n):
             seen.add(eid)
             out.append({"alias": a, "entity_id": eid, "type": etype})
     return out
@@ -187,7 +195,7 @@ def mentions_of(item: dict) -> list[tuple[str, str]]:
 
 def link_items(item_ids: list[str] | None = None, *, limit: int = 5000) -> dict:
     """Resolve the mentions of V1 knowledge (extract2) and record subject_entity_ids + owner works_on project."""
-    stats = {"items": 0, "linked": 0, "relations": 0, "candidates": 0}
+    stats = {"items": 0, "linked": 0, "relations": 0, "candidates": 0, "project_ids": []}
     with connection() as conn:
         me = owner_id(conn)
         rows = conn.execute("""select item_id::text, kind, attributes, privacy_class, source_event_ids, valid_from,
@@ -223,6 +231,8 @@ def link_items(item_ids: list[str] | None = None, *, limit: int = 5000) -> dict:
                 for eid in ents:
                     t = conn.execute("select entity_type from core.entities where entity_id = %s", (eid,)).fetchone()
                     if t and t["entity_type"] == "project":
+                        if eid not in stats["project_ids"]:
+                            stats["project_ids"].append(eid)
                         stats["relations"] += relate(conn, me, "works_on", eid, r["source_event_ids"],
                                                      r["privacy_class"], r["valid_from"] or r["created_at"])
     return stats
@@ -276,3 +286,119 @@ def card(entity_id: str, *, max_privacy: str = "cloud_allowed", limit: int = 12)
                                where r.object_id = %s and r.generation = 'g1' and r.privacy_class = any(%s)""",
                             (entity_id, allowed)).fetchall()
     return {"entity": e, "knowledge": items, "relations": rels}
+
+
+INVOLVES = "entities.involves@1"
+
+
+def involve(project_ids: list[str] | None = None) -> dict:
+    """Project → person `involves` relations, deterministic and idempotent (Kardex organique, 02/12/2026): who a project
+    is for or with, so that « le client pour la joaillerie » or « le projet d'Elie » reach the person, and a person's
+    view lists their projects. Only people Monsieur actually talks with (≥ 20 messages), whose name is unambiguous
+    among them. Kept when the evidence says so, by one of:
+      name        the person's name is in the project's name (« Boutique de joaillerie d'Elie »)
+      co_linked   a knowledge item is linked to both, and the person is also named in the project's knowledge
+      mention     the person is named in ≥ 2 of the project's knowledge items and in ≥ 25 % of them (a person named
+                  once in a big project — W.Alter — is not involved in it)
+    `attributes` = {basis: {signal: n}, n: total, items}; derived_by = INVOLVES, so the whole layer is removable at
+    once and rebuilt the same way. Never touches identities."""
+    stats = {"projects": 0, "pairs": 0, "relations": 0}
+    with connection() as conn:
+        talkers = conn.execute("""
+            select e.entity_id::text id, e.canonical_name name from core.entities e
+            join kardex.relationship_baselines b on b.entity_id = e.entity_id and b.window_name = 'all'
+              and b.messages >= 20
+            where e.entity_type = 'person' and e.status = 'active'
+              and coalesce(e.attributes->>'is_self', 'false') <> 'true'""").fetchall()
+        me = owner_id(conn)
+        by_name: dict[str, list[str]] = {}
+        for t in talkers:
+            f = _fold(t["name"])
+            if t["id"] != me and len(re.sub(r"[^a-z]", "", f)) >= 3:
+                by_name.setdefault(f, []).append(t["id"])
+        names = {f: ids[0] for f, ids in by_name.items() if len(ids) == 1}
+        firsts: dict[str, set[str]] = {}       # « la boutique de Kalia » for « Kalia Martin »: a first name that only
+        for f, ids in by_name.items():         # one of the people he talks with carries (02/12)
+            if " " in f and len(f.split()[0]) >= 4:
+                firsts.setdefault(f.split()[0], set()).update(ids)
+        names |= {f: next(iter(ids)) for f, ids in firsts.items() if len(ids) == 1 and f not in by_name}
+        if not names:
+            return stats
+        rx = re.compile(r"(?<![a-z0-9])(" + "|".join(sorted(map(re.escape, names), key=len, reverse=True)) + r")(?![a-z0-9])")
+        projects = conn.execute("""select entity_id::text id, canonical_name from core.entities
+                                   where entity_type = 'project' and status = 'active'
+                                     and (%s::uuid[] is null or entity_id = any(%s::uuid[]))""",
+                                (project_ids, project_ids)).fetchall()
+        items = conn.execute("""
+            select p id, d.content, d.subject_entity_ids::text[] subj, d.source_event_ids, d.privacy_class,
+                   coalesce(d.valid_from, d.created_at) at
+            from core.derived_items d cross join lateral unnest(d.subject_entity_ids) p
+            where d.generation = 'g1' and d.status in ('derived', 'verified')
+              and (d.valid_to is null or d.valid_to > now()) and d.kind <> 'summary'
+              and p = any(%s::uuid[])""", ([p["id"] for p in projects],)).fetchall()
+        by_project: dict[str, list] = {}
+        for it in items:
+            by_project.setdefault(str(it["id"]), []).append(it)
+        from . import privacy
+        named_after: dict[str, set[str]] = {}   # project → the people its name carries (all projects, one read)
+        for q in conn.execute("""select entity_id::text id, canonical_name from core.entities
+                                 where entity_type = 'project' and status = 'active'""").fetchall():
+            hit = {names[m.group(1)] for m in rx.finditer(_fold(q["canonical_name"]))}
+            if hit:
+                named_after[q["id"]] = hit
+        kept: set[tuple[str, str]] = set()
+        done: list[str] = []
+        for p in projects:
+            stats["projects"] += 1
+            its = by_project.get(p["id"], [])
+            sig: dict[str, dict[str, int]] = {}
+            done.append(p["id"])
+            for m in rx.finditer(_fold(p["canonical_name"])):
+                sig.setdefault(names[m.group(1)], {})["name"] = 1
+            for it in its:
+                found = {names[m.group(1)] for m in rx.finditer(_fold(it["content"] or ""))}
+                # a mention in an item that is also about a project named after that person belongs to that project
+                # (« la landing d'Irene via Kie »: Irene's project, not the provider's), 02/12
+                found -= {x for s_ in (it["subj"] or []) if s_ != p["id"] for x in named_after.get(s_, ())}
+                for x in found:
+                    sig.setdefault(x, {}).setdefault("mention", 0)
+                    sig[x]["mention"] += 1
+                for x in set(it["subj"] or []) & set(names.values()):
+                    sig.setdefault(x, {}).setdefault("co_linked", 0)
+                    sig[x]["co_linked"] += 1
+            for x, b in sig.items():
+                men, co, n_items = b.get("mention", 0), b.get("co_linked", 0), max(len(its), 1)
+                if not (b.get("name") or (men >= 2 and men / n_items >= 0.25)
+                        or (co and men and (men + co) / n_items >= 0.1)):
+                    continue
+                kept.add((p["id"], x))
+                stats["pairs"] += 1
+                ev = [e for it in its if x in (it["subj"] or []) or x in {names[m.group(1)] for m in
+                      rx.finditer(_fold(it["content"] or ""))} for e in (it["source_event_ids"] or [])][:50]
+                cls = "cloud_allowed"
+                for it in its:
+                    cls = privacy.strictest(cls, it["privacy_class"])
+                at = max([it["at"] for it in its], default=None)
+                if at is None:
+                    from datetime import datetime, timezone
+                    at = datetime.now(timezone.utc)
+                stats["relations"] += relate(conn, p["id"], "involves", x, ev, cls, at, derived_by=INVOLVES,
+                                             attributes={"basis": b, "n": sum(b.values()), "items": len(its)})
+        # the evidence moves: a pair that qualifies again comes back, one that no longer does is retracted (kept, dated)
+        rows = conn.execute("""select relationship_id, subject_id::text s, object_id::text o, status
+                               from core.relationships where derived_by = %s and subject_id = any(%s::uuid[])""",
+                            (INVOLVES, done)).fetchall()
+        for r in rows:
+            if (r["s"], r["o"]) in kept and r["status"] == "retracted":
+                conn.execute("update core.relationships set status = 'derived', valid_to = null where relationship_id = %s",
+                             (r["relationship_id"],))
+            elif (r["s"], r["o"]) not in kept and r["status"] == "derived":
+                conn.execute("update core.relationships set status = 'retracted', valid_to = now() where relationship_id = %s",
+                             (r["relationship_id"],))
+                stats["retracted"] = stats.get("retracted", 0) + 1
+    return stats
+
+
+def _fold(s: str) -> str:
+    s = re.sub(r"[’'ʼ`]", " ", s or "")
+    return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()

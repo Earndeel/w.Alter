@@ -188,7 +188,7 @@ def _samples(lo: datetime, hi: datetime) -> list[dict]:
                                  and occurred_at >= %s and occurred_at < %s and payload ? 'lat'
                                  and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
                                                  and r.source = 'overland'
-                                                 and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))
+                                                 and r.payload->>'target_event_id' = e.event_id::text)
                                order by occurred_at""", (lo, hi)).fetchall()
     return [{"id": r["event_id"], "at": r["occurred_at"], "lat": r["lat"], "lng": r["lng"],
              "accuracy": r["accuracy"], "wifi": (r["wifi"] or "").strip() or None} for r in rows]
@@ -316,7 +316,7 @@ def conversations(since: datetime | None = None, until: datetime | None = None, 
                 where e.source = %s and e.thread_id = %s and e.event_type = any(%s)
                   and e.occurred_at >= %s and e.occurred_at <= %s
                   and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                                  and r.payload @> jsonb_build_object('target_event_id', e.event_id::text))
+                                  and r.payload->>'target_event_id' = e.event_id::text)
                 order by e.occurred_at, e.event_id""", (src, th, list(CHAT_TYPES), lo, hi)).fetchall()
             keep: set[str] = set()
             me = entities.owner_id(conn)

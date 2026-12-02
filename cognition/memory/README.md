@@ -26,6 +26,13 @@ Walter Memory core (spec and decisions: `/walter/docs/` — ARCHITECTURE, DECISI
   against the day the message was received. `context.resolve_people` / `people_cards`: names read in a message → one
   person (exact name, alias or unique first name among people with ≥ 20 messages) or « N people carry this name »,
   never the candidates. Readings are never written as memory by themselves.
+- **Kardex organique** (02/12/2026, `docs/KARDEX-ORGANIQUE.md`): `resolve.py` (references of a message → candidates of
+  every type by exact name, first name, approximate spelling, sound key, role, description, previous exchange →
+  certain / probable / ambiguous / impossible; never writes an identity), signals `entity_ref` / `entity_needs` in
+  `manifest/decisions.json`, `understanding.py` (`view(entity, needs)`: a view by dimensions instead of a fixed card;
+  `consolidate(entity)`: the entity's analysis, kind `understanding`, every point citing its evidence, redone by
+  significance through the assimilation queue `understanding.entity`), `style.py` (writing style measured from the
+  messages, never stored, never in the Soul), `entities.involve` (project ↔ person links `involves`, reversible).
 - `tests/` — `venv/bin/python -m pytest -q tests/`.
 
 - `ops/` — authoritative offsite backup/restore and maintenance scripts; installed entrypoints are symlinks.

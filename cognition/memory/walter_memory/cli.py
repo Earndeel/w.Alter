@@ -683,7 +683,10 @@ def main(argv=None) -> None:
             _print(entities.seed())
         elif a.action == "link":
             from . import entities
-            _print(entities.link_items())
+            st = entities.link_items()
+            st["involves"] = entities.involve()
+            st["project_ids"] = len(st["project_ids"])
+            _print(st)
         elif a.action == "flows":
             from . import flows
             _print(flows.tick(since))
