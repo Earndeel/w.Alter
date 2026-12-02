@@ -305,8 +305,10 @@ def state(key_or_id: str, *, at: datetime | str | None = None, max_privacy: str 
         rels = conn.execute("""select r.predicate, o.entity_type, o.canonical_name, o.attributes->>'network' network,
                                       r.privacy_class, r.valid_from
                                from core.relationships r join core.entities o on o.entity_id = r.object_id
-                               where r.subject_id = %s and r.predicate in ('works_on', 'member_of')
+                               where r.subject_id = %s and r.predicate in ('works_on', 'member_of') and r.status = 'derived'
                                  and (r.valid_to is null or r.valid_to > %s)""", (eid, now)).fetchall()
+        from . import entities
+        tied = entities.related_names(conn, eid, entities.PROJECT_TYPES, limit=8)
         eps = conn.execute("""select view_key, title, privacy_class, last_at from views.view
                               where kind = 'episode' and %s::uuid = any(entity_ids) and status = 'active'
                               order by last_at desc nulls last limit 10""", (eid,)).fetchall()
@@ -336,8 +338,8 @@ def state(key_or_id: str, *, at: datetime | str | None = None, max_privacy: str 
         dates = [d for d in dates if d["kind"] == "birthday" or not _sensitive(d["text"] or "")]
     convs = items["conversations"]
     recent = [c for c in convs if c["said"] and now - RECENT <= c["said"] <= now]
-    contexts = {"projects": sorted({r["canonical_name"] for r in rels if r["predicate"] == "works_on"
-                                    and (r["privacy_class"] or "cloud_allowed") in allowed}),
+    contexts = {"projects": sorted({*tied, *(r["canonical_name"] for r in rels if r["predicate"] == "works_on"
+                                                 and (r["privacy_class"] or "cloud_allowed") in allowed)}),
                 "groups": [r for r in rels if r["predicate"] == "member_of"],
                 "episodes": [dict(x) for x in eps if x["privacy_class"] in allowed],
                 "episodes_withheld": sum(x["privacy_class"] not in allowed for x in eps)}

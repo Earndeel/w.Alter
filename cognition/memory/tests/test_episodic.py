@@ -131,7 +131,7 @@ def test_day_and_week_rebuild_after_a_correction_and_only_their_path(monkeypatch
     with connection() as conn:   # the owner corrects it the next day (as extract2 records a supersession)
         conn.execute("update core.derived_items set status = 'superseded', attributes = attributes || %s where item_id = %s",
                      (json.dumps({"superseded_by": "0" * 8}), old))
-    n = consolidate.invalidate(item_ids=[old])
+    n = consolidate.invalidate([old])
     assert n >= 2                                                # the day and, through it, the week (and month)
     with connection() as conn:
         stale = set(periods.stale_keys(conn))

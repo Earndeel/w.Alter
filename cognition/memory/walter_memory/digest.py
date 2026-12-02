@@ -186,14 +186,15 @@ def _person_line(conn, name: str, now: datetime) -> str | None:
         bits.append(f"{len(loops)} engagement(s) ouvert(s) dans Kardex")
     if s.get("follow_up"):
         bits.append(f"{len(s['follow_up'])} point(s) à suivre éventuellement")
-    projects = (s.get("contexts") or {}).get("projects") or [x["canonical_name"] for x in conn.execute(
-        """select p.canonical_name from core.relationships r join core.entities p on p.entity_id = r.subject_id
-           where r.object_id = %s and r.predicate = 'involves' and r.status = 'derived'
-           order by (r.attributes->>'n')::int desc nulls last, r.attributes->>'last_at' desc limit 3""",
-        (c[0]["entity_id"],)).fetchall()]
+    projects = (s.get("contexts") or {}).get("projects") or _projects_of(conn, c[0]["entity_id"])
     if projects:
         bits.append("projets : " + ", ".join(projects[:3]))
     return " ; ".join(bits)
+
+
+def _projects_of(conn, entity_id: str) -> list[str]:
+    from . import entities
+    return entities.related_names(conn, entity_id, entities.PROJECT_TYPES)
 
 
 def _when(v) -> datetime | None:

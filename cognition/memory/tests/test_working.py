@@ -55,21 +55,26 @@ def test_an_instruction_with_nothing_durable_leaves_pending_without_loss():
 
 
 def test_same_state_from_another_runtime_on_the_same_subject():
-    a, b, key = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}", f"pytest-subject-{uuid.uuid4().hex[:6]}"
+    a, b = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}"
     say("hermes", a, "owner", "Pour Orion, le budget est plafonné à 500 euros", NOW - timedelta(minutes=10))
     extract2.process_thread("hermes", a, force=True, chat=model_from([
         {"kind": "constraint", "text": "Budget d'Orion plafonné à 500 euros", "msgs": [1],
          "quote": "le budget est plafonné à 500 euros"}]))
     say("hermes", a, "owner", "et livre avant vendredi", NOW - timedelta(minutes=8))           # not interpreted yet
-    say("codex", b, "owner", "on reprend Orion ici", NOW - timedelta(minutes=1))
-    with connection() as conn:
-        conn.execute("insert into views.view (view_key, domain, horizon, title, last_at) values (%s, 'projects', 'medium', 'Orion', now())", (key,))
-        for sess, seq in ((f"hermes/vm/{a}", 1), (f"codex/Codex Desktop/{b}", 1)):
-            conn.execute("""insert into views.member (session_id, seq, view_key, occurred_at, runtime, attached_by)
-                            values (%s, %s, %s, now(), %s, 'pytest')""", (sess, seq, key, sess.split("/")[0]))
-    st = working.state("codex", b)                       # the new runtime, after any compression of the old one
+    from walter_memory import entities
+    name = f"Orion{uuid.uuid4().hex[:6]}"
+    with connection() as conn:          # what the first conversation taught is about the project the second one names
+        eid = conn.execute("insert into core.entities (entity_type, canonical_name, aliases, status) values ('project', %s, %s, 'active') "
+                           "returning entity_id", (name, [name])).fetchone()["entity_id"]
+        conn.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, source_refs) values
+                          ('fact', 'Orion se livre en deux lots', 'derived', 'l3.extract', 'g1', %s)""",
+                     (json.dumps({"source": "hermes", "thread": a}),))
+        conn.execute("update core.derived_items set subject_entity_ids = array[%s::uuid] where source_refs->>'thread' = %s", (eid, a))
+    entities.changed()
+    say("codex", b, "owner", f"on reprend {name} ici", NOW - timedelta(minutes=1))
+    st = working.state("codex", b, message=f"on reprend {name} ici")   # the new runtime, after any compression of the old one
     assert "Budget d'Orion plafonné à 500 euros" in st["text"]
-    assert "et livre avant vendredi" in st["text"] and "on reprend Orion ici" in st["text"]
+    assert "et livre avant vendredi" in st["text"] and f"on reprend {name} ici" in st["text"]
     assert not working.state("codex", b, subject=False)["interpreted"]["constraint"]
 
 

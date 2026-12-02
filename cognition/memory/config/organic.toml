@@ -21,13 +21,12 @@ contacts = "single"
 [stages]
 # A2 (2026-11-19, owner: « Sépare les interrupteurs »): one switch per model-driven stage, "active" | "paused". A stage
 # left out follows [extraction] mode above. extraction = L3 extraction of conversations (live worker; an explicit
-# backfill runs under the Codex quota guard whatever this says); subjects = attaching exchanges to subjects and their
-# cards (views); reconsolidation = consolidate.reconsolidate; episode_summaries = run-episode summaries.
+# backfill runs under the Codex quota guard whatever this says); episode_summaries = run-episode summaries.
 # Restart walter-memory-pipeline after a change. State: `walter-memory health` → stages.
 # 2026-11-19 production (owner: « mets la consolidation organique en production … réactive l'extraction continue sur
 # les nouveaux événements … conserve l'ancienne reconsolidation et les résumés redondants désactivés »): extraction
-# active from extraction.state['live_start'] (the backlog before it goes through backfill in slices); subject cards,
-# reconsolidation and episode summaries stay paused.
+# active from extraction.state['live_start'] (the backlog before it goes through backfill in slices); episode
+# summaries stay paused. 02/12: subjects and their reconsolidation replaced by understanding (below), removed.
 extraction = "active"
 # catchup = the history before live_start, oldest first, one slice per run of walter-memory-catchup.timer (hourly;
 # extract2.catchup: stops over the Codex quota and resumes on a later run; "paused" stops it without losing anything).
@@ -40,14 +39,12 @@ reconcile_existing = "active"
 # étiquette réversible knowledge.revert). Actif depuis le 2026-11-26 (bancs présentés, Monsieur : « je valide M1 à M5 ») ;
 # chaque tranche écrit sous l'étiquette retype-AAAA-MM-JJ du jour. Retour arrière : "paused".
 retype = "active"
-subjects = "paused"
-reconsolidation = "paused"
 episode_summaries = "paused"
 # 2026-11-26 (owner: « je valide l'intégration des consignes universelles au mécanisme de reconsolidation existant »):
-# the universal consignes only (consolidate.reconsolidate_universal, at each new one); the subjects' reconsolidation
-# above stays paused. What it may apply: [consolidation] universal. Retour arrière : "paused".
+# the universal consignes only (consolidate.reconsolidate_universal, at each new one). What it may apply: [consolidation] universal. Retour arrière : "paused".
 reconsolidation_universal = "active"
-# understanding = Walter's deep analysis of an entity (understanding.consolidate from the queue). 02/12/2026 (owner: « Oui,
+# understanding = what Memory understands and keeps current (understanding.understand from the queue: entities, relations,
+# habits, preferences, behaviour, objectives, decisions, problems). 02/12/2026 (owner: « Oui,
 # suspends temporairement les analyses approfondies automatiques »): paused — the marked keys stay queued and are taken
 # up on "active"; extraction, linking and views keep running.
 understanding = "paused"
@@ -101,14 +98,11 @@ extraction = "v4"
 restitution = "applicable"
 
 [consolidation]
-# P1.2: g1 subject views rebuilt from current V1 knowledge and evidence (status 'shadow': built, not served).
-# "active" (2026-11-03) = views served, reconsolidation applies only the safe proposals (strict duplicates, finished
-# task items, replaced decisions; never closes a durable rule — those stay proposals in views.ledger);
-# "shadow" = views built, proposals recorded only; "off" = nothing.
+# "active" = the views of Memory (understandings, episodes, periods) are served; "shadow" = built, not served; "off" = nothing.
 mode = "active"
-# Router tier for reconsolidation (the memory_extraction route proposed nothing on real subjects; L3 did, 2026-11-02)
+# Router tier of the review of the universal consignes (memory_extraction proposed nothing on real subjects; L3 did, 2026-11-02)
 poste = "general/L3"
-# Owner 2026-11-26: the universal consignes (no subject) go through the same reconsolidation, at each new one.
+# Owner 2026-11-26: the universal consignes are reviewed at each new one.
 # "propose" = proposals recorded in views.ledger (key g1:@consignes-universelles), nothing applied, until the owner
 # has seen them; "active" = the safe part applied (strict duplicates merged, provenance kept), the rest marked on the
 # items (replacement_proposed, reach_proposed) for him to settle; "off" = nothing.
@@ -141,18 +135,6 @@ attest = true
 [periods]
 # P1.6: the owner's local time zone for days, weeks and months.
 tz = "Asia/Bangkok"
-
-[kardex]
-# Kardex enrichment (2026-11-03): once a day, the `per_run` people the owner exchanged with most in 1:1 recently; their
-# last `days` of messages (redacted_cloud only, pseudonymised) → claims about the CONTACT only, status proposed,
-# sensitivity tightened by type, mention policy derived. "off" = only on demand (walter-memory organic kardex).
-# E2E 20/11: "canonical" = no daily claims any more: what contacts say is extracted by the organic extraction
-# ([extraction] contacts) into the canonical knowledge the person card and the relation state read (one truth; a
-# contact's newer word replaces his older one). Rollback = "daily". Claims already recorded stay readable.
-mode = "canonical"
-per_run = 5
-days = 60
-max_messages = 160
 
 [privacy]
 # What a cloud reader (a cloud model's context or call, MCP tools of cloud agents) may read. Monsieur, 2026-11-03:

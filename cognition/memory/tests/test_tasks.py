@@ -103,15 +103,16 @@ def test_the_subject_of_the_last_run_is_offered_to_the_preflight_even_when_its_w
     run is a candidate card anyway (2026-11-12: it was missing, the reply went to another subject)."""
     from walter_memory import views
     from walter_memory.db import connection
-    key, sid = f"subject:pytest-{uuid.uuid4().hex[:8]}", f"{RT}/vm/{uuid.uuid4()}"
+    eid, sid = str(uuid.uuid4()), f"{RT}/vm/{uuid.uuid4()}"
+    key = f"subject:{eid}"
     with connection() as conn:
-        conn.execute("insert into views.view (view_key, domain, horizon, title, last_at) values (%s, 'projects', 'medium', "
-                     "'Rangement des photos', now())", (key,))
+        conn.execute("insert into views.view (view_key, domain, horizon, title, last_at, generation) values (%s, 'projects', "
+                     "'long', 'Rangement des photos', now(), 'g1')", (f"entity:{eid}",))
     a = runs.start(origin=origin(sid), goal="propose un plan pour ranger les photos")
     runs.update(a, thread_id=key, act="new", requested=CHAT)
     runs.end(a)
     runs.start(origin=origin(sid), goal="ok vas-y pour la première")
-    got = views.subject_candidates("ok vas-y pour la première", sid, embed=lambda texts: [[0.0, 1.0] for _ in texts])
+    got = views.subject_candidates("ok vas-y pour la première", sid, embed=lambda texts: [[0.0, 1.0] + [0.0] * 254 for _ in texts])
     assert got["waiting"] == key and any(c["id"] == key for c in got["candidates"])
 
 
@@ -139,19 +140,19 @@ def test_a_resumption_from_another_interface_carries_on_the_subjects_task():
     the subject's card says the task it carries."""
     from walter_memory import views
     from walter_memory.db import connection
-    key, s1, s2 = f"subject:pytest-{uuid.uuid4().hex[:8]}", f"{RT}/telegram/{uuid.uuid4()}", f"{RT}/api/{uuid.uuid4()}"
+    key, s1, s2 = f"subject:{uuid.uuid4()}", f"{RT}/telegram/{uuid.uuid4()}", f"{RT}/api/{uuid.uuid4()}"
     with connection() as conn:
-        conn.execute("insert into views.view (view_key, domain, horizon, title, last_at) values (%s, 'projects', 'medium', "
-                     "'Liste des arbres', now())", (key,))
+        conn.execute("insert into views.view (view_key, domain, horizon, title, last_at, generation) values (%s, 'projects', "
+                     "'long', 'Liste des arbres', now(), 'g1')", (key.replace("subject:", "entity:"),))
     a = runs.start(origin=origin(s1), goal="tâche en trois étapes : écris trois noms d'arbres, puis trie-les")
     opened = runs.update(a, thread_id=key, act="new", requested={**CODING, "work": True})
     runs.end(a, status="cancelled", outcome={"status": "interrupted", "reason": "engine_restart"})
     got = views.subject_candidates("reprends la tâche des arbres et termine-la", s2,
-                                   embed=lambda texts: [[0.0, 1.0] for _ in texts])
+                                   embed=lambda texts: [[0.0, 1.0] + [0.0] * 254 for _ in texts])
     card = next(c for c in got["candidates"] if c["id"] == key)            # the task stands for its thread there
     assert card["kind"] == "task" and card["state"].startswith("tâche suspendue")
     runs.start(origin=origin(s1), goal="reprends la tâche des arbres")       # where the subject itself is a card
-    got = views.subject_candidates("reprends la tâche des arbres", s1, embed=lambda texts: [[0.0, 1.0] for _ in texts])
+    got = views.subject_candidates("reprends la tâche des arbres", s1, embed=lambda texts: [[0.0, 1.0] + [0.0] * 254 for _ in texts])
     card = next(c for c in got["candidates"] if c["id"] == key)
     assert card["task"].startswith("tâche suspendue") and "trois noms d'arbres" in card["task"]
     assert [c["id"] for c in got["candidates"]].count(key) == 1
@@ -203,7 +204,7 @@ def test_an_objective_without_a_subject_is_its_own_thread_and_is_proposed_to_any
     runs.end(a, status="cancelled", outcome={"status": "interrupted"})
     runs.task_update(tid, status="suspended")
 
-    embed = lambda texts: [[1.0, 0.0] if "photos-pytest" in t else [0.0, 1.0] for t in texts]      # noqa: E731
+    embed = lambda texts: [([1.0, 0.0] if "photos-pytest" in t else [0.0, 1.0]) + [0.0] * 254 for t in texts]      # noqa: E731
     other = f"{RT}/vm/{uuid.uuid4()}"                       # another interface, a new session
     got = views.subject_candidates("Reprends le rangement du dossier photos-pytest", other, embed=embed)
     card = next(c for c in got["candidates"] if c["id"] == th)

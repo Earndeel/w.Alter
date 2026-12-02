@@ -1,5 +1,5 @@
 """Owner's pause of the extraction chain (2026-11-14): no model call, nothing claimed, health not alarmed."""
-from walter_memory import consolidate, extract2, organic, views
+from walter_memory import extract2, organic
 
 
 def _paused(monkeypatch, stages=None):
@@ -21,20 +21,18 @@ def test_paused_chain_claims_nothing_and_calls_no_model(monkeypatch):
     no_model = lambda *a, **k: (_ for _ in ()).throw(AssertionError("model called"))   # noqa: E731
     r = extract2.tick(chat=no_model)
     assert r["paused"] is True and r["segments"] == 0
-    assert views.run() == {"skipped": "subjects paused"}
-    assert consolidate.reconsolidate("subject:x", chat=no_model) == {"skipped": "reconsolidation paused"}
 
 
 def test_each_stage_has_its_own_switch_and_an_absent_one_follows_extraction(monkeypatch):
-    """A2 (2026-11-19): extraction, subjects, reconsolidation, episode summaries switch apart; an older config with
-    only [extraction] mode keeps its meaning for all four."""
-    _paused(monkeypatch, {"subjects": "active"})
-    assert organic.stage("subjects") == {"mode": "active", "from": "stages"}
-    assert organic.stage("reconsolidation") == {"mode": "paused", "from": "extraction"}
+    """A2 (2026-11-19): extraction, understanding, episode summaries switch apart; an older config with
+    only [extraction] mode keeps its meaning for all."""
+    _paused(monkeypatch, {"understanding": "active"})
+    assert organic.stage("understanding") == {"mode": "active", "from": "stages"}
+    assert organic.stage("episode_summaries") == {"mode": "paused", "from": "extraction"}
     assert organic.paused("extraction") and organic.extraction_paused()
-    assert set(organic.stages()) == {"extraction", "catchup", "reconcile_existing", "retype", "subjects",
-                                     "reconsolidation", "episode_summaries", "reconsolidation_universal", "understanding"}
+    assert set(organic.stages()) == {"extraction", "catchup", "reconcile_existing", "retype", "episode_summaries",
+                                     "reconsolidation_universal", "understanding"}
     cur = organic.settings()
     monkeypatch.setattr(organic, "settings", lambda: {**cur, "extraction": {"mode": "active"},
                                                       "stages": {"extraction": "paused"}})
-    assert organic.extraction_paused() and not organic.paused("subjects")
+    assert organic.extraction_paused() and not organic.paused("understanding")
