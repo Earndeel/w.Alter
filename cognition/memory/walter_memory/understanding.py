@@ -284,12 +284,14 @@ def label(epistemic: str | None, attrs: dict | None, stage: str | None) -> str:
         if epistemic == "stated_third_party":
             return "proposé par un tiers, non validé par Monsieur"
         if act == "proposal" or epistemic in (None, "agent_reported", "inferred"):
-            return "proposé par Walter, non validé"
+            return f"proposé par {(attrs or {}).get('assistant') or 'Walter'}, non validé"
     if act == "hypothesis":
         return "hypothèse, non vérifiée"
     if not epistemic:
         return ""
     who = WHO.get(epistemic, epistemic)
+    if epistemic == "agent_reported" and (attrs or {}).get("assistant"):
+        who = f"rapporté par {attrs['assistant']}"
     return who + (f", {STAGE_FR.get(stage, stage)}" if stage and stage not in ("stated", "derived") else "")
 
 

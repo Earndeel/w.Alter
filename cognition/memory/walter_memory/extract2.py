@@ -49,7 +49,16 @@ MESSAGE_TYPES = ("message.sent", "message.received")    # sent = the owner, rece
 # reconciliation and the same write gate; received = the contact (a third party), never the assistant. Live only from
 # extraction.state['contacts_start'] ([extraction] contacts = "single" | "off"): no automatic sweep of the history.
 CONTACT_SOURCES = ("beeper",)
-SOURCES = RUNTIMES + CONTACT_SOURCES
+# 03/12/2026 (owner: « mes conversations ChatGPT … une grande partie de mes réflexions ») — an assistant that is not
+# W.Alter: read like an agent conversation (Monsieur ↔ assistant), by backfill only (an export, no live stream), with the
+# assistant named; what it says is its own word (« rapporté par ChatGPT »), never W.Alter's nor a fact of his life.
+EXTERNAL_ASSISTANTS = {"chatgpt": "ChatGPT"}
+SOURCES = RUNTIMES + CONTACT_SOURCES + tuple(EXTERNAL_ASSISTANTS)
+EXTERNAL_NOTE = ("Ici l'assistant n'est pas W.Alter mais {name}, un assistant externe que Monsieur consulte. Ses réponses sont "
+                 "des informations générales et des suggestions : jamais un fait sur la vie de Monsieur, une action de W.Alter "
+                 "ni une décision de Monsieur. Ce qui compte : ce que Monsieur dit de lui, de sa vie, de ses proches, de ses "
+                 "projets, de ses choix et de ses goûts, et ce que ses questions révèlent durablement (centres d'intérêt, "
+                 "préoccupations, situations vécues), dit comme tel (« Monsieur s'est renseigné sur … »).")
 AWAIT_TEXT = timedelta(minutes=10)    # a voice note without its transcript yet is waited for this long
 KINDS = ("fact", "decision", "preference", "goal", "constraint", "commitment", "correction")
 OWNER_KINDS = {"decision", "preference", "goal", "constraint", "correction"}
@@ -775,7 +784,7 @@ def _segment_row(conn, *, source, thread_id, status, msgs, items=0, reused=0, su
 
 
 def _line(i: int, m: dict, prefix: str = "") -> str:
-    who = "Monsieur" if m["event_type"] == "message.sent" else m.get("speaker") or "W.Alter"
+    who = "Monsieur" if m["event_type"] == "message.sent" else m.get("speaker") or EXTERNAL_ASSISTANTS.get(m.get("source") or "", "W.Alter")
     from .views import INJECTED
     text = RUNTIME_NOTES.sub("", INJECTED.sub("", m["content"] or "")).strip()[:MSG_CHARS]
     return f"{prefix}{i}. [{who} · {m['occurred_at']:%Y-%m-%d %H:%M}] {text}"
@@ -832,6 +841,11 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         prompt = tpl.format(contact=name, **fields)
     else:
         tpl, prompt_hash = prompt_for("agent")
+        if source in EXTERNAL_ASSISTANTS:      # the same reading, the assistant named (prompt_hash says which rules)
+            name = EXTERNAL_ASSISTANTS[source]
+            tpl = tpl.replace("{context}", EXTERNAL_NOTE.format(name=name) + "\n\n{context}", 1).replace("W.Alter", name) \
+                     .replace("walter seulement si", "walter seulement si (jamais ici)")
+            prompt_hash = f"{prompt_hash}+{source}"
         prompt = tpl.format(projects=(", ".join(projects) or "(aucun encore)") + (f" ; sujets suivis : {', '.join(subjects)}" if subjects else ""),
                             **fields)
     t0 = time.perf_counter()
@@ -943,6 +957,8 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
             stage, epistemic, valid_to = it["stage"], it["epistemic_v"], it["until"]
             attrs = {"subject": it["subject"], "act": it["act"], "domain": it["domain"], "state": stage,
                      "epistemic": it["epistemic"], "quote": it["quote"], "pipeline": "v1"}
+            if source in EXTERNAL_ASSISTANTS:
+                attrs["assistant"] = EXTERNAL_ASSISTANTS[source]     # whose word an agent_reported statement is
             if it["project"]:
                 attrs["project"], attrs["projects"] = it["project"], [it["project"]]
             if it.get("reach"):                # nature × portée (v4): the portée and what it is limited to
