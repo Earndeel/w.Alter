@@ -230,3 +230,37 @@ def test_rewritten_from_the_evidence_when_much_arrived_and_its_points_find_their
     assert r["rewrite"] and "P1 [" not in m.seen[0]
     change = {p["text"]: p["change"] for p in u_of(f"entity:{e}")["points"]}
     assert change == {"Relu.": "revised", "Nouveau.": "new"}
+
+
+def test_what_is_understood_reaches_the_answer(monkeypatch):
+    """A project in capitals or lower case is recognised; the owner speaking of himself gets the part he names; an
+    analysis resting on a local source is shown when the owner's policy lets Walter's models read it."""
+    from walter_memory import privacy, resolve
+    name = "Zu" + uuid.uuid4().hex[:5].translate(str.maketrans("0123456789", "ghijklmnop")) + "ka"
+    p = thing(name=name)
+    with connection() as c:
+        me = entities.owner_id(c)
+        if not me:
+            me = thing("person", "Monsieur")
+            i = c.execute("""insert into core.source_identities (source, external_id, is_self) values ('beeper', %s, true)
+                             returning identity_id""", (uuid.uuid4().hex,)).fetchone()["identity_id"]
+            c.execute("insert into core.identity_links (identity_id, entity_id, status, method) values (%s, %s, 'confirmed', 'pytest')", (i, me))
+    resolve._CACHE.update(at=0.0, rows=[])
+    for k in range(7):
+        item([me], f"Il commence sa journée tard, cas {k}", privacy="local_only")
+    for written in (name.upper(), name.lower()):
+        got = resolve.resolve(f"où en est {written} ?")
+        assert [r["candidates"][0]["entity_id"] for r in got if r["candidates"]] == [p], written
+    r = [x for x in resolve.resolve("rappelle-moi mes habitudes et ce qui me bloque") if x["kind"] == "owner"]
+    assert r[0]["status"] == "certain" and r[0]["candidates"][0]["entity_id"] == me
+    assert resolve.owner_dimensions(r[0]["text"]) == ["habit", "problem"]
+    for ordinary in ("ok continue", "c'est trop long", "fais la sauvegarde", "envoie mes photos"):
+        assert resolve.owner_dimensions(ordinary) is None
+    u = {"cls": "local_only", "points": [point("Il se lève tard.", []) | {"items": ["a"], "events": []}], "open_questions": ["Et le week-end ?"],
+         "at": NOW, "evidence": 7, "stale": None}
+    monkeypatch.setattr(understanding, "current", lambda conn, key: u if key == "habit:owner" else None)
+    monkeypatch.setattr(privacy, "cloud_ceiling", lambda: "local_only")
+    v = understanding.view(me, ref="mes habitudes")
+    assert "Il se lève tard." in v["text"] and "Et le week-end ?" in v["text"]
+    monkeypatch.setattr(privacy, "cloud_ceiling", lambda: "redacted_cloud")
+    assert not understanding.view(me, ref="mes habitudes")["text"]

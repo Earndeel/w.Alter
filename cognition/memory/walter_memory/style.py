@@ -18,9 +18,9 @@ import collections
 import re
 import time
 
+from . import privacy
 from .db import connection
 
-CLOUD = ("cloud_allowed", "redacted_cloud")
 SAMPLE = 400
 GENERAL_SAMPLE = 3000
 _TTL_GENERAL = 3600
@@ -68,7 +68,7 @@ def _stats(texts: list[str]) -> dict:
 def _messages(conn, where: str, args: tuple, limit: int) -> list[str]:
     rows = conn.execute(f"""select content from core.events where {where} and content is not null
                               and privacy_class = any(%s) order by occurred_at desc limit %s""",
-                        (*args, list(CLOUD), limit)).fetchall()
+                        (*args, privacy.allowed_classes("cloud_allowed"), limit)).fetchall()
     return [r["content"] for r in rows if not r["content"].startswith(("[", "http"))]
 
 
