@@ -154,3 +154,26 @@ def test_update_badges_survive_expiry_of_intelligence_badge(monkeypatch):
     badges = aa.updates()
     assert badges['scicode']['type'] == 'underReview'
     assert aa_evaluations.versions(badges, '5.0.1')['aa_eval:harvey_lab'] == 'v1.1'
+
+
+def test_api_rounded_to_whole_points_agrees_with_precise_page():
+    """2026-12-03: the free API publishes the index rounded to whole points (31 for the page's 30.87). That rounding
+    is not a disagreement and the page's finer score is kept; a real gap beyond the rounding still counts."""
+    raw = [{'slug': f'm{i}', 'intelligenceIndex': 30.87 + i, 'intelligenceIndexCostPerTask': 0.5} for i in range(4)]
+    api = {f'm{i}': {'score': float(round(30.87 + i))} for i in range(4)}
+    assert aa.api_resolution(api) == 1.0
+    assert aa.disagreement(raw, api) == {'compared': 4, 'differ': 0, 'examples': []}
+    rows = {r['slug']: r for r in aa.records(raw, api)}
+    assert rows['m0']['intelligence_index'] == 30.87 and rows['m0']['score_source'] == 'page+api'
+    api['m3'] = {'score': 40.0}
+    assert aa.disagreement(raw, api) == {'compared': 4, 'differ': 1, 'examples': ['m3']}
+    assert {r['slug']: r for r in aa.records(raw, api)}['m3']['intelligence_index'] == 40.0
+
+
+def test_api_with_one_decimal_keeps_strict_check_and_api_score():
+    api = {'x': {'score': 30.9}, 'y': {'score': 12.0}}
+    assert aa.api_resolution(api) == 0.1
+    raw = [{'slug': 'x', 'intelligenceIndex': 30.87, 'intelligenceIndexCostPerTask': 0.5}]
+    assert aa.disagreement(raw, api)['differ'] == 0
+    assert aa.records(raw, api)[0]['intelligence_index'] == 30.9
+    assert aa.disagreement([{'slug': 'x', 'intelligenceIndex': 30.7}], api)['differ'] == 1

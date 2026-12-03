@@ -36,6 +36,10 @@ MIN_PRICED = 40
 # Page and API disagree on more than this share of the models both score: the page is stale or misread.
 MAX_DISAGREEMENT = 0.25
 SCORE_TOLERANCE = 0.05
+# Since 2026-12-03 the free API publishes the index rounded to whole points (30.87 on the page -> 31 in the API;
+# one decimal before). The page/API check follows the API's own precision; when both agree at that precision the
+# page's finer score is kept (the API stays the authority when it really differs).
+API_RESOLUTIONS = (0.01, 0.1, 1.0)
 
 RSC_PUSH_PATTERN = re.compile(
     r'self\.__next_f\.push\(\[1,"((?:\\.|[^"\\])*)"\]\)'
@@ -94,15 +98,35 @@ def task_cost(value: Any) -> float | None:
     return finite_number(value)
 
 
+def api_resolution(scores: dict[str, dict]) -> float:
+    """The step the API publishes its scores at (1.0 when every score is a whole number, 0.1 for one decimal...)."""
+    values = [v["score"] for v in scores.values() if finite_number(v.get("score")) is not None]
+    for step in API_RESOLUTIONS:
+        if values and all(abs(v / step - round(v / step)) < 1e-6 for v in values):
+            continue
+        return API_RESOLUTIONS[max(API_RESOLUTIONS.index(step) - 1, 0)]
+    return API_RESOLUTIONS[-1] if values else API_RESOLUTIONS[0]
+
+
+def score_tolerance(scores: dict[str, dict]) -> float:
+    """Largest page/API gap that is only the API's rounding (half its step, never below SCORE_TOLERANCE)."""
+    return max(SCORE_TOLERANCE, api_resolution(scores) / 2 + 1e-9)
+
+
 def records(raw_models: list[dict[str, Any]], api: dict[str, dict] | None = None) -> list[dict[str, Any]]:
-    """One record per scored model x reasoning level; the API's score wins over the page's. Costs use the page's
+    """One record per scored model x reasoning level; the API's score wins over the page's when they differ beyond
+    the API's rounding, else the page's finer score is kept (score_source 'page+api'). Costs use the page's
     full precision, then the new API's published cost per task when the page has none; never estimate a cost."""
     api = api or {}
+    tolerance, coarse = score_tolerance(api), api_resolution(api) > 2 * SCORE_TOLERANCE
     out, seen = [], set()
     for model in raw_models:
         slug = str(model.get("slug") or "").strip() or None
         page_score = finite_number(model.get("intelligenceIndex"))
         score = api[slug]["score"] if slug in api else page_score
+        source = "api" if slug in api else "page"
+        if slug in api and page_score is not None and abs(page_score - score) <= tolerance and coarse:
+            score, source = page_score, "page+api"
         if score is None:
             continue
         if not slug:
@@ -114,7 +138,7 @@ def records(raw_models: list[dict[str, Any]], api: dict[str, dict] | None = None
             cost_source = "api" if cost is not None else None
         seen.add(slug)
         out.append({"name": model.get("shortName") or model.get("name") or slug, "slug": slug, "intelligence_index": score,
-                    "score_source": "api" if slug in api else "page",
+                    "score_source": source,
                     "aa_cost_per_task_intelligence_usd": cost,
                     "cost_source": cost_source,
                     "list_price_1m_input": finite_number(model.get("price1mInputTokens")),
@@ -220,7 +244,8 @@ def updates() -> dict[str, dict]:
 def disagreement(raw_models: list[dict[str, Any]], scores: dict[str, dict]) -> dict[str, Any]:
     both = [(m["slug"], finite_number(m.get("intelligenceIndex")), scores[m["slug"]]["score"]) for m in raw_models
             if m.get("slug") in scores and finite_number(m.get("intelligenceIndex")) is not None]
-    differ = [s for s, page, api in both if abs(page - api) > SCORE_TOLERANCE]
+    tolerance = score_tolerance(scores)
+    differ = [s for s, page, api in both if abs(page - api) > tolerance]
     return {"compared": len(both), "differ": len(differ), "examples": differ[:5]}
 
 
@@ -244,5 +269,6 @@ def source_aa() -> tuple[dict, datetime, str]:
     doc = {"generated_at": now().isoformat(), "source_url": AA_LEADERBOARD_URL,
            "catalogue_url": catalogue_url, "index_version": version,
            "versions": {"aa_intelligence:intelligence": version} if version else {},
-           "api": {"url": AA_API_URL, "models": len(scores), "error": api_error, "check": check}, "data": rows}
+           "api": {"url": AA_API_URL, "models": len(scores), "error": api_error, "check": check,
+                   "resolution": api_resolution(scores)}, "data": rows}
     return doc, now(), AA_LEADERBOARD_URL
