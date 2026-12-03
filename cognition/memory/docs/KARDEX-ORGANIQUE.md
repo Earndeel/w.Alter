@@ -109,3 +109,18 @@ Le Kardex n'a plus d'intelligence ni de stockage propres : il lit Memory (ARCHIT
 - **Limites** : connaissances mal reliées avant le 02/12 ; travaux finis (rien en vigueur) non analysés ; g0 reliées mais
   pas encore preuves d'une compréhension ; aucune relation analysée (aucune paire n'a 4 énoncés communs) ; qualité du
   texte final de Walter non mesurée ; report d'entité perdu au redémarrage.
+
+## 6. Compréhension vivante (03/12/2026)
+
+| Sujet | Règle en vigueur |
+|---|---|
+| Preuves anciennes (g0) | `derived` = preuve ; `legacy_derived` = indice (seul : hypothèse) ; transcriptions, résumés et conjectures psychologiques jamais lus (`_older`, `_noted`) |
+| Sujets | entité `topic` (extraction : `sujet`), candidate aux fils (`views.THREAD_KINDS`), comprise si ≥ 4 énoncés sur ≥ 2 jours |
+| Relation | `_relation_evidence` : énoncés communs, messages qui nomment l'autre, événements, engagements ; à partir de 3 |
+| Déclencheurs | extraction (`mark_learned`), modification ou invalidation d'une preuve (`mark_changed`), vécu mesuré (`mark_lived`), question ouverte, 30 min de calme |
+| Filtre | poids des nouveautés (code) → Decision `understanding_due` (révision seulement) → modèle du poste `memory_extraction` → vérification des preuves (code) |
+| Réécriture | règles changées, ou ≥ 12 preuves nouvelles et ≥ 1/3 : relue sans les anciens points, ancêtres retrouvés par preuves communes |
+| Questions ouvertes | Q… montrées au modèle et à Decision, fermées avec preuve (`answered`), données à la réponse (« à poser si elle change la réponse ») |
+| Lecture | `privacy.cloud_readable` (règle du 03/11) ; projet reconnu en toutes casses ; propriétaire qui parle de lui (`resolve.OWNER_SELF` → `_owner_view`) ; personne sans analyse = relation mesurée |
+
+Mesures (03/12) : réponses avant/après sur 10 demandes, jugées à l'aveugle ; rapport `/root/reports/2026-12-03-memory-comprehension-vivante.md`.
