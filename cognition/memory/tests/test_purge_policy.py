@@ -195,3 +195,27 @@ def test_a_period_that_summarised_the_purged_episode_is_masked_too():
         conn.execute("delete from core.entities where entity_id = %s", (ent,))
     assert got[ep] == (purge.MARK, True) and got[day] == (purge.MARK, True)
     assert got[month] == ("Décembre : quelques projets, rien de précis.", False)
+
+
+def test_a_secret_pattern_purge_quoting_only_keeps_knowledge_that_never_carried_it():
+    """03/12/2026: a pasted key purged by its pattern; the work session and summary built from that conversation do not
+    quote it and stay (with the views built on them); knowledge that quotes it goes."""
+    key = f"Kq7-quoting-{RUN}"
+    sid = events.record_events([_ev(10, f"voila la clef {key}")])["event_ids"][0]
+    with connect() as conn:
+        clean = conn.execute("""insert into core.derived_items (kind, content, status, derived_by, source_event_ids)
+                                values ('work_session', 'Travail avec W.Alter le 28/10', 'derived', 'pytest', %s::uuid[])
+                                returning item_id""", ([sid],)).fetchone()["item_id"]
+        quoting = conn.execute("""insert into core.derived_items (kind, content, status, derived_by, source_event_ids)
+                                  values ('fact', %s, 'derived', 'pytest', %s::uuid[]) returning item_id""",
+                               (f"Monsieur donne la clé {key}", [sid])).fetchone()["item_id"]
+    whole = purge.purge(reason="pytest", requested_by="pytest", pattern=key)
+    assert whole["counts"]["derived"] == 2
+    dry = purge.purge(reason="pytest", requested_by="pytest", pattern=key, quoting_only=True)
+    assert dry["counts"]["events"] == 1 and dry["counts"]["derived"] == 1
+    purge.purge(reason="pytest", requested_by="pytest", pattern=key, quoting_only=True, execute=True)
+    with connect() as conn:
+        left = {str(r["item_id"]) for r in conn.execute("select item_id from core.derived_items where item_id = any(%s)",
+                                                        ([clean, quoting],))}
+        assert left == {str(clean)}
+        assert not conn.execute("select 1 from core.events where event_id = %s", (sid,)).fetchone()
