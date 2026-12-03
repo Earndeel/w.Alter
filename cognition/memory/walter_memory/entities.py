@@ -539,7 +539,7 @@ with conv as (   -- whom the owner answered one to one, or whose e-mail he answe
       and coalesce(d.attributes->>'chat_type', 'single') <> 'group'),
 base as (select entity_id id from kardex.relationship_baselines where window_name = 'all' and from_me > 0),
 known as (       -- whom or what current knowledge is about, or names in two conversations (not a computed flow)
-    select s id, count(*) n from core.derived_items d, unnest(d.subject_entity_ids) s
+    select s id, count(*) n, count(distinct coalesce(d.valid_from, d.created_at)::date) days from core.derived_items d, unnest(d.subject_entity_ids) s
     where d.generation = 'g1' and d.derived_by = 'l3.extract' and d.kind <> 'summary'
       and d.status in ('derived', 'verified', 'contested') and (%(ids)s::uuid[] is null or s = any(%(ids)s::uuid[]))
     group by 1 having bool_or(not coalesce(d.attributes->'mentions' ? s::text, false)) or count(distinct d.source_refs->>'segment') >= 2),
@@ -567,7 +567,8 @@ select e.entity_id::text id, e.status, e.entity_type, case
     when e.entity_type = 'place' then case when e.attributes ? 'home' then 'domicile probable'
          when e.entity_id in (select id from stays where days >= 2 or hours >= 4) then 'il y revient ou y reste'
          when e.entity_id in (select id from known) then 'connaissances' end
-    when e.entity_type = 'topic' then null
+    when e.entity_type = 'topic' then case when e.attributes->>'origin' = 'entities.cited@1'      -- a subject followed over time
+         and e.entity_id in (select id from known where n >= 4 and days >= 2) then 'sujet suivi' end
     when e.attributes ? 'path' or e.attributes ? 'module' then 'connaissances'
     when e.entity_id in (select id from known where n >= 3 or not e.attributes ? 'candidate') then 'connaissances'
     when e.entity_id in (select id from related) then 'relation'
@@ -764,7 +765,7 @@ def resolve_person(name: str) -> str | None:
 CITED = "entities.cited@1"
 STATED = "entities.stated"
 CITED_TYPES = {"personne": "person", "projet": "project", "composant": "component", "organisation": "organization",
-               "outil": "tool", "lieu": "place"}
+               "outil": "tool", "lieu": "place", "sujet": "topic"}
 LINKS = {"client_de": "client_of", "fournisseur_de": "supplier_of", "travaille_avec": "works_with", "travaille_sur": "works_on",
          "famille_de": "family_of", "ami_de": "friend_of", "membre_de": "member_of", "possede": "owns", "situe_a": "located_in",
          "utilise": "uses", "fait_partie_de": "part_of"}
@@ -807,7 +808,8 @@ def cited(conn, data: dict, kept: list[dict], seg: list[dict], *, chan: str) -> 
             continue
         t = CITED_TYPES.get((e.get("type") or "").strip().lower())
         name = " ".join(e["name"].split())
-        if not t or f" {resolve.fold(name)} " not in text or _bad_name(name, t):
+        said = f" {resolve.fold(name)} " in text or t == "topic" and all(w in text for w in resolve.fold(name).split() if len(w) > 3)
+        if not t or not said or _bad_name(name, t):
             out["stats"]["refused"] += 1
             continue
         wanted.setdefault((t, resolve.fold(name)), name)
@@ -822,7 +824,8 @@ def cited(conn, data: dict, kept: list[dict], seg: list[dict], *, chan: str) -> 
         hit = {"name": name, "type": t}
         out["map"][(t, f)] = hit
         if t in PROJECT_TYPES:
-            eid = resolve_project(name)
+            subj = resolve.find(name, ("topic",), first=False, fresh=True) if t == "topic" else []
+            eid = subj[0]["id"] if subj else resolve_project(name)
             hit.update({"id": eid, "why": "nom"} if eid else {"new": True})
         else:
             rows = resolve.find(name, (t,), first=t == "person", fresh=True)
@@ -893,7 +896,7 @@ def _hit(gate_, named: dict, types: tuple, name: str) -> dict | None:
     return hit
 
 
-ANY = ("person", "project", "component", "organization", "tool", "place")
+ANY = ("person", "project", "component", "organization", "tool", "place", "topic")
 
 
 def attach(gate_, item_id: str, st: dict, named: dict, *, key: str, at, cls: str) -> int:
@@ -913,7 +916,7 @@ def attach(gate_, item_id: str, st: dict, named: dict, *, key: str, at, cls: str
     for n in st.get("names") or []:
         h = _hit(gate_, named, ANY, n)
         if h and h.get("id"):
-            names.append(h["id"])
+            (about if h.get("type") == "topic" else names).append(h["id"])     # a subject is what the statement is about
         elif h and h.get("unclear"):
             unclear.append(h["name"])
     have = list(map(str, row["subject_entity_ids"] or []))
