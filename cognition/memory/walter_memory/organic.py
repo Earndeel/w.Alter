@@ -10,6 +10,7 @@ DEFAULTS = {"generations": {"enforce": True}, "extraction": {"mode": "active"}, 
             "consolidation": {"mode": "shadow", "poste": "general/L3"},
             "episodes": {"mode": "active", "every_s": 600, "plans_every_s": 1800, "plans_per_run": 20, "attest": True},
             "periods": {"tz": "Asia/Bangkok"},
+            "history": {"sources": [], "events": 160, "workers": 3, "subscription": "openai-plus", "ceiling": 75, "margin": 10},
             "privacy": {"cloud_context": "cloud_allowed", "pseudonymise": True, "kardex_cloud": "policy"},
             "stages": {},
             "rules": {"always": "all", "relevance_only_channels": ["contact"], "relevance_only_subjects": ["project:"]},
@@ -20,7 +21,7 @@ DEFAULTS = {"generations": {"enforce": True}, "extraction": {"mode": "active"}, 
 # The model-driven stages of the organic chain, each with its own switch (A2, 2026-11-19). A stage absent from
 # [stages] follows [extraction] mode (the single switch of 2026-11-14), so an older config keeps its meaning.
 STAGES = ("extraction", "catchup", "reconcile_existing", "retype", "episode_summaries",
-          "reconsolidation_universal", "understanding")
+          "reconsolidation_universal", "understanding", "history")
 
 
 @lru_cache(maxsize=1)

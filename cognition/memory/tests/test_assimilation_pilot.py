@@ -100,3 +100,60 @@ def test_an_external_assistant_is_read_like_an_agent_conversation_and_named():
     assert all("ChatGPT" in understanding.label(x["epistemic"], x["attributes"], x["stage"]) for x in theirs)
     assert any(x["epistemic"] == "stated_owner" for x in rows)
     extract2.backfill_revert(r["tag"], confirm=True)
+
+
+def test_background_work_takes_only_the_slack_of_the_week():
+    """03/12/2026: the history is a background load — below the week's linear pace minus a margin, below a ceiling."""
+    from datetime import datetime, timezone
+    from walter_memory import quota
+    reset = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    cfg = {"subscription": "openai-plus", "ceiling": 75, "margin": 10}
+    at = lambda days_left: reset - timedelta(days=days_left)
+    meter = lambda used, age=60: {"used_percent": used, "resets_at": reset.isoformat(), "age_s": age}
+    assert not quota.background(cfg, now=at(6.9), meter=meter(1))["ok"]           # the week just began: nothing to spare
+    mid = quota.background(cfg, now=at(3.5), meter=meter(30))
+    assert mid["ok"] and mid["allowed_percent"] == 40.0                            # half the week, 30 % used: slack
+    assert not quota.background(cfg, now=at(3.5), meter=meter(45))["ok"]           # daily use ahead of the pace
+    assert not quota.background(cfg, now=at(0.2), meter=meter(76))["ok"]           # never above the ceiling
+    assert not quota.background(cfg, now=at(3.5), meter=meter(5, age=4 * 3600))["ok"]   # an old reading is not trusted
+    assert not quota.background(cfg, now=at(3.5), meter={})["ok"]
+
+
+def test_the_history_is_read_in_the_background_slice_by_slice(monkeypatch):
+    """ChatGPT's export is read by the catch-up runs, oldest first, through the same backfill; paused or out of pace,
+    nothing is read and nothing is lost."""
+    from walter_memory import events, organic, quota
+    chat, old = f"chatgpt-{uuid.uuid4().hex[:8]}", NOW.replace(year=2001)
+    mk = lambda et, text, at: {"event_type": et, "source": "chatgpt", "source_account": "pytest", "source_id": uuid.uuid4().hex,
+                               "thread_id": chat, "occurred_at": at, "content": text, "privacy_class": "cloud_allowed", "payload": {}}
+    retract = lambda evs: evs and events.record_events([{"event_type": "event.retracted", "source": "walter", "source_id": f"retract:{e}",
+                                                         "occurred_at": NOW, "payload": {"target_event_id": str(e)}, "privacy_class": "cloud_allowed"}
+                                                        for e in evs])
+    with connection() as conn:      # a former run's messages, uncovered again by its revert, would be read first
+        retract([r["event_id"] for r in conn.execute("""select event_id from core.events e where source = 'chatgpt'
+                   and occurred_at < '2002-01-01' and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                   and r.payload->>'target_event_id' = e.event_id::text)""")])
+    ids = events.record_events([mk("message.sent", "Je cherche un cadeau pour ma mère qui adore le jardinage", old),
+                                mk("message.received", "Un kit de semis de plantes aromatiques est une bonne idée.", old + timedelta(minutes=1))])["event_ids"]
+    base = organic.settings()
+    conf = {**base, "stages": {**base["stages"], "history": "active"},
+            "history": {**base["history"], "sources": ["chatgpt"], "events": 2, "workers": 1}}
+    monkeypatch.setattr(organic, "settings", lambda: conf)
+    monkeypatch.setattr(quota, "background", lambda cfg=None, **k: {"ok": False, "reason": "rythme"})
+    assert extract2.history_slice()["stopped"] == "pace"
+    monkeypatch.setattr(quota, "background", lambda cfg=None, **k: {"ok": True, "subscription": "openai-plus"})
+
+    def chat_model(messages, **kw):
+        out = {"items": [{"type": "fait", "author": "monsieur", "domain": "personnel", "text": "La mère de Monsieur adore le jardinage.",
+                          "msgs": [1], "quote": "ma mère qui adore le jardinage"}]}
+        return {"content": json.dumps(out), "cost_usd": 0.0, "model": "scripted", "usage": {}}
+    r = extract2.history_slice(chat=chat_model)
+    try:
+        assert r["source"] == "chatgpt" and r["segments"] == 1 and r["items"] == 1 and r["tag"].startswith("historique-chatgpt-")
+        with connection() as conn:
+            assert conn.execute("select count(*) n from extraction.covered where event_id = any(%s::uuid[])", (ids,)).fetchone()["n"] == 2
+    finally:
+        extract2.backfill_revert(r["tag"], confirm=True)
+        retract(ids)
+    conf["stages"]["history"] = "paused"
+    assert extract2.history_slice()["stopped"] == "paused"

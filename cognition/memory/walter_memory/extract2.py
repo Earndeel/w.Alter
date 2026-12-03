@@ -1543,12 +1543,90 @@ def catchup_messages(events: int = 120, *, workers: int = 2, dry: bool = False, 
         args = (list(RUNTIMES), list(MESSAGE_TYPES), v1, ls, PROCESSOR)
         ids = [str(r["event_id"]) for r in conn.execute(
             f"select e.event_id {sql} order by e.occurred_at, e.event_id limit %s", (*args, events)).fetchall()]
-        if not ids:
-            return {"done": True, "remaining": 0}
+        if not ids:      # the runtimes' window is read: the rest of the owner's history, in the background
+            return {"done": True, "remaining": 0, "history": history_slice(dry=dry, chat=chat)}
     tag = f"rattrapage-{datetime.now(timezone.utc):%Y-%m-%d}"
     out = backfill(ids, tag=tag, chat=chat, window=0, workers=workers, dry=dry, generation="g1")
     with connection() as conn:
         out["remaining"] = conn.execute(f"select count(*) n {sql}", args).fetchone()["n"]
+    return out
+
+
+def _history_ids(conn, source: str, events: int, threads: int) -> list[str]:
+    """The next uncovered messages of a history source. A contact source: its 1:1 conversations ingested before
+    contacts_start (live reads the rest), the richest conversations first (the owner's closest people first), oldest
+    first within each, `threads` conversations at once. Another source (an external assistant's export): oldest first."""
+    base = """from core.events e where e.source = %(src)s and e.event_type = any(%(types)s) and e.thread_id is not null
+              and (not %(contact)s or (e.payload->'chat'->>'type' = 'single' and e.ingested_at < %(start)s))
+              and not exists (select 1 from extraction.covered cv where cv.processor = %(proc)s and cv.event_id = e.event_id)
+              and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                              and r.payload->>'target_event_id' = e.event_id::text)"""
+    contact = channel(source) == "contact"
+    start = contacts_start(conn) if contact else None
+    if contact and start is None:
+        return []
+    args = {"src": source, "types": list(MESSAGE_TYPES), "contact": contact, "start": start, "proc": PROCESSOR}
+    if not contact:
+        return [str(r["event_id"]) for r in conn.execute(
+            f"select e.event_id {base} order by e.occurred_at, e.event_id limit %(n)s", {**args, "n": events}).fetchall()]
+    tids = [r["thread_id"] for r in conn.execute(
+        f"select e.thread_id {base} group by e.thread_id order by count(*) desc, e.thread_id limit %(k)s",
+        {**args, "k": threads}).fetchall()]
+    each = max(1, events // max(1, len(tids)))
+    return [str(r["event_id"]) for t in tids for r in conn.execute(
+        f"select e.event_id {base} and e.thread_id = %(t)s order by e.occurred_at, e.event_id limit %(n)s",
+        {**args, "t": t, "n": each}).fetchall()]
+
+
+def history_slice(*, dry: bool = False, chat=None) -> dict:
+    """The owner's whole history (03/12/2026, mission « Assimilation globale et compréhension cognitive personnelle »):
+    once the runtimes' window is read, each catch-up run reads one slice of the history sources, in the order of
+    organic.toml [history] sources (ChatGPT, then his 1:1 conversations with people, richest first), through backfill()
+    — the same extraction, reconciliation and write gate as live, so one reading feeds him, the people, their
+    relations, events and entities at once. Background load: a slice starts only within the subscription's slack
+    (quota.background: below the week's linear pace minus a margin, below a ceiling), so development and daily use keep
+    their share; switch [stages] history (\"paused\" suspends, \"active\" resumes where it stopped: coverage is
+    idempotent). Ledger per source and day: tag historique-<source>-YYYY-MM-DD (backfill_revert undoes it)."""
+    from . import organic, quota
+    if organic.stage("history")["mode"] != "active":
+        return {"stopped": "paused"}
+    cfg = organic.settings().get("history") or {}
+    pace = quota.background(cfg)
+    if not pace["ok"]:
+        return {"stopped": "pace", **pace}
+    events, workers = int(cfg.get("events", 160)), int(cfg.get("workers", 3))
+    with connection() as conn:
+        for source in cfg.get("sources") or []:
+            if source not in SOURCES:
+                continue
+            ids = _history_ids(conn, source, events, workers)
+            if ids:
+                break
+        else:
+            return {"done": True}
+    tag = f"historique-{source}-{datetime.now(timezone.utc):%Y-%m-%d}"
+    out = backfill(ids, tag=tag, chat=chat, window=0, workers=workers, dry=dry, generation="g1")
+    out.update(source=source, pace={k: pace.get(k) for k in ("subscription", "used_percent", "allowed_percent")})
+    return out
+
+
+def history_status() -> dict:
+    """What is left of each history source (messages not yet read), and the gate's verdict now."""
+    from . import organic, quota
+    cfg = organic.settings().get("history") or {}
+    out = {"stage": organic.stage("history")["mode"], "pace": quota.background(cfg), "sources": {}}
+    with connection() as conn:
+        start = contacts_start(conn)
+        for source in cfg.get("sources") or []:
+            contact = channel(source) == "contact"
+            r = conn.execute("""select count(*) total, count(*) filter (where exists (select 1 from extraction.covered cv
+                                  where cv.processor = %(proc)s and cv.event_id = e.event_id)) read
+                                from core.events e where e.source = %(src)s and e.event_type = any(%(types)s)
+                                  and e.thread_id is not null
+                                  and (not %(contact)s or (e.payload->'chat'->>'type' = 'single' and e.ingested_at < %(start)s))""",
+                             {"proc": PROCESSOR, "src": source, "types": list(MESSAGE_TYPES), "contact": contact,
+                              "start": start}).fetchone()
+            out["sources"][source] = {"messages": r["total"], "read": r["read"], "left": r["total"] - r["read"]}
     return out
 
 
