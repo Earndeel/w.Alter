@@ -32,7 +32,8 @@ Walter Memory core (spec and decisions: `/walter/docs/` — ARCHITECTURE, DECISI
   impossible), `entities.py` (qualification of an entity: nature, then standing; `link_stock` links old knowledge),
   `understanding.py` (ONE mechanism for entities, relations, habits, preferences, behaviour, objectives, decisions,
   problems: `understand(key)`, every point citing its evidence, through the queue `memory.understanding`;
-  `view(entity, needs)` composes what a reader asks), signals `entity_ref` / `entity_needs` in
+  `view(entity, needs)` composes what a reader asks, the owner's dimensions included; older knowledge is proof or clue,
+  rewriting from the evidence, open questions: `docs/KARDEX-ORGANIQUE.md` § 6), signals `entity_ref` / `entity_needs` in
   `manifest/decisions.json`, `style.py` (measured, never stored). Links and points are written through the knowledge
   gate: tagged and reversible.
 - `tests/` — `venv/bin/python -m pytest -q tests/`.
