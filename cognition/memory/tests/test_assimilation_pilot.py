@@ -67,3 +67,36 @@ def test_depth_follows_how_much_is_said_never_who_it_is():
     with connection() as c:
         small = understanding._depth(c, "false", {})
     assert small == understanding.ITEMS and understanding.DEEP * understanding.ITEMS >= 4 * understanding.ITEMS
+
+
+def test_an_external_assistant_is_read_like_an_agent_conversation_and_named():
+    """ChatGPT (export, 03/12/2026): the same agent reading, by backfill; the assistant is named, never W.Alter; what it
+    says is its own word."""
+    from walter_memory import events
+    chat, old = f"chatgpt-{uuid.uuid4().hex[:8]}", NOW - timedelta(days=200)
+    mk = lambda et, text, at: {"event_type": et, "source": "chatgpt", "source_account": "pytest", "source_id": uuid.uuid4().hex,
+                               "thread_id": chat, "occurred_at": at, "content": text, "privacy_class": "cloud_allowed", "payload": {}}
+    ids = events.record_events([mk("message.sent", "Je me remets au surf, quelle planche pour débuter à Bali ?", old),
+                                mk("message.received", "Une mousse de 8 pieds est idéale pour débuter.", old + timedelta(minutes=1))])["event_ids"]
+    seen = []
+
+    def chat_model(messages, **kw):
+        p = messages[0]["content"]
+        seen.append(p)
+        lines = [l for l in p.split("Messages à analyser (numérotés, seuls citables) :", 1)[1].splitlines() if l[:2] in ("1.", "2.")]
+        assert lines[1].startswith("2. [ChatGPT ·") and "assistant externe" in p and "W.Alter" not in p.split("Contexte")[0]
+        out = {"items": [{"type": "fait", "author": "monsieur", "domain": "personnel", "text": "Monsieur se remet au surf, à Bali.",
+                          "msgs": [1], "quote": "Je me remets au surf"},
+                         {"type": "proposition", "author": "assistant", "domain": "personnel",
+                          "text": "Une mousse de 8 pieds est conseillée pour débuter.", "msgs": [2], "quote": "Une mousse de 8 pieds"}]}
+        return {"content": json.dumps(out), "cost_usd": 0.0, "model": "scripted", "usage": {}}
+    r = extract2.backfill(ids, tag=f"pytest-gpt-{uuid.uuid4().hex[:6]}", chat=chat_model, workers=1, window=0)
+    assert r["segments"] == 1 and seen
+    with connection() as conn:
+        rows = conn.execute("""select epistemic, stage, attributes from core.derived_items where derived_by = 'l3.extract'
+                               and source_event_ids && %s::uuid[] and status <> 'retracted'""", (ids,)).fetchall()
+    assert rows and all(x["attributes"].get("assistant") == "ChatGPT" for x in rows)
+    theirs = [x for x in rows if x["epistemic"] == "agent_reported"]
+    assert all("ChatGPT" in understanding.label(x["epistemic"], x["attributes"], x["stage"]) for x in theirs)
+    assert any(x["epistemic"] == "stated_owner" for x in rows)
+    extract2.backfill_revert(r["tag"], confirm=True)
