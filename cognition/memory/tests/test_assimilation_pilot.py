@@ -157,3 +157,45 @@ def test_the_history_is_read_in_the_background_slice_by_slice(monkeypatch):
         retract(ids)
     conf["stages"]["history"] = "paused"
     assert extract2.history_slice()["stopped"] == "paused"
+
+
+def test_an_aspect_of_a_rich_portrait_is_understood_in_depth_by_the_same_mechanism(monkeypatch):
+    """03/12/2026 (« pas de taille maximale arbitraire »): an aspect the portrait names with several points becomes its own
+    understanding (entity:owner/<aspect>), reading what bears on it; Context goes down to it when asked."""
+    monkeypatch.setattr(understanding, "ITEMS", 4)
+    tag = uuid.uuid4().hex[:6]
+    texts = [f"Monsieur a fait une saison à Val-d'Isère {tag}", f"Monsieur a travaillé comme analyste de données {tag}",
+             f"Monsieur a quitté son poste d'analyste pour la publicité {tag}", f"Monsieur aime la moto {tag}",
+             f"Monsieur fait du drift le dimanche {tag}", f"Monsieur a vécu en colocation à Lyon {tag}"]
+    with connection() as c:
+        for i, text in enumerate(texts * 2):
+            c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, epistemic, stage, privacy_class,
+                                                         attributes, source_event_ids, valid_from)
+                         values ('fact', %s, 'derived', 'l3.extract', 'g1', 'stated_owner', 'stated', 'cloud_allowed', %s, %s::uuid[], %s)""",
+                      (f"{text} ({i})", json.dumps({"act": "fact", "subject": "owner"}), [str(uuid.uuid4())], NOW - timedelta(days=90 * (i % 6))))
+
+    def k(t, words):
+        return next(x.split()[0] for x in t.splitlines() if words in x and tag in x)
+
+    def portrait(t):
+        return {"points": [point("Il a été analyste de données.", [k(t, "analyste de données")]) | {"aspect": "Parcours"},
+                           point("Il est passé de la data à la publicité.", [k(t, "publicité")]) | {"aspect": "Parcours"},
+                           point("Il aime la moto.", [k(t, "moto")]) | {"aspect": "Loisirs"}]}
+    assert understanding.understand("entity:owner", chat=Model(portrait), force=True)["status"] == "stored"
+    with connection() as c:
+        queued = {r["key"] for r in c.execute("select key from processing.queue where processor = 'memory.understanding' and key like 'entity:owner/%%'")}
+    assert "entity:owner/parcours" in queued and "entity:owner/loisirs" not in queued     # several points make an aspect worth it
+    seen = []
+
+    def deep(t):
+        seen.append(t)
+        return {"points": [point("Analyste de données, puis publicité.", [k(t, "analyste de données"), k(t, "publicité")])
+                           | {"aspect": "étapes", "kind": "évolution"}]}
+    r = understanding.understand("entity:owner/parcours", chat=Model(deep), force=True)
+    assert r["status"] == "stored"
+    assert "moto" not in seen[0]                                                   # what bears on the aspect, not the rest
+    with connection() as c:
+        f = understanding.current(c, "entity:owner/parcours")
+        assert f["title"] == "Monsieur — parcours" and f["points"][0]["kind"] == "évolution"
+        text, _ = understanding._owner_view(c, "raconte mon parcours, de la data à la publicité", 900)
+    assert "Parcours, en profondeur" in text and "puis publicité" in text
