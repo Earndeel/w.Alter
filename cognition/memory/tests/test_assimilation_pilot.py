@@ -223,8 +223,9 @@ def test_the_interview_guide_is_read_from_the_understandings_and_served_as_a_vie
     assert any(tag in x["text"] for x in guide["check"])
     assert any(k["about"] == "portrait" for k in guide["known"])
     from walter_memory import projection
-    view = projection.read({"key": "entretien", "max_tokens": 4000})
+    view = projection.read({"key": "questions", "max_tokens": 4000})
     assert f"Pourquoi a-t-il quitté Lyon {tag}" in view["content"] and "ne jamais redemander" in view["content"]
+    assert "notes vocales" in view["content"] and projection.read({"key": "entretien"})["key"] == "questions"   # old name kept
     with connection() as c:                       # Context tells what it does not know yet, and who said what
         text, _ = understanding._owner_view(c, "qu'est-ce que tu ne sais pas de mon passé à Lyon", 1500)
     assert "Ce que Walter ne sait pas encore" in text and f"quitté Lyon {tag}" in text and "dit par lui" in text

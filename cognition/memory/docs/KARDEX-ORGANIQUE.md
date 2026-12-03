@@ -253,11 +253,13 @@ points). Context y descend quand la demande en parle.
 rapporté par un agent, déduit, confirmé par lui) ; une rubrique « Ce que Walter ne sait pas encore » donne les questions
 ouvertes de ce qui est montré et l'historique pas encore lu (« une absence ici n'est pas une preuve »).
 
-**Entretien biographique (aucun stockage nouveau).** `understanding.interview()` / vue `memory_view("entretien")` : ce
-qui est déjà su (ne pas redemander), tensions / hypothèses / lectures sur une seule preuve à faire confirmer, questions
-ouvertes (vie d'abord, pratiques en passant), années sans source ou pas encore lues. Consigne vocale dans
-`@instance/config/interfaces/voice.md`. Les réponses sont des conversations `walter` (via voice) lues par l'extraction
-en direct : elles révisent la compréhension et ferment les questions par le mécanisme existant.
+**Questions écrites à Monsieur (aucun stockage nouveau ; il n'y a pas d'entretien vocal, Monsieur 03/12/2026).**
+`understanding.interview()` / vue `memory_view("questions")` (alias `entretien`) : ce qui est déjà su (ne pas
+redemander), tensions / hypothèses / lectures sur une seule preuve à faire confirmer, questions ouvertes (vie d'abord,
+pratiques en passant), famille de l'arbre (échanges mesurés ou non, homonymes à trancher), années sans source ou pas
+encore lues. Il répond par **notes vocales Telegram**, simplement transcrites (poste Router `stt`) : la transcription
+est son message dans une conversation `walter`, lu par l'extraction en direct, qui révise la compréhension et ferme les
+questions par le mécanisme existant (vérifié : les notes vocales de novembre-décembre sont dans `core.events` et extraites).
 
 **Évaluation (juge Opus aveugle, 10 demandes réelles sur Monsieur, /250).** Ancien mécanisme (6 facettes) 97 → portrait +
 aspects 141 → avec provenance et lacunes **180** ; pertinence 1,6 → 3,1, profondeur 1,7 → 3,2, justesse 3,7 → 4,2,
@@ -299,7 +301,7 @@ Une personne sur une photo n'est jamais une identité confirmée.
 actuelles, 14 suivies en pause, 3 suivies autrefois, 58 régulières, 17 régulières autrefois, 259 ponctuelles ; 11
 relations à sens unique ; les 30 premières font 73 % des messages ; 25 ont une compréhension écrite. Fréquence ≠
 importance : le profil mesuré est le rythme ; la place d'une personne vient de sa compréhension et de ce que Monsieur
-en dit (aucun lien déclaré au 03/12 → questions de l'entretien).
+en dit (aucun lien déclaré au 03/12 → questions écrites).
 
 **Audit PostgreSQL (où est quoi).** Portrait de Monsieur = `views.view` clé `entity:owner` (22 points) + 7 aspects
 `entity:owner/<aspect>` (`views.version` = versions, `views.evidence` = preuves). Une autre personne = une vue
