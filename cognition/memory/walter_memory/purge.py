@@ -48,6 +48,7 @@ LEDGER_ENV = "WALTER_MEMORY_PURGE_LEDGER"
 KINDS = ("event", "derived", "object", "walter_logs")
 COUNT_KEYS = {"event": "events", "derived": "derived", "object": "objects", "walter_logs": "walter_logs"}  # history
 MARK = "«purgé»"
+QUOTING = "quoting_only:"   # ledger operation: knowledge built from this event was kept on purpose (03/12/2026)
 
 
 def _fp(values) -> list[str]:
@@ -106,7 +107,8 @@ def select_targets(conn, *, event_ids=None, object_refs=None, pattern=None, sess
     """quoting_only (a secret found by its pattern, 03/12/2026): knowledge built from a matched event goes only if it
     quotes the pattern itself; a work session or a summary of the conversation that never carried the value stays, and
     so do the views built on it (a purge of one pasted key masked 1 086 view versions otherwise). A later `reapply` on a
-    restored database is conservative: it removes the knowledge citing the events again."""
+    restored database keeps that choice: the ledger names these events (operation `quoting_only:<event id>`), so verify
+    and reapply leave the knowledge built from them alone, the knowledge that quoted the value being a target itself."""
     t = {k: [] for k in KINDS}
     if derived_ids:   # one piece of knowledge (e.g. a run experience of a test conversation)
         t["derived"] += [r["item_id"] for r in conn.execute(
@@ -166,9 +168,15 @@ def _built_from(conn, derived: list[str], events: list, pattern: str | None) -> 
     return sorted(found)
 
 
+def _kept(led: dict[str, set[str]]) -> set[str]:
+    """Events purged with quoting_only: the knowledge built from them stays."""
+    return {x[len(QUOTING):] for x in led.get("operation", ()) if x.startswith(QUOTING)}
+
+
 def present(conn, led: dict[str, set[str]]) -> dict:
     """The ledger targets that exist again (restored, or never removed): what reapply would remove."""
     ev, dv, ob, wl = (sorted(led.get(k, ())) for k in KINDS)
+    cev = [e for e in ev if e not in _kept(led)]      # events whose knowledge goes with them
     out = {k: [] for k in KINDS}
     if ev:
         out["event"] = [str(r["event_id"]) for r in conn.execute(
@@ -176,7 +184,7 @@ def present(conn, led: dict[str, set[str]]) -> dict:
     if ev or dv:
         out["derived"] = [str(r["item_id"]) for r in conn.execute(
             """select item_id from core.derived_items where item_id = any(%s::uuid[])
-                  or (cardinality(%s::uuid[]) > 0 and source_event_ids && %s::uuid[])""", (dv, ev, ev))]
+                  or (cardinality(%s::uuid[]) > 0 and source_event_ids && %s::uuid[])""", (dv, cev, cev))]
     if ob:
         out["object"] = [str(r["id"]) for r in conn.execute(
             "select id from core.objects where id = any(%s::uuid[]) and purged_at is null", (ob,))]
@@ -365,16 +373,18 @@ def _remove(conn, t: dict) -> dict:
     ev, dv, ob, wl = (list(t.get(k) or []) for k in KINDS)
     n = collections.Counter()
     src_refs = []
-    cascade = not t.get("quoting_only")    # quoting_only: knowledge citing the events stays unless it is a target itself
+    # quoting_only (or a reapply of such a purge): knowledge citing those events stays unless it is a target itself
+    kept = set(map(str, ev)) if t.get("quoting_only") else set(t.get("kept") or ())
+    cev = [e for e in ev if str(e) not in kept]
     quotes = _quotes(conn, list(dv) + ([str(r["item_id"]) for r in conn.execute(
-        "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (ev,))] if ev and cascade else []),
+        "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (cev,))] if cev else []),
         ev, t.get("pattern")) if (dv or ev) else None   # before the events and knowledge they come from go
     if ev:
         src_refs = [r["ref"] for r in conn.execute(
             "select source || ':' || source_id ref from core.events where event_id = any(%s::uuid[])", (ev,))]
-        if cascade:
+        if cev:
             dv = sorted(set(dv) | {str(r["item_id"]) for r in conn.execute(
-                "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (ev,))})
+                "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (cev,))})
         seen = conn.execute("""select array_agg(distinct actor_identity_id) filter (where actor_identity_id is not null) a,
                                       array_agg(distinct thread_id) filter (where thread_id is not null) t
                                from core.events where event_id = any(%s::uuid[])""", (ev,)).fetchone()
@@ -446,15 +456,18 @@ def _remove(conn, t: dict) -> dict:
     return dict(n)
 
 
-def _record_ledger(conn, pid: int, targets: dict, reason: str) -> None:
+def _record_ledger(conn, pid: int, targets: dict, reason: str, quoting_only: bool = False) -> None:
+    kinds = (*KINDS, "operation")
+    if quoting_only and targets.get("event"):
+        targets = {**targets, "operation": [QUOTING + str(e) for e in targets["event"]]}
     with conn.cursor() as cur:
         cur.executemany("""insert into system.purge_ledger (purge_id, kind, target) values (%s, %s, %s)
                            on conflict (kind, target) do nothing""",
-                        [(pid, k, x) for k in KINDS for x in targets.get(k) or ()])
+                        [(pid, k, x) for k in kinds for x in targets.get(k) or ()])
     # the instance copy is written before the commit: a line whose purge rolled back is harmless (reapply finds
     # nothing), a committed purge without its line could be undone by a restore
     at = datetime.now(timezone.utc).isoformat()
-    for k in KINDS:
+    for k in kinds:
         if targets.get(k):
             ledger_append({"purge_id": pid, "at": at, "kind": k, "targets": list(targets[k]),
                            "reason_sha256": hashlib.sha256(reason.encode()).hexdigest()})
@@ -483,13 +496,14 @@ def purge(*, reason: str, requested_by: str, event_ids=None, object_refs=None, p
                          (requested_by, reason, json.dumps(selector),
                           _fp([x for k in KINDS for x in targets[k]]), json.dumps(counts)))
             return {"status": "dry_run", "counts": counts}
-        removed = _remove(conn, {**targets, "pattern": pattern, "quoting_only": quoting_only and bool(pattern) and not event_ids})
+        quoting_only = quoting_only and bool(pattern) and not event_ids
+        removed = _remove(conn, {**targets, "pattern": pattern, "quoting_only": quoting_only})
         counts = {COUNT_KEYS[k]: len(v) for k, v in targets.items()}
         pid = conn.execute("""insert into system.purges (requested_by, reason, selector, fingerprints, counts, status,
                                   backups_rewritten) values (%s,%s,%s,%s,%s,'executed',false) returning purge_id""",
                            (requested_by, reason, json.dumps(selector), _fp([x for k in KINDS for x in targets[k]]),
                             json.dumps({**counts, "removed": removed}))).fetchone()["purge_id"]
-        _record_ledger(conn, pid, targets, reason)
+        _record_ledger(conn, pid, targets, reason, quoting_only)
     if targets["object"]:
         # S3 deletes through rclone land in Drive's trash. `rclone cleanup` (EmptyTrash) is refused under the drive.file
         # scope (403, seen 27/11/2026), so the trashed files of the two vault roots are deleted one by one instead.
@@ -512,7 +526,7 @@ def reapply(*, requested_by: str, execute: bool = False) -> dict:
         if not execute:
             out["status"] = "dry_run"
             return out
-        removed = _remove(conn, {k: found[k] for k in KINDS}) if any(found[k] for k in KINDS) else {}
+        removed = _remove(conn, {**{k: found[k] for k in KINDS}, "kept": _kept(led)}) if any(found[k] for k in KINDS) else {}
         refs = [x for k in ("event", "derived", "object") for x in sorted(led.get(k, ()))]
         if refs:   # chunks rebuilt from an older dump even when their sources are already gone
             removed["search_chunks_left"] = conn.execute("delete from search.chunks where ref_id = any(%s::uuid[])",

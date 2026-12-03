@@ -219,3 +219,8 @@ def test_a_secret_pattern_purge_quoting_only_keeps_knowledge_that_never_carried_
                                                         ([clean, quoting],))}
         assert left == {str(clean)}
         assert not conn.execute("select 1 from core.events where event_id = %s", (sid,)).fetchone()
+        # the health check and a reapply after a restore keep that choice: the kept knowledge is not "present again"
+        assert str(clean) not in purge.present(conn, purge.ledger(conn))["derived"]
+    purge.reapply(requested_by="pytest", execute=True)
+    with connect() as conn:
+        assert conn.execute("select 1 from core.derived_items where item_id = %s", (clean,)).fetchone()
