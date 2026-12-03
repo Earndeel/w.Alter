@@ -32,10 +32,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+from . import privacy
 from .db import connection
 
 log = logging.getLogger(__name__)
-CLOUD = ("cloud_allowed", "redacted_cloud")
 BUILDER = "understanding@2"
 REL_BLOCKS = {"identity": ("identity",), "commitments": ("commitments", "follow_up"),
               "relationship": ("relation", "changes", "rhythm", "contexts", "history"),
@@ -68,6 +68,11 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
         if not e:
             return {"text": "", "sources": [], "parts": {}, "missing": needs, "ms": 0}
         name = e["canonical_name"]
+        from .entities import owner_id
+        if entity_id == owner_id(conn):
+            text, shown = _owner_view(conn, ref or "", budget)
+            return {"text": text, "sources": shown, "parts": {"analysis": len(shown)}, "missing": [] if shown else ["analysis"],
+                    "ms": round((time.perf_counter() - t0) * 1000, 1)}
         blocks: dict[str, tuple[str, list[tuple[str, str | None]], list[str]]] = {}
         order: list[str] = []
         sources: list[str] = [f"entity:{entity_id}"]
@@ -137,7 +142,7 @@ def _recent(conn, entity_id: str, name: str):
                            where source = %s and thread_id = %s and event_type in ('message.sent', 'message.received')
                              and privacy_class = any(%s) and content is not null
                            order by occurred_at desc limit %s""",
-                        (t["source"], t["thread_id"], list(CLOUD), RECENT_MESSAGES)).fetchall()
+                        (t["source"], t["thread_id"], privacy.allowed_classes("cloud_allowed"), RECENT_MESSAGES)).fetchall()
     if not rows:
         return None
     known = conn.execute("""select max(coalesce(valid_from, created_at)) at from core.derived_items
@@ -166,7 +171,7 @@ def _style(conn, entity_id: str, name: str):
             where subject_entity_ids @> array[%s::uuid] and generation = 'g1' and status in ('derived','verified')
               and (valid_to is null or valid_to > now()) and privacy_class = any(%s)
               and attributes->>'act' in ('instruction', 'preference') and epistemic = 'stated_owner'
-            order by 3 desc limit 4""", (entity_id, list(CLOUD))).fetchall():
+            order by 3 desc limit 4""", (entity_id, privacy.allowed_classes("cloud_allowed"))).fetchall():
         lines.append((f"- consigne de Monsieur ({r['at']:%d/%m/%Y}) : « {r['content'][:200]} »", r["id"]))
     if not lines:
         return None
@@ -176,7 +181,7 @@ def _style(conn, entity_id: str, name: str):
 
 def _analysis(conn, entity_id: str):
     u = current(conn, f"entity:{entity_id}")
-    if not u or u["cls"] not in CLOUD:
+    if not u or not privacy.cloud_readable(u["cls"]):
         return ("Analyse de Walter", [("- aucune analyse consolidée pour l'instant (les connaissances ci-dessus "
                                        "font foi)", None)], [])
     def when(p):
@@ -188,6 +193,30 @@ def _analysis(conn, entity_id: str):
     tail += [f"- analyse du {u['at']:%d/%m/%Y} ({age} j), fondée sur {u['evidence']} éléments ; les faits plus récents "
             f"l'emportent" + (" ; une de ses preuves a changé depuis" if u["stale"] else "")]
     return (TITLES["analysis"], lines, tail)
+
+
+def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
+    """What Walter understands of the owner, for what he asks of himself (his habits…; nothing named: the head of each)."""
+    from . import resolve
+    asked = resolve.owner_dimensions(ref) or []
+    uses, each = (asked, 10) if asked else (list(OWNER_USES), 2)
+    out, used, shown = [], 0, []
+    for u in uses:
+        c = current(conn, f"{u}:owner")
+        if not c or not privacy.cloud_readable(c["cls"]):
+            continue
+        head = f"### {OWNER_TITLES[u]} (analyse de Walter du {c['at']:%d/%m/%Y}, {c['evidence']} éléments" + (", une preuve a changé depuis)" if c["stale"] else ")")
+        lines = [head]
+        for p in c["points"][:each]:
+            line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} preuve(s)" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]"
+            if used + _tokens(line) > max(budget, 300):
+                break
+            lines.append(line)
+            used += _tokens(line)
+            shown += [f"item:{i}" for i in (p.get("items") or [])[:2]]
+        if len(lines) > 1:
+            out += lines + [f"- question encore ouverte (n'y réponds pas sans preuve) : {q}" for q in (c["open_questions"][:1] if asked else [])]
+    return (f"Monsieur lui-même (il en parle : « {ref} »)\n" + "\n".join(out) if out else ""), list(dict.fromkeys(shown))[:30]
 
 
 def _projects(conn, entity_id: str):
@@ -260,7 +289,7 @@ def _thing_state(conn, entity_id: str, limit: int = 8) -> list[tuple[str, str | 
         from core.derived_items where subject_entity_ids @> array[%s::uuid] and generation = 'g1'
           and status in ('derived','verified') and (valid_to is null or valid_to > now())
           and privacy_class = any(%s) and kind not in ('summary', 'understanding')
-        order by 7 desc limit %s""", (entity_id, list(CLOUD), limit)).fetchall()
+        order by 7 desc limit %s""", (entity_id, privacy.allowed_classes("cloud_allowed"), limit)).fetchall()
     return [(f"- « {r['content'][:150]} » ({r['at']:%d/%m/%Y} · {_label(r['epistemic'], r['attributes'], r['stage'])})",
              r["id"]) for r in rows]
 
@@ -530,6 +559,8 @@ USES: dict[str, Use] = {
                    _selected(f"(status = 'contested' or attributes->>'act' in ('result', 'state', 'hypothesis') or kind = 'fact') "
                              f"and content ~ '{TROUBLE}' and coalesce(valid_from, created_at) > now() - interval '60 days'"), worth=12),
 }
+OWNER_TITLES = {"preference": "Ses préférences", "habit": "Ses habitudes", "behaviour": "Sa façon de travailler et de décider",
+                "objective": "Ses objectifs", "decision": "Ses décisions", "problem": "Les difficultés en cours"}
 OWNER_USES = tuple(u for u in USES if u not in ("entity", "relation"))
 VIEW_KIND = {"person": ("person", "relations"), "group": ("group", "relations"), "place": ("place", "activities"),
              "topic": ("subject", "projects"), "organization": ("organization", "relations"), "service": ("service", "projects"), "tool": ("service", "projects")}
