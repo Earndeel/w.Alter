@@ -536,6 +536,12 @@ def _habits(conn, target: str, readable: list[str]) -> list[dict]:
                            r"|chaque (jour|matin|soir|nuit|semaine|mois))\M'", 30)(conn, target, readable)
 
 
+def _noted(*categories: str) -> str:
+    """What the pre-V1 pipeline noted of the owner, by its own category (clues: `_older`). Its guesses about him
+    (psychological patterns, biases) and its noise are never read."""
+    return f"kind = 'signal_candidate' and attributes->>'status' = 'promoted' and attributes->>'category' in ({', '.join(repr(c) for c in categories)})"
+
+
 USES: dict[str, Use] = {
     "entity": Use(None, "projects", "long", "ce que c'est ou qui c'est pour Monsieur (nature, rôle, contexte ; une personne : le lien, depuis quand, comment "
                   "ils se parlent, ce qui compte entre eux), où on en est, ce qui "
@@ -545,18 +551,19 @@ USES: dict[str, Use] = {
                     "ce qu'elles ont en commun, ce qui l'a fait évoluer", _relation_evidence, first=3, worth=6),
     "preference": Use("preference", "profile", "stable", "ce que Monsieur préfère ou refuse, dans quel domaine et jusqu'où cela vaut ; "
                       "ce qui a changé ; ce qui se contredit", _selected("epistemic = 'stated_owner' and (kind = 'preference' "
-                      "or attributes->>'act' in ('preference', 'opinion'))", older="kind = 'preference'")),
+                      "or attributes->>'act' in ('preference', 'opinion'))", older=f"kind = 'preference' or {_noted('preference_update', 'evolving_preference', 'boundary')}")),
     "habit": Use("habit", "activities", "medium", "ce qui revient dans la vie de Monsieur : lieux, rythmes de travail, personnes ; la "
                  "régularité réelle, les exceptions, ce qui change", _habits, first=4, worth=12),
     "behaviour": Use("behaviour", "profile", "long", "comment Monsieur travaille, décide, demande et corrige : ce qu'il attend, ce qui "
                      "déclenche une correction, ce qu'il valide ; uniquement ce que plusieurs preuves montrent",
-                     _selected("epistemic = 'stated_owner' and (kind in ('correction', 'decision') or attributes->>'act' = 'instruction')"), worth=16),
+                     _selected("epistemic = 'stated_owner' and (kind in ('correction', 'decision') or attributes->>'act' = 'instruction')",
+                               older=_noted("communication_style")), worth=16),
     "objective": Use("objective", "goals", "long", "ce que Monsieur cherche à obtenir dans la durée (pas chaque demande) : objectifs en cours, "
                      "ce qui les fait avancer, ce qui les bloque, ce qui a été abandonné",
                      _selected("kind = 'goal' and epistemic = 'stated_owner' and coalesce(scope, 'durable') <> 'task' "
-                               "and coalesce(stage, '') not in ('cancelled', 'abandoned')"), worth=12),
+                               "and coalesce(stage, '') not in ('cancelled', 'abandoned')", older=_noted("goal")), worth=12),
     "decision": Use("decision", "decisions", "long", "les décisions de Monsieur qui orientent la suite : ce qu'il a tranché, pourquoi, ce que "
-                    "cela exclut, ce qui a été revu", _selected("kind = 'decision' and epistemic = 'stated_owner'", older="kind = 'decision'"), worth=12),
+                    "cela exclut, ce qui a été revu", _selected("kind = 'decision' and epistemic = 'stated_owner'", older=f"kind = 'decision' or {_noted('decision_event')}"), worth=12),
     "problem": Use("problem", "projects", "medium", "les difficultés qui durent ou reviennent : ce qui ne marche pas, la cause établie ou "
                    "supposée, ce qui a été tenté, ce qui reste ouvert ; une panne résolue se dit résolue, une vérification réussie n'est pas "
                    "une difficulté",
