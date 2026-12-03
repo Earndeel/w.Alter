@@ -426,7 +426,7 @@
       "question": {
         "type": "choice",
         "criteria": {
-          "deepen": "the new evidence adds something lasting, contradicts, corrects or ends something in the current understanding, or moves where things stand",
+          "deepen": "the new evidence adds something lasting, contradicts, corrects or ends something in the current understanding, moves where things stand, or answers one of its open questions",
           "minor": "related detail that leaves the understanding right and complete enough",
           "none": "nothing about this subject, or only what it already says"
         },

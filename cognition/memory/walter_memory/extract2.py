@@ -121,7 +121,7 @@ Messages à analyser (numérotés, seuls citables) :
 Rends un JSON :
 {{"summary": "2 à 5 phrases : de quoi il a été question, ce qui a été décidé ou fait, où on en est",
   "topics": ["..."],
-  "entities": [{{"name": "nom tel qu'écrit dans les messages", "type": "personne | projet | composant | organisation | outil | lieu"}}],
+  "entities": [{{"name": "nom tel qu'écrit dans les messages", "type": "personne | projet | composant | organisation | outil | lieu | sujet"}}],
   "links": [{{"from": "Monsieur ou un nom de entities", "link": "client_de|fournisseur_de|travaille_avec|travaille_sur|famille_de|ami_de|membre_de|possede|situe_a|utilise|fait_partie_de", "to": "Monsieur ou un nom de entities",
               "when": "actuel | passe | envisage", "msgs": [numéros], "quote": "extrait EXACT d'un des messages cités"}}],
   "items": [{{"type": "fait|preference|contrainte|correction|proposition|hypothese|decision|objectif|action|resultat|etat|annulation",
@@ -157,7 +157,7 @@ Domaine, à décider pour CHAQUE énoncé (jamais d'après les projets cités ai
 - relation : une personne et son lien avec Monsieur ;
 - test : données de test, essais, bancs, exemples fictifs (ils ne sont pas gardés).
 Portée (scope) : durable = vaut au-delà du travail en cours ; task = ne vaut que pour le travail en cours ; until = jusqu'à une date.
-Règles : uniquement ce qui est dit dans les messages numérotés ; une affirmation de W.Alter n'est ni une décision de Monsieur ni un fait vérifié ; une affirmation d'un tiers se dit « selon … » ; ne garde pas les détails passagers (commandes lancées, erreurs corrigées en route) sauf s'ils établissent une règle, une décision, un résultat ou un état ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte ; entities : les personnes (hors Monsieur et W.Alter), projets, composants (partie d'un projet), organisations, outils et lieux que les messages nomment et dont un énoncé parle — un vrai nom, jamais un rôle seul (« un client »), un fichier, une commande ou une date ; names d'un énoncé : ceux de ces noms dont il parle ; links : seulement un lien que les messages disent (« A client_de B » = A est le client de B ; « A travaille_sur P » ; « X fait_partie_de P »), jamais déduit du fait que deux noms sont cités ensemble ; sans lien dit, liste vide."""
+Règles : uniquement ce qui est dit dans les messages numérotés ; une affirmation de W.Alter n'est ni une décision de Monsieur ni un fait vérifié ; une affirmation d'un tiers se dit « selon … » ; ne garde pas les détails passagers (commandes lancées, erreurs corrigées en route) sauf s'ils établissent une règle, une décision, un résultat ou un état ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte ; entities : les personnes (hors Monsieur et W.Alter), projets, composants (partie d'un projet), organisations, outils et lieux que les messages nomment et dont un énoncé parle — un vrai nom, jamais un rôle seul (« un client »), un fichier, une commande ou une date ; sujet = un thème que Monsieur suit ou vit dans la durée et qui n'est aucune de ces autres choses (« sommeil », « veille des abonnements IA ») : 1 à 4 mots des messages, au plus un par extrait, jamais une tâche, un test ou une question isolée ; un sujet suivi connu garde son nom ; names d'un énoncé : ceux de ces noms dont il parle ; links : seulement un lien que les messages disent (« A client_de B » = A est le client de B ; « A travaille_sur P » ; « X fait_partie_de P »), jamais déduit du fait que deux noms sont cités ensemble ; sans lien dit, liste vide."""
 PROMPT_HASH = hashlib.sha256(PROMPT.encode()).hexdigest()[:16]
 
 # E2E 20/11: the same typed statements for a conversation between the owner and one of his contacts. Same JSON, same
@@ -177,7 +177,7 @@ Messages à analyser (numérotés, seuls citables ; une note vocale ou un docume
 Rends un JSON :
 {{"summary": "1 à 3 phrases : de quoi il a été question, ce qui a été dit, proposé ou convenu",
   "topics": ["..."],
-  "entities": [{{"name": "nom tel qu'écrit dans les messages", "type": "personne | projet | composant | organisation | outil | lieu"}}],
+  "entities": [{{"name": "nom tel qu'écrit dans les messages", "type": "personne | projet | composant | organisation | outil | lieu | sujet"}}],
   "links": [{{"from": "Monsieur ou un nom de entities", "link": "client_de|fournisseur_de|travaille_avec|travaille_sur|famille_de|ami_de|membre_de|possede|situe_a|utilise|fait_partie_de", "to": "Monsieur ou un nom de entities",
               "when": "actuel | passe | envisage", "msgs": [numéros], "quote": "extrait EXACT d'un des messages cités"}}],
   "items": [{{"type": "fait|preference|contrainte|correction|proposition|hypothese|decision|objectif|action|resultat|etat|annulation",
@@ -201,7 +201,7 @@ Types (un énoncé = un seul acte) :
 - decision : seulement ce que Monsieur décide ou accepte lui-même ;
 - objectif / preference / contrainte / correction / annulation : ceux de Monsieur seulement ; un souhait du contact est un fait déclaré par lui ;
 - hypothese : une supposition, non vérifiée ; resultat : ce qui a été constaté.
-Règles : uniquement ce qui est dit dans les messages numérotés ; une proposition sans réponse de Monsieur reste une proposition (jamais un rendez-vous accepté) ; une promesse de confirmer plus tard est une action annoncée de celui qui la fait ; un changement (« j'ai quitté Lyon, je vis à Paris ») s'écrit comme la nouvelle version complète, avec about = la connaissance K qu'il remplace ; les salutations, remerciements et banalités ne sont pas des énoncés ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte ; entities : les personnes (hors Monsieur et W.Alter), projets, composants (partie d'un projet), organisations, outils et lieux que les messages nomment et dont un énoncé parle — un vrai nom, jamais un rôle seul (« un client »), un fichier, une commande ou une date ; names d'un énoncé : ceux de ces noms dont il parle ; links : seulement un lien que les messages disent (« A client_de B » = A est le client de B ; « A travaille_sur P » ; « X fait_partie_de P »), jamais déduit du fait que deux noms sont cités ensemble ; sans lien dit, liste vide."""
+Règles : uniquement ce qui est dit dans les messages numérotés ; une proposition sans réponse de Monsieur reste une proposition (jamais un rendez-vous accepté) ; une promesse de confirmer plus tard est une action annoncée de celui qui la fait ; un changement (« j'ai quitté Lyon, je vis à Paris ») s'écrit comme la nouvelle version complète, avec about = la connaissance K qu'il remplace ; les salutations, remerciements et banalités ne sont pas des énoncés ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte ; entities : les personnes (hors Monsieur et W.Alter), projets, composants (partie d'un projet), organisations, outils et lieux que les messages nomment et dont un énoncé parle — un vrai nom, jamais un rôle seul (« un client »), un fichier, une commande ou une date ; sujet = un thème que Monsieur suit ou vit dans la durée et qui n'est aucune de ces autres choses (« sommeil », « veille des abonnements IA ») : 1 à 4 mots des messages, au plus un par extrait, jamais une tâche, un test ou une question isolée ; un sujet suivi connu garde son nom ; names d'un énoncé : ceux de ces noms dont il parle ; links : seulement un lien que les messages disent (« A client_de B » = A est le client de B ; « A travaille_sur P » ; « X fait_partie_de P »), jamais déduit du fait que deux noms sont cités ensemble ; sans lien dit, liste vide."""
 PROMPT_CONTACT_HASH = hashlib.sha256(PROMPT_CONTACT.encode()).hexdigest()[:16]
 
 
@@ -815,6 +815,8 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         context = _context(conn, source, thread_id, seg[0]["occurred_at"])
         known_rows = _known(conn, source, thread_id, "\n".join((m["content"] or "")[:500] for m in seg), tuple(gens))
         projects = _projects(conn, gens)
+        subjects = [r["n"] for r in conn.execute("""select canonical_name n from core.entities where entity_type = 'topic' and status <> 'merged'
+                      and attributes->>'origin' = 'entities.cited@1' order by (status = 'active') desc, updated_at desc limit 20""")]
     known = {f"K{i + 1}": r for i, r in enumerate(known_rows)}
     seg_class = privacy.strictest(*(m["privacy_class"] for m in seg))
     fields = dict(
@@ -829,7 +831,8 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         prompt = tpl.format(contact=name, **fields)
     else:
         tpl, prompt_hash = prompt_for("agent")
-        prompt = tpl.format(projects=", ".join(projects) or "(aucun encore)", **fields)
+        prompt = tpl.format(projects=(", ".join(projects) or "(aucun encore)") + (f" ; sujets suivis : {', '.join(subjects)}" if subjects else ""),
+                            **fields)
     t0 = time.perf_counter()
     res = chat([{"role": "user", "content": prompt}], poste=POSTE, processor=PROCESSOR, processor_version=VERSION,
                privacy_class=seg_class, budget=budget, purpose=f"{source} {thread_id} {len(seg)} msgs",
