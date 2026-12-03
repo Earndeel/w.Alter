@@ -132,6 +132,8 @@ def main(argv=None) -> None:
     g.add_argument("--session", action="append", help="a whole walter_logs session (e.g. a test conversation)")
     g.add_argument("--derived", action="append", help="one derived item (knowledge) by id")
     g.add_argument("--execute", action="store_true")
+    g.add_argument("--quoting-only", action="store_true", help="with --pattern (a secret): knowledge built from a matched "
+                   "event goes only if it quotes the pattern itself")
     g.add_argument("--rotate-local-dumps", action="store_true",
                    help="after the purge: fresh dump, then shred the older rolling local dumps (never restic/keep)")
     ob = sub.add_parser("observability", help="observability vs memory: proof against walter_logs, retire the copies")
@@ -702,7 +704,7 @@ def main(argv=None) -> None:
         else:
             _print(purge.purge(reason=a.reason, requested_by=a.by, event_ids=a.event, object_refs=a.object,
                                pattern=a.pattern, sessions=a.session, derived_ids=a.derived,
-                               execute=a.execute,
+                               execute=a.execute, quoting_only=a.quoting_only,
                                rotate_local_dumps=a.rotate_local_dumps))
     elif a.cmd == "observability":
         from . import observability

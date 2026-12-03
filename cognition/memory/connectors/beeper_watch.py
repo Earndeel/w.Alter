@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import beeper
 from walter_beeper import BeeperAPIError, settings
-from walter_memory import events, ingestion
+from walter_memory import events, ingestion, privacy
 from walter_memory.db import connection
 
 QUEUE = "beeper_events"
@@ -34,7 +34,7 @@ def scrub(value, key: str | None = None):
         return {k: scrub(v, k) for k, v in value.items()}
     if isinstance(value, list):
         return [scrub(v) for v in value]
-    return events.vault_scrub(value) if isinstance(value, str) else value
+    return privacy.scrub_credentials(value) if isinstance(value, str) else value   # a key never waits in the queue either
 
 
 def enqueue_notice(frame: dict, scope: str) -> int | None:

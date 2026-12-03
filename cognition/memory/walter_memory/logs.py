@@ -72,6 +72,9 @@ def mask(text: str | None) -> str | None:
     text = _EXTRA_SECRETS[2][1].sub(lambda m: m.group(1) + " «secret»", text)
     text = _EXTRA_SECRETS[3][1].sub("«secret:jwt»", text)
     text = _EXTRA_SECRETS[4][1].sub(lambda m: m.group(1) + "«secret»" + m.group(3), text)
+    rx = dict(privacy.SECRET_PATTERNS)["context_key"]   # last: a bare key named in the sentence (« clé AA : … »)
+    text = rx.sub(lambda m: m.group(0)[: m.start("tok") - m.start(0)] + "«secret:api_key»"
+                  if privacy._random_token(m["tok"], m["gap"]) else m.group(0), text)
     return vault_scrub(text)
 
 
