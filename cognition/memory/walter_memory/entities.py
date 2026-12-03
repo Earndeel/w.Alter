@@ -1106,6 +1106,29 @@ def related(conn, entity_id: str, *, types: tuple | None = None, limit: int = 12
         {"e": entity_id, "p": list(ASSOCIATED), "t": list(types) if types else None, "l": limit}).fetchall()]
 
 
+def family(conn, entity_id: str, limit: int = 30) -> list[dict]:
+    """This person's kin as a family tree declares it (builder `genealogy`), subject's view: {id, name, kin (what the
+    other is to this one), generation, branch, born, birth_place, died}. Kinship, never closeness: how close they are is
+    read from their exchanges (Kardex), not from here."""
+    rows = conn.execute("""
+        select o.entity_id::text id, o.canonical_name name, r.attributes->>'kin' kin, (r.attributes->>'generation')::int generation,
+               r.attributes->>'branch' branch, o.attributes->'genealogy' g
+        from core.relationships r join core.entities o on o.entity_id = r.object_id
+        where r.subject_id = %s and r.predicate = 'family_of' and r.derived_by = 'genealogy' and r.status = 'derived'
+          and o.status <> 'merged'
+        order by coalesce((r.attributes->>'generation')::int, 0) desc, o.attributes->'genealogy'->>'born' limit %s""",
+        (entity_id, limit)).fetchall()
+    return [{**{k: r[k] for k in ("id", "name", "kin", "generation", "branch")},
+             **{k: (r["g"] or {}).get(k) for k in ("sex", "born", "birth_place", "died")}} for r in rows]
+
+
+def kin_line(f: dict) -> str:
+    """« mère : Anne Martin (née 12 mars 1962, Lyon) »."""
+    life = ", ".join(x for x in (f"{'née' if f.get('sex') == 'F' else 'né'} {f['born']}" if f.get("born") else None,
+                                   f.get("birth_place"), f"décès {f['died']}" if f.get("died") else None) if x)
+    return f"{f['kin']} : {f['name']}" + (f" ({life})" if life else "")
+
+
 def related_names(conn, entity_id: str, types: tuple | None = None, limit: int = 3) -> list[str]:
     return list(dict.fromkeys(r["name"] for r in related(conn, entity_id, types=types)))[:limit]
 

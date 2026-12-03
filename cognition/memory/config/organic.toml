@@ -67,7 +67,7 @@ workers = 3             # conversations read at once
 # (walter_memory/quota.py background; the Router's live meter). Real provider refusals still hold every call.
 subscription = "openai-plus"
 ceiling = 75
-margin = 10
+margin = 5              # 03/12 (owner: « évite une politique inutilement conservatrice »): 10 → 5; last week ended at 71 %, ceiling keeps the end of week
 
 # [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
 # waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset

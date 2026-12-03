@@ -264,6 +264,12 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
             shown += [f"item:{i}" for i in (p.get("items") or [])[:2]]
         if len(lines) > 1:
             out += lines
+        if words & FAMILY_WORDS:                   # his family as his tree declares it (kinship, not closeness)
+            from . import entities
+            kin = entities.family(conn, portrait.get("entity_id") or _owner_id(conn))
+            if kin:
+                out += ["### Sa famille (arbre généalogique : parenté déclarée, ne dit rien de la proximité)"] + \
+                       [f"- {entities.kin_line(f)}" for f in kin[:12]]
         if words:                                  # the aspect he asks about, in depth (its own understanding), when there is one
             best, score = None, 0
             for r in conn.execute("""select view_key from views.view where view_key like 'entity:owner/%%' and status = 'active'
@@ -334,6 +340,17 @@ def _projects(conn, entity_id: str):
 
 WHO = {"stated_owner": "dit par Monsieur", "stated_third_party": "dit par un tiers", "agent_reported": "rapporté par W.Alter",
        "observed": "observé", "inferred": "déduit (hypothèse)"}
+
+
+FAMILY_WORDS = {"famille", "familiale", "familial", "parents", "parent", "père", "mère", "frère", "frères", "sœur", "sœurs",
+                "soeur", "grand", "grands", "grand-mère", "grand-père", "oncle", "tante", "cousin", "cousine", "cousins",
+                "généalogie", "généalogique", "arbre", "origines", "ancêtres", "aïeux", "maman", "papa", "fils", "fille"}
+
+
+def _owner_id(conn) -> str | None:
+    r = conn.execute("""select entity_id::text id from core.entities where entity_type = 'person' and status <> 'merged'
+                        and (attributes->>'is_self')::boolean limit 1""").fetchone()
+    return r["id"] if r else None
 
 
 LINK_FR = {"client_of": "lien client avec", "supplier_of": "lien fournisseur avec", "works_with": "travaille avec",
