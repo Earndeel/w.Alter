@@ -1,0 +1,11 @@
+{
+ "base_sha": "d4a92aa8b795d6f447ccadd2598b3f123cc127c3a73ccd9bf7bb7f5922324b3c",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-03T04:12:31.486759+00:00",
+ "domain": "code",
+ "kind": "patch",
+ "reason": "Adds a VM-specific disk-pressure procedure to the existing root-cause skill. On 2026-12-03, correlating the Guardian opening with Docker mount and session evidence identified a 4.79 GB PostgreSQL restore volume attached to `walter-pg-avant` as the immediate trigger on a root filesystem already at 92–93% against a 90% threshold. No cleanup or recovery was verified. [session walter/vm/97399e81-51e7-4b99-a1c6-52cb82114c16]",
+ "runtime": "learner",
+ "session_id": "walter/vm/97399e81-51e7-4b99-a1c6-52cb82114c16",
+ "target": "systematic-debugging"
+}
