@@ -33,9 +33,9 @@ import unicodedata
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 
+from . import privacy
 from .db import connection
 
-CLOUD = ("cloud_allowed", "redacted_cloud")
 TTL_S = 600
 MAX_REFS = 4
 MAX_CANDIDATES = 4
@@ -183,6 +183,24 @@ def find(name: str, types: tuple | list | None = ("person",), *, first: bool = T
     return sorted((idx["by_id"][i] for i in ids), key=lambda r: (-r["messages"], r["created_at"]))
 
 
+# the owner spoken of by himself, and the part of what is understood of him it calls for (understanding.OWNER_USES)
+OWNER_SELF = (
+    ("habit", r"mes (habitudes?|rythmes?|horaires?|routines?)|quand est-ce que je (travaille|sors|dors)"),
+    ("objective", r"mes (objectifs?|buts?|priorités?|ambitions?)|ce que je (vise|cherche à)"),
+    ("decision", r"mes (décisions?|choix)|(ce|qu.est[- ]ce) que j.ai (décidé|tranché|choisi)"),
+    ("preference", r"mes (préférences?|goûts?)|ce que (j.aime|je préfère|je veux pas|je refuse)"),
+    ("behaviour", r"ma (façon|manière) de( \w+)?|comment je (travaille|décide|fonctionne|demande)"),
+    ("problem", r"mes (problèmes?|blocages?|difficultés?)|ce qui (me )?(bloque|coince)"),
+    ("", r"ce que tu (sais|comprends|as compris|retiens) (de|sur) moi|que sais[- ]tu (de|sur) moi|ton analyse de moi"),
+)
+
+
+def owner_dimensions(text: str) -> list[str] | None:
+    """The dimensions of the owner a message asks about ([] = him as a whole, None = he does not speak of himself)."""
+    hits = [u for u, rx in OWNER_SELF if re.search(rf"(?i)\b(?:{rx})(?!\w)", text or "")]
+    return None if not hits else [u for u in hits if u]
+
+
 def is_owner(name: str) -> bool:
     """The owner's own full name: never someone else, even when another account bears it."""
     return fold(name) in _index()["owner_names"]
@@ -246,6 +264,10 @@ def references(message: str) -> list[dict]:
         qual = " ".join(w for w in (m.group("qual") or "").split() if fold(w) not in QUAL_STOP)
         role = next((k for k, rx in ROLES.items() if re.fullmatch(rx, m.group("role"), re.I)), m.group("role").lower())
         add({"text": m.group(0).strip(), "kind": "role", "role": role, "qualifier": qual or None}, m.start())
+    dims = owner_dimensions(text)
+    if dims is not None:
+        found = [m for _, rx in OWNER_SELF if (m := re.search(rf"(?i)\b(?:{rx})(?!\w)", text))]
+        add({"text": " ; ".join(m.group(0) for m in found), "kind": "owner"}, found[0].start())
     idx = _index()
     for f, ids in idx["by_fold"].items():                     # known names written in lower case (« elie m'a dit »)
         if len(f) < 3 or not any(idx["by_id"][i]["messages"] >= 20 for i in ids if i in idx["by_id"]):
@@ -266,6 +288,12 @@ def references(message: str) -> list[dict]:
         if any(fold(w) in fold(r["text"]) or fold(r["text"]) in fold(w) for _, r in out):
             continue
         add({"text": w, "kind": "name"}, start)
+    from .entities import anchors
+    low = fold(text)
+    for a in anchors(text):                    # a project written « scena » or « THALEOS » (03/12/2026)
+        at = low.find(fold(a["alias"]))
+        if a["type"] == "project" and at >= 0 and not any(fold(a["alias"]) in fold(r["text"]) or fold(r["text"]) in fold(a["alias"]) for _, r in out):
+            add({"text": text[at:at + len(a["alias"])] if len(low) == len(text) else a["alias"], "kind": "name"}, at)
     out.sort(key=lambda x: x[0])
     refs = [r for _, r in out]
     # a known name inside a longer reference already taken (« Elie » in « le client d'Elie ») is kept: it is a person
@@ -344,7 +372,7 @@ def _role_candidates(conn, role: str, qualifier: str | None) -> dict[str, tuple[
           and d.status in ('derived', 'verified') and (d.valid_to is null or d.valid_to > now())
           and d.privacy_class = any(%s) and d.content ~* %s
         group by 1 order by 3 desc, 2 desc limit 12""",
-        (stems[0] if stems else None, "|".join(stems) or "^$", list(CLOUD), rf"\m({rx})\M")).fetchall()
+        (stems[0] if stems else None, "|".join(stems) or "^$", privacy.allowed_classes("cloud_allowed"), rf"\m({rx})\M")).fetchall()
     out = {}
     for r in rows:
         score = min(0.9, 0.55 + 0.08 * math.log2(1 + r["n"]) + (0.2 if r["q"] else 0))
@@ -382,7 +410,8 @@ def describe(conn, entity_id: str, now: datetime | None = None) -> str:
     idx = _index()
     r = idx["by_id"].get(entity_id)
     if not r:
-        return entity_id[:8]
+        from .entities import owner_id
+        return "Monsieur lui-même" if entity_id == owner_id(conn) else entity_id[:8]
     bits = [f"{r['name']} — {TYPES_FR.get(r['type'], r['type'])}"]
     if r["type"] == "person":
         if r["messages"]:
@@ -400,7 +429,7 @@ def describe(conn, entity_id: str, now: datetime | None = None) -> str:
         texts = [x["content"] for x in conn.execute(
             """select content from core.derived_items where subject_entity_ids @> array[%s::uuid] and generation = 'g1'
                  and status in ('derived','verified') and privacy_class = any(%s)
-               order by valid_from desc nulls last limit 400""", (entity_id, list(CLOUD))).fetchall()]
+               order by valid_from desc nulls last limit 400""", (entity_id, privacy.allowed_classes("cloud_allowed"))).fetchall()]
         roles = sorted(((k, sum(1 for t in texts if rx.search(t))) for k, rx in _ROLE_OF_OWNER.items()),
                        key=lambda kv: -kv[1])
         roles = [k for k, n in roles if n][:2]
@@ -438,6 +467,13 @@ def resolve(message: str, *, previous: str | None = None, conn=None, now: dateti
     out = []
     with stack:
         for ref in refs:
+            if ref["kind"] == "owner":
+                from .entities import owner_id
+                me = owner_id(conn)           # not in the index: he is never a candidate for another name
+                if me:
+                    out.append({**ref, "status": "certain", "candidates": [{"entity_id": me, "type": "person", "name": "Monsieur",
+                                "score": 1.0, "name_score": 1.0, "basis": "il parle de lui-même", "messages": 0, "line": "Monsieur lui-même"}]})
+                continue
             raw = _name_candidates(ref["text"]) if ref["kind"] == "name" else _role_candidates(conn, ref["role"],
                                                                                                 ref.get("qualifier"))
             scored = []

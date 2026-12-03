@@ -720,7 +720,7 @@ def resolve_project(name: str) -> str | None:
 
 
 # Project names that are also everyday words: alone they say nothing about the owner's memory.
-COMMON_ALIASES = {"llm", "ops", "bus", "lab", "logs", "soul", "core", "arena", "memory", "backup", "browse", "skills",
+COMMON_ALIASES = {"sauvegarde", "llm", "ops", "bus", "lab", "logs", "soul", "core", "arena", "memory", "backup", "browse", "skills",
                   "secrets", "context", "runtime", "computer", "guardian", "paysages"}
 
 
