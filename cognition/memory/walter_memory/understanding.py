@@ -80,6 +80,10 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
             from . import relation
             s = relation.state(entity_id, max_privacy=max_privacy, conn=conn)
             rb = relation.blocks(s) if not (s.get("missing") or s.get("ambiguous")) else {}
+            if "analysis" in needs and "relationship" not in needs:      # not understood yet: what is measured speaks
+                u = current(conn, f"entity:{entity_id}")
+                if not u or not privacy.cloud_readable(u["cls"]):
+                    needs = [*needs, "relationship"]
             for n in needs:
                 for k in REL_BLOCKS.get(n, ()):
                     if k in rb and k not in blocks:
