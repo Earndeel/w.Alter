@@ -199,23 +199,64 @@ def _analysis(conn, entity_id: str):
     return (TITLES["analysis"], lines, tail)
 
 
+WHO_SAYS = {"stated_owner": "dit par lui", "observed": "observé", "stated_third_party": "dit par un tiers",
+            "agent_reported": "rapporté par un agent", "inferred": "déduit"}
+
+
+def _provenance(conn, points: list[dict]) -> dict:
+    """{item id: (epistemic, confirmed)} of the evidence the points cite — so the owner's view tells what he said from what
+    is observed, reported or inferred (mission 03/12/2026: « toujours distinguer observé / déclaré / confirmé / déduit »)."""
+    ids = list({str(i) for p in points for i in (p.get("items") or [])})
+    if not ids:
+        return {}
+    return {str(r["id"]): (r["epistemic"], r["status"] == "verified") for r in conn.execute(
+        "select item_id::text id, epistemic, status from core.derived_items where item_id::text = any(%s)", (ids,))}
+
+
+def _proof(p: dict, prov: dict) -> str:
+    """« 14 preuves : 9 dites par lui, 5 rapportées par un agent » (the two main provenances, confirmed ones first)."""
+    n = len(p.get("items") or []) + len(p.get("events") or [])
+    seen = [prov[str(i)] for i in (p.get("items") or []) if str(i) in prov]
+    counts: dict = {}
+    for epi, ok in seen:
+        label = "confirmé par lui" if ok else WHO_SAYS.get(epi)
+        if label:
+            counts[label] = counts.get(label, 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (kv[0] != "confirmé par lui", -kv[1]))[:2]
+    return f"{n} preuve(s)" + (" : " + ", ".join(f"{k} {v}" for k, v in top) if top else "")
+
+
+def _gaps(conn, portrait: dict | None, aspect: dict | None) -> list[str]:
+    """What Walter does not know yet, for the owner's view: the open questions of what is shown and the history not yet
+    read (an absence there is not a proof)."""
+    from . import extract2
+    lines = [f"- question ouverte : {q}" for q in ((aspect or {}).get("open_questions") or [])[:1] + ((portrait or {}).get("open_questions") or [])[:1]]
+    left = extract2.history_left()
+    if left:
+        names = {"chatgpt": "messages de ses conversations ChatGPT", "beeper": "anciens messages avec ses proches"}
+        lines.append("- pas encore lu : " + ", ".join(f"{n:,} {names.get(s, 'messages ' + s)}".replace(",", " ") for s, n in left.items() if n)
+                     + " (son passé y est : une absence ici n'est pas une preuve)")
+    return ["### Ce que Walter ne sait pas encore"] + lines if lines else []
+
+
 def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
     """What Walter understands of the owner, for what he asks of himself (his habits…; nothing named: the head of each)."""
     from . import resolve
     asked = resolve.owner_dimensions(ref) or []
     uses, each = (asked, 10) if asked else (list(OWNER_USES), 2)
-    out, used, shown = [], 0, []
+    out, used, shown, shown_aspect = [], 0, [], None
     portrait = current(conn, "entity:owner")       # who he is, by aspect (the common entity mechanism)
     if portrait and privacy.cloud_readable(portrait["cls"]):
         words = {w for w in re.findall(r"\w{4,}", (ref or "").lower())}
         pts = portrait["points"]
+        prov = _provenance(conn, pts)
         if asked or words:                         # the aspects he speaks of first, then the head of the portrait
             pts = sorted(pts, key=lambda p: -len(words & set(re.findall(r"\w{4,}", f"{p.get('aspect') or ''} {p['text']}".lower()))))
         lines = [f"### Qui il est (portrait de Walter du {portrait['at']:%d/%m/%Y}, {portrait['evidence']} éléments"
                  + (", une preuve a changé depuis)" if portrait["stale"] else ")")]
         for p in pts[:8 if not asked else 4]:
             line = (f"- {p.get('aspect') + ' : ' if p.get('aspect') else ''}{p['text']} [{p.get('kind', 'interprétation')}, "
-                    f"{len(p.get('items') or []) + len(p.get('events') or [])} preuve(s)]")
+                    f"{_proof(p, prov)}]")
             if used + _tokens(line) > max(budget, 300) // 2:
                 break
             lines.append(line)
@@ -237,9 +278,10 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
                     best, score = (aspect, f), sc
             if best and score >= 2:
                 aspect, f = best
+                prov.update(_provenance(conn, f["points"]))
                 deep = [f"### {aspect.capitalize()}, en profondeur (analyse de Walter du {f['at']:%d/%m/%Y}, {f['evidence']} éléments)"]
                 for p in sorted(f["points"], key=lambda p: -len(words & set(re.findall(r"\w{4,}", p["text"].lower()))))[:6]:
-                    line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} preuve(s)]"
+                    line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}]"
                     if used + _tokens(line) > max(budget, 300) * 3 // 4:
                         break
                     deep.append(line)
@@ -247,14 +289,17 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
                     shown += [f"item:{i}" for i in (p.get("items") or [])[:2]]
                 if len(deep) > 1:
                     out += deep
+                    shown_aspect = f
+        out += _gaps(conn, portrait, shown_aspect)
     for u in uses:
         c = current(conn, f"{u}:owner")
         if not c or not privacy.cloud_readable(c["cls"]):
             continue
         head = f"### {OWNER_TITLES[u]} (analyse de Walter du {c['at']:%d/%m/%Y}, {c['evidence']} éléments" + (", une preuve a changé depuis)" if c["stale"] else ")")
         lines = [head]
+        prov = _provenance(conn, c["points"][:each])
         for p in c["points"][:each]:
-            line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} preuve(s)" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]"
+            line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]"
             if used + _tokens(line) > max(budget, 300):
                 break
             lines.append(line)

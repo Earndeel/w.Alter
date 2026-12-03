@@ -1610,11 +1610,32 @@ def history_slice(*, dry: bool = False, chat=None) -> dict:
     return out
 
 
+_LEFT: dict = {}
+
+
+def history_left(max_age: int = 3600) -> dict:
+    """{source: messages not yet read} for Context (« pas encore lu »): the counts of history_status, kept an hour in the
+    process (a few hundred ms of SQL, not per message)."""
+    now = time.time()
+    if _LEFT.get("at", 0) < now - max_age:
+        try:
+            _LEFT.update(at=now, left={s: v["left"] for s, v in _history_counts().items()})
+        except Exception:
+            _LEFT.update(at=now, left={})
+    return _LEFT["left"]
+
+
 def history_status() -> dict:
     """What is left of each history source (messages not yet read), and the gate's verdict now."""
     from . import organic, quota
     cfg = organic.settings().get("history") or {}
-    out = {"stage": organic.stage("history")["mode"], "pace": quota.background(cfg), "sources": {}}
+    return {"stage": organic.stage("history")["mode"], "pace": quota.background(cfg), "sources": _history_counts()}
+
+
+def _history_counts() -> dict:
+    from . import organic
+    cfg = organic.settings().get("history") or {}
+    out = {"sources": {}}
     with connection() as conn:
         start = contacts_start(conn)
         for source in cfg.get("sources") or []:
@@ -1627,7 +1648,7 @@ def history_status() -> dict:
                              {"proc": PROCESSOR, "src": source, "types": list(MESSAGE_TYPES), "contact": contact,
                               "start": start}).fetchone()
             out["sources"][source] = {"messages": r["total"], "read": r["read"], "left": r["total"] - r["read"]}
-    return out
+    return out["sources"]
 
 
 def backfill_revert(tag: str, *, confirm: bool = False) -> dict:
