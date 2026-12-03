@@ -129,7 +129,8 @@ def _index() -> dict:
         kept.append(r)
         if r["project_key"]:
             by_key.setdefault(r["project_key"], r["id"])
-        if not r["active"]:              # latent: found by its exact name only, behind any active entity
+        if not r["active"] or r["type"] == "topic":     # latent (or a subject, whose name is made of ordinary words): found by
+                                                        # its exact name only, behind any active entity
             for n in names:
                 latent.setdefault(fold(n), set()).add(r["id"])
             continue
@@ -308,7 +309,7 @@ def _name_candidates(text: str) -> dict[str, tuple[float, str]]:
                 out[i] = (score, basis)
     put(idx["by_fold"].get(f, ()), 1.0, "nom exact")
     if not out and (" " in f or len(f) >= 5):       # someone latent (no exchange, no knowledge yet): the exact name only
-        put(idx["latent"].get(f, ()), 0.95, "nom exact, jamais échangé avec Monsieur")
+        put([i for i in idx["latent"].get(f, ()) if idx["by_id"][i]["type"] != "topic"], 0.95, "nom exact, jamais échangé avec Monsieur")
     if " " not in f:
         put(idx["by_first"].get(f, ()), 0.9, "prénom")
     p = phonetic(f)

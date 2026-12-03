@@ -2,8 +2,9 @@
 
 Contract (walter-context MemoryViewQuery v1): read({"depth", "key" | "domain", "horizon", "max_tokens", "max_age_s",
 "privacy"}) -> {key, version, depth, content, built_at, watermark, stale, sources, deeper, views?}.
-A thread of work a message may belong to is a project's understanding: its thread id is `subject:<entity id>`, the same view
-as `entity:<entity id>` (02/12/2026: subjects attached exchange by exchange, dead since 14/11, are gone).
+A thread a message may belong to is the understanding of what it is about — a project, a component, a person, a followed
+subject (03/12/2026: no longer projects alone) — or an owner's objective: its thread id is `subject:<entity id>`, the same
+view as `entity:<entity id>`, from any session.
 """
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ import re
 from datetime import datetime, timedelta, timezone
 
 SHORTLIST = 5
-AWAKE = timedelta(days=30)          # projects idle longer are not candidates (they wake when named or searched for)
+AWAKE = timedelta(days=30)          # what is idle longer is not a candidate (it wakes when named or searched for)
+THREAD_KINDS = ("project", "service", "subject", "person", "organization", "group")      # a place is not a thread of work
 
 NOISE = re.compile(r"^\s*(<system-reminder>|<cross-session-message|Another Claude session sent|<side-sessions-event>|"
                    r"<ci-monitor-event>|<task-notification>|# AGENTS\.md instructions|<environment_context>|"
@@ -48,16 +50,16 @@ def key_of(key: str) -> str:
 
 
 def candidates(conn, message: str, at: datetime, embed, limit: int = SHORTLIST) -> list[dict]:
-    """The projects understood and alive lately, closest to the message first (local embeddings)."""
+    """What is understood and alive lately, closest to the message first (local embeddings)."""
     from .search import vec
     v = vec(embed([message[:1500]])[0])
     return [dict(r) for r in conn.execute("""
         select 'subject:' || v.entity_ids[1]::text view_key, v.title, v.last_at, 1 - (v.embedding <=> %s::vector) as sim
         from views.view v join core.entities e on e.entity_id = v.entity_ids[1]
-        where v.status = 'active' and v.generation = 'g1' and v.kind = 'project' and v.view_key like 'entity:%%'
+        where v.status = 'active' and v.generation = 'g1' and v.kind = any(%s) and v.view_key like 'entity:%%'
           and v.embedding is not null and v.last_at >= %s and v.last_at <= %s + interval '1 day' and e.status = 'active'
           and coalesce(e.attributes->>'kind', '') <> 'umbrella'
-        order by v.embedding <=> %s::vector limit %s""", (v, at - AWAKE, at, v, limit)).fetchall()]
+        order by v.embedding <=> %s::vector limit %s""", (v, list(THREAD_KINDS), at - AWAKE, at, v, limit)).fetchall()]
 
 
 def _card(conn, key: str) -> dict:
@@ -191,11 +193,11 @@ def read(q: dict) -> dict:
 
 # ── candidates for a new message (walter-context preflight, step D) ─────────────────────────────────────────────────
 def _named(conn, message: str, rows: list[dict]) -> list[dict]:
-    """The projects the message names come first, whatever the words around them."""
+    """The projects and parts the message names come first, whatever the words around them."""
     if not (message or "").strip():
         return rows
     from . import entities
-    ids = [x["entity_id"] for x in entities.anchors(message) if x["type"] == "project"]
+    ids = [x["entity_id"] for x in entities.anchors(message)]
     have = {r["view_key"]: r for r in rows}
     more = [dict(r) | {"sim": None} for r in conn.execute(
         """select 'subject:' || entity_ids[1]::text view_key, title, last_at from views.view where view_key = any(%s)
@@ -206,7 +208,7 @@ def _named(conn, message: str, rows: list[dict]) -> list[dict]:
 
 def subject_candidates(message: str, session_id: str | None = None, at: datetime | None = None,
                        limit: int = SHORTLIST, embed=None) -> dict:
-    """The threads a new owner message may belong to, as cards: projects closest first, then the owner's active
+    """The threads a new owner message may belong to, as cards: what is understood, closest first, then the owner's active
     objectives (`runs.objective_candidates`), plus the thread the session's last exchange went to ('waiting').
     Local embeddings only: nothing leaves the VM here."""
     from .db import connection

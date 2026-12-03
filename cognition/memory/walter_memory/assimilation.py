@@ -159,6 +159,13 @@ def _route_derived(conn, item_id: str, p: dict) -> int:
         processing.mark(conn, "registry.world", "world", reason=kind or "item", settle=60, max_wait=600)
     if p.get("op") == "update":            # its chunks must follow its new text or status (index_pending adds only)
         processing.mark(conn, "search.reindex", item_id, reason=p.get("status") or "update", settle=10, max_wait=120)
+    from . import understanding
+    if p.get("op") == "update":
+        understanding.mark_changed(conn, item_id)
+    if kind in OBSERVATIONS and kind != "appointment" and p.get("status") == "derived":
+        r = conn.execute("select attributes->>'thread' t from core.derived_items where item_id = %s and attributes->>'chat_type' = 'single'",
+                         (item_id,)).fetchone() if kind == "conversation" else None
+        understanding.mark_lived(conn, kind, r and r["t"])
     # a burst of a 1:1 conversation counts even when only the contact wrote (E2E 20/11: « une proposition d'un contact
     # doit être reconnue même sans réponse du propriétaire »); a group where the owner said nothing does not
     if kind == "conversation" and by == "flows.conversations" and \
