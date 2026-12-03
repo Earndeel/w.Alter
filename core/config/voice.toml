@@ -61,6 +61,11 @@ voice = "Charon"
 # server-side voice activity detection (end of speech after this silence) and the audio kept before speech
 vad_silence_ms = 500
 vad_prefix_ms = 100
+# patient listening when Walter calls him for the biographical interview (owner 03/12/2026: long answers, never cut
+# while he looks for his words): longer end-of-speech silence, low end sensitivity; chosen from the call's reason
+interview_vad_silence_ms = 2500
+interview_end_sensitivity = "low"
+interview_reasons = ["entretien", "biograph"]
 # history of the owner's conversation given to the model at the start of a call (most recent messages)
 history_messages = 16
 # spoken exchanges are journaled into the conversation every N lines and at the end of the call
