@@ -106,3 +106,41 @@ For board tests that invoke the resume brief, isolate the real memory CLI. In `t
 2. Compare the checked-in outputs with a fresh render in memory: `venv/bin/python -c "import sys,difflib; sys.path.insert(0,'tests'); import conftest; from walter_router import documentation,paths; g=documentation.render(documentation.collect(True)); [print('\n'.join(difflib.unified_diff((paths.ROOT/'docs/reference'/n).read_text().splitlines(),g[n].splitlines(),fromfile=n,tofile=n+' (rendered)',n=1))) for n in ('CODE.md','catalog.json')]"`. Compare the changed symbols and source hashes with `git log -p -- llm/gateway.py` when the diff points there. A dirty generated file can still be stale relative to a newer source commit. If generated outputs contain uncommitted work, leave them intact: do not run `walter-router docs --write` or manually edit the outputs to turn the test green.
 3. Inspect `guardian/checks.py`, `guardian/repair.py`, and `guardian/run.py`. Give the `docs` incident sole ownership while the docs check reports drift: in `checks.detect`, suppress only the failure with the exact node ID `tests/test_documentation.py::test_generated_reference_is_current_without_private_data_or_a_db_call` while `docs()` reports staleness. In `run.still_broken`, apply the same handoff to already-open `test_failure` incidents for that node ID, so they cannot retry independently. Keep the dirty-output deferral in `repair.regenerate_docs`. Do not skip the pytest test itself or suppress unrelated failures; the node must be eligible for reporting again when the docs check is clear.
 4. Run `venv/bin/python -m pytest -q -p no:cacheprovider tests/test_guardian.py`. Cover detection and rechecks, including that unrelated test failures remain visible and that the reference node is not suppressed when docs are current. Run `timeout 900 walter-router-guardian check` to verify detection and `walter-router-guardian status` to inspect recorded incidents; a check does not prove an older persisted incident has been reconciled. To verify the legacy path directly while drift remains, run `venv/bin/python -c "import sys; sys.path.insert(0,'tests'); import conftest; from walter_router.guardian import run,checks; print(checks.docs()); print(run.still_broken(None, {'kind':'test_failure','subject':checks.REFERENCE_TEST}))"`. Expect a docs finding and `False` for the duplicate recheck. Report the raw freshness test as still failing if regeneration is deferred, and keep unrelated suite failures separate.
+
+## Distinguer une alerte `model_calls` résiduelle d’une panne active
+
+1. Depuis `cd /walter/cognition/memory`, lis `README.md`, le runbook et `walter_memory/health.py`, puis lance `walter instance config memory health.toml` pour vérifier les seuils de l’instance. Utilise `walter-python`, pas `venv/bin/python` : le module utilise le runtime partagé. Relève l’alerte exacte et les compteurs par processeur :
+
+   ```bash
+   walter-python - <<'PY'
+   from walter_memory import health
+   problems, metrics = health.check()
+   print([p for p in problems if p.startswith('model_calls:')])
+   print(metrics['model_calls_window'])
+   PY
+   ```
+
+2. Date les appels dans `system.model_calls` via `walter_memory.db.connect()` :
+
+   ```bash
+   walter-python - <<'PY'
+   from walter_memory import db
+   with db.connect() as c:
+       for row in c.execute('''
+           SELECT processor, status, count(*) AS n,
+                  min(at) AS first_at, max(at) AS last_at
+           FROM system.model_calls
+           WHERE at > now() - interval '30 minutes'
+           GROUP BY processor, status ORDER BY processor, status
+       '''):
+           print(row)
+   PY
+   ```
+
+   Adapte les 30 minutes à la fenêtre configurée. Recherche le nom exact du processeur avec `logs_search`, puis ouvre les événements voisins avec `logs_timeline` pour retrouver l’origine du lot. Un préfixe `pytest-` ne prouve pas qu’un test automatisé l’a produit : les sondes de cette session étaient des appels manuels. Ne parcours pas `/` avec `grep -r` : cela a expiré sans aider à attribuer les appels.
+
+3. Contrôle séparément le processeur de production concerné, même s’il est sous le seuil d’alerte. Compare ses statuts récents à ceux du lot historique et, si nécessaire, rejoue un message fictif sur `POST http://127.0.0.1:8897/preflight` avec `runtime: replay-test`, un `session_id` dédié et un `turn_id` inédit. Vérifie la décision et les traces associées : une réponse HTTP réussie peut masquer un fallback. Ne lance pas l’action que le message simule.
+
+4. Si les traces attribuent l’alerte à un lot terminé et que la route live fonctionne, ne change ni code ni seuils et ne supprime pas les lignes. Calcule l’échéance à partir du dernier appel du lot et de la fenêtre configurée, puis relance `health.check()` après cette échéance. L’expiration de la fenêtre ne suffit pas si les appels live échouent encore.
+
+5. Relance `systemctl start memory-autopilot`, vérifie son code de sortie et consulte `journalctl -u memory-autopilot --since '-6min' --no-pager`. Vérifie que `/user/Lucas/logs/memory-autopilot/latest.json` provient bien de cette exécution, puis lis `score`, `status` et `checks.health.problems`. Dans le verdict Guardian, distingue une alerte historique expirée sans modification d’une panne live effectivement corrigée.
