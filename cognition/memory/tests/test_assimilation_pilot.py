@@ -222,3 +222,6 @@ def test_the_interview_guide_is_read_from_the_understandings_and_served_as_a_vie
     from walter_memory import projection
     view = projection.read({"key": "entretien", "max_tokens": 4000})
     assert f"Pourquoi a-t-il quitté Lyon {tag}" in view["content"] and "ne jamais redemander" in view["content"]
+    with connection() as c:                       # Context tells what it does not know yet, and who said what
+        text, _ = understanding._owner_view(c, "qu'est-ce que tu ne sais pas de mon passé à Lyon", 1500)
+    assert "Ce que Walter ne sait pas encore" in text and f"quitté Lyon {tag}" in text and "dit par lui" in text
