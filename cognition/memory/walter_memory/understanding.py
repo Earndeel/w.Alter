@@ -1490,6 +1490,7 @@ def interview(limit: int = 40) -> dict:
                                    where derived_by = 'l3.extract' and generation = 'g1' and status in ('derived', 'verified')
                                      and {OWNER_ABOUT} group by 1"""):
             years.setdefault(r["y"], {"y": r["y"], "wrote": 0, "read": 0})["known"] = r["n"]
+        family = _interview_family(conn) if privacy.cloud_readable("local_only") else []
     periods = []
     for y in range(min(years, default=2026), max(years, default=2026) + 1):
         r = years.get(y, {"wrote": 0, "read": 0})
@@ -1500,7 +1501,29 @@ def interview(limit: int = 40) -> dict:
     order = {"tension": 0, "hypothèse": 1, "interprétation": 2}
     check.sort(key=lambda c: (order.get(c["kind"], 3), c["proofs"]))
     questions.sort(key=lambda x: not x["life"])
-    return {"known": known, "check": check[:limit], "questions": questions[:limit], "periods": periods}
+    return {"known": known, "check": check[:limit], "questions": questions[:limit], "periods": periods, "family": family}
+
+
+def _interview_family(conn) -> list[dict]:
+    """His kin as the family tree declares them, with what the data says of each: exchanges measured or not, homonyms
+    left undecided. The tree says kinship only; who counts and how is his to tell (questions, never assumptions)."""
+    from . import entities
+    owner = _owner_id(conn)
+    if not owner:
+        return []
+    out = []
+    for f in entities.family(conn, owner):
+        g = conn.execute("select attributes->'genealogy' g from core.entities where entity_id = %s", (f["id"],)).fetchone()["g"] or {}
+        msgs = conn.execute("select coalesce(max(messages), 0) n from kardex.relationship_baselines where entity_id = %s",
+                            (f["id"],)).fetchone()["n"]
+        possible = len(g.get("possible_matches") or [])
+        q = (f"{f['kin']} : aucune conversation reliée — par quel canal et sous quel nom échangez-vous, quelle place a cette personne ?"
+             if not msgs else f"{f['kin']} : {msgs} messages mesurés — que représente cette relation pour lui (la fréquence ne le dit pas) ?")
+        if possible:
+            q += f" {possible} homonyme(s) possible(s) à confirmer ou écarter."
+        out.append({"kin": f["kin"], "name": f["name"], "messages": msgs, "possible_matches": possible, "question": q,
+                    "died": f.get("died")})
+    return out
 
 
 def _years(ys: list[int]) -> str:
@@ -1535,6 +1558,11 @@ def interview_view(q: dict) -> dict:
     if practice:
         lines += ["", "## En passant seulement (questions pratiques, pas le cœur de l'entretien)"]
         lines += [f"- [{x['about']}] {x['question']}" for x in practice[:6]]
+    if d.get("family"):
+        lines += ["", "## Sa famille (arbre généalogique : parenté déclarée, rien sur la proximité — lui demander qui compte et comment)"]
+        lines += [f"- {x['question']}" for x in d["family"] if not x.get("died")]
+        if any(x.get("died") for x in d["family"]):
+            lines.append("- Proches décédés dans l'arbre : en parler seulement s'il les évoque.")
     lines += ["", "## Années : ce que seules ses paroles peuvent dire"]
     first = min((p["year"] for p in d["periods"] if p["wrote"] or p["known"]), default=None)
     gaps = [p["year"] for p in d["periods"] if p["state"].startswith("aucune")]
