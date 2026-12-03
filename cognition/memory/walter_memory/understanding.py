@@ -318,7 +318,13 @@ SCAN = 4000                             # candidates looked at before choosing (
 MORE, MORE_EACH = 2, 12                 # evidence the model may ask for once: requests, pieces each
 MESSAGES_WORTH = 6                      # so many messages weigh as one statement
 CARRIED = 40                            # evidence of the previous points shown again
-MAX_POINTS = 16                         # a ceiling; how many points the evidence can carry is said per object (_room)
+MAX_POINTS = 30                         # a ceiling; how many points the evidence can carry is said per object (_room)
+DEEP = 4                                # an object documented far beyond ITEMS is read up to DEEP × ITEMS (resolution follows data)
+GENERATIONS = ("g1",)                   # knowledge read as evidence; a staged generation is added only to preview a pilot
+# the owner as an entity (03/12/2026): what is said about him, whatever the act — his portrait, read like any entity's
+OWNER_ABOUT = "(attributes->>'subject' = 'owner' or (epistemic = 'stated_owner' and attributes->>'domain' = 'personal'))"
+OWNER_OLDER = ("identity", "life_pattern", "location_pattern", "stable_preference", "evolving_preference",
+               "relationship_pattern", "communication_style", "goal", "boundary")
 REWRITE_MIN = 12                        # new pieces of evidence at least, for a full rewriting
 POINT_KINDS = ("fait", "régularité", "évolution", "interprétation", "tension", "hypothèse")
 DURATIONS = ("durable", "récurrent", "tendance", "état", "ponctuel", "contextuel")
@@ -353,10 +359,10 @@ def _rows(conn, where: str, args: dict, limit: int, readable: list[str], *, vari
         select item_id::text id, coalesce(valid_from, created_at) at, coalesce({DECISIVE}, false) dec,
                coalesce(source_event_ids, '{{}}')::text[] ev, coalesce(subject_entity_ids[1]::text, '') ent,
                coalesce(attributes->>'domain', attributes->>'reach', kind) dom, md5(lower(regexp_replace(content, '\\W+', ' ', 'g'))) words
-        from core.derived_items where generation = 'g1' and status in ('derived', 'verified', 'contested')
+        from core.derived_items where generation = any(%(gens)s) and status in ('derived', 'verified', 'contested')
           and (valid_to is null or valid_to > now()) and kind not in ('summary', 'understanding')
           and privacy_class = any(%(cls)s) and {where}
-        order by at desc, item_id limit {SCAN}""", {**args, "cls": readable}).fetchall()
+        order by at desc, item_id limit {SCAN}""", {**args, "cls": readable, "gens": list(GENERATIONS)}).fetchall()
     groups: dict[str, list] = {}
     key_of: dict = {}
     for c in sorted(cands, key=lambda c: (not c["dec"], -c["at"].timestamp())):       # the decisive one speaks for its group
@@ -442,12 +448,23 @@ def _of(target: str) -> tuple[str, dict]:
     return "subject_entity_ids @> %(ents)s::uuid[]", {"ents": ids}
 
 
+def _depth(conn, where: str, args: dict) -> int:
+    """How much of an object is read: ITEMS, up to DEEP × ITEMS for one documented far beyond (one in ten statements)."""
+    n = conn.execute(f"""select count(*) n from core.derived_items where derived_by = 'l3.extract' and generation = any(%(gens)s)
+                         and status in ('derived', 'verified', 'contested') and {where}""", {**args, "gens": list(GENERATIONS)}).fetchone()["n"]
+    return max(ITEMS, min(DEEP * ITEMS, n // 10))
+
+
 def _entity_evidence(conn, target: str, readable: list[str]) -> list[dict]:
+    if target == "owner":       # the most documented entity: what is said about him, all his history, his facets in turn
+        out = _rows(conn, f"derived_by = 'l3.extract' and {OWNER_ABOUT}", {}, _depth(conn, OWNER_ABOUT, {}), readable, varied=True)
+        return out + _older(conn, _noted(*OWNER_OLDER), {}, readable, limit=2 * OLDER)
     where, args = _of(target)
     named = "coalesce(attributes->'mentions' ?| %(ents)s::text[], false)"
-    out = _rows(conn, f"derived_by = 'l3.extract' and {where} and not {named}", args, ITEMS, readable)     # about it,
-    if len(out) < ITEMS // 2:                                                                              # then naming it
-        out += _rows(conn, f"derived_by = 'l3.extract' and {where} and {named}", args, ITEMS // 2 - len(out), readable)
+    limit = _depth(conn, where, args)
+    out = _rows(conn, f"derived_by = 'l3.extract' and {where} and not {named}", args, limit, readable)     # about it,
+    if len(out) < limit // 2:                                                                              # then naming it
+        out += _rows(conn, f"derived_by = 'l3.extract' and {where} and {named}", args, limit // 2 - len(out), readable)
     out += _older(conn, where, args, readable)
     e = conn.execute("select entity_type from core.entities where entity_id = any(%s::uuid[])", (target.split("+"),)).fetchone() \
         if "+" not in target else None          # raw messages and visits belong to one entity, not to a relation
@@ -623,6 +640,10 @@ USES: dict[str, Use] = {
                    _selected(f"(status = 'contested' or attributes->>'act' in ('result', 'state', 'hypothesis') or kind = 'fact') "
                              f"and content ~ '{TROUBLE}' and coalesce(valid_from, created_at) > now() - interval '60 days'"), worth=12),
 }
+OWNER_QUESTION = ("qui est Monsieur lui-même, d'après tout ce qui est dit de lui : ce qui le constitue et le distingue, son parcours "
+                  "et ses périodes, ce qui le fait agir (intentions, valeurs, contraintes) et ce qui en résulte, comment ces "
+                  "dimensions dépendent les unes des autres, ce qui évolue ; les dimensions sont celles que les preuves portent, "
+                  "aucune n'est imposée")
 OWNER_TITLES = {"preference": "Ses préférences", "habit": "Ses habitudes", "behaviour": "Sa façon de travailler et de décider",
                 "objective": "Ses objectifs", "decision": "Ses décisions", "problem": "Les difficultés en cours"}
 OWNER_USES = tuple(u for u in USES if u not in ("entity", "relation"))
@@ -636,10 +657,12 @@ en décision de Monsieur. ★ = nouveau depuis la dernière compréhension.
 
 Ce qu'il faut comprendre : {question}
 
-Réponds en JSON : {{"points": [{{"from": "P2 ou null", "text": "...", "detail": "...", "kind": "...", "duration": "...", "refs": ["K3", "P2"]}}],
+Réponds en JSON : {{"points": [{{"from": "P2 ou null", "aspect": "...", "text": "...", "detail": "...", "kind": "...", "duration": "...", "refs": ["K3", "P2"]}}],
  "given_up": [{{"id": "P4", "why": "...", "refs": ["K1"]}}], "answered": [{{"id": "Q1", "answer": "...", "refs": ["K2"]}}],
  "open_questions": [{{"text": "...", "refs": ["K5"]}}]{more_form}{links_form}}}
 - autant de points que les preuves en portent vraiment, {room} au plus ; text = une phrase claire qui se lit seule ;
+  aspect = la dimension de l'objet que le point éclaire, en un à trois mots que tu choisis d'après les preuves (aucune
+  liste imposée ; plusieurs points peuvent partager un aspect, et un aspect ne s'invente pas sans preuve) ;
   detail = ce qui la fonde et la nuance (les cas, depuis quand, les exceptions, ce que cela implique), sans répéter text ;
 - comprendre n'est pas résumer ni tenir un journal : dégage ce qui revient (régularité), ce qui change et dans quel sens
   (évolution), ce qui dépend de quoi, ce qui se contredit (tension), ce que cela implique pour la suite, et ce qui reste à
@@ -905,7 +928,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
         title = _name(conn, target)
         prev = current(conn, key)
         ev, gone = _gather(conn, use, target, prev)
-        ents = _others(conn, ev, target) if use.links else []
+        ents = _others(conn, ev, target) if use.links and target != "owner" else []
     s = significance(use, ev, prev, gone)
     solid = int(sum(1 if r["ref"] == "derived" else r["w"] for r in ev if not r.get("clue")))
     if not (s["due"] or force or s.get("ask")) or solid < min(use.first, 3):
@@ -930,13 +953,14 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
                              (seen.isoformat() if seen else None, key))
             return {"status": "put_off", "verdict": verdict, **s}
     def ask(more: bool):
-        system = PROMPT.format(question=use.question, room=_room(ev), more_form=MORE_FORM if more else "",
+        question = OWNER_QUESTION if use_name == "entity" and target == "owner" else use.question
+        system = PROMPT.format(question=question, room=_room(ev), more_form=MORE_FORM if more else "",
                                more_rule=MORE_RULE if more else "", links_form=LINKS_FORM if ents else "", links_rule=LINKS_RULE if ents else "")
 
         def call():
             out = (chat or llm.chat)([{"role": "system", "content": system}, {"role": "user", "content": text}], poste="memory_extraction",
                                      processor=PROCESSOR, privacy_class=cls, budget=budget, purpose=f"understand {use_name}",
-                                     response_format={"type": "json_object"}, max_tokens=6000, timeout=300)
+                                     response_format={"type": "json_object"}, max_tokens=9000, timeout=400)
             raw = re.sub(r"^```(json)?|```$", "", (out.get("content") or "").strip())
             return {"answer": json.loads(raw), "model": out.get("model")}, out.get("model")
         got, reused = processing.decide_once(PROCESSOR, VERSION, {"system": system, "text": text}, call, privacy_class=cls,
@@ -1091,7 +1115,8 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
         old = refs[src]["point"] if src else None
         kind = p.get("kind") if p.get("kind") in use.kinds else "interprétation"
         extra = {**({"detail": " ".join(p["detail"].split())[:1200]} if isinstance(p.get("detail"), str) and p["detail"].strip() else {}),
-                 **({"duration": p["duration"]} if p.get("duration") in DURATIONS else {})}
+                 **({"duration": p["duration"]} if p.get("duration") in DURATIONS else {}),
+                 **({"aspect": " ".join(p["aspect"].split())[:40].lower()} if isinstance(p.get("aspect"), str) and p["aspect"].strip() else {})}
         points.append({"text": " ".join(p["text"].split())[:300], "kind": kind if solid else "hypothèse", **({} if solid else {"clues_only": True}), **extra,
                        "items": sorted(items), "events": sorted(events_)[:20], "latest": max(dates) if dates else None,
                        "since": (old or {}).get("since") or datetime.now(timezone.utc).date().isoformat(),
@@ -1164,7 +1189,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     head = next((p["text"] for p in points), "")
     index = f"{title} — {head[:160]}"
     overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {len(ev)} preuves lues)\n" + "\n".join(
-        f"- {p['text']} [{p['kind']}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
+        f"- " + (f"({p['aspect']}) " if p.get("aspect") else "") + f"{p['text']} [{p['kind']}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
         + (f", jusqu'au {p['latest']}" if p["latest"] else "") + "]" for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "")
     by_id = {r["id"]: r for r in ev}
     details = f"# {title} : preuves\n" + "\n".join(
@@ -1178,6 +1203,8 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     with connection() as conn:
         g = entities.gate(conn, tag)
         kind, domain = use.kind, use.domain
+        if kind is None and target == "owner":
+            kind, domain = "person", "profile"
         if kind is None:
             et = conn.execute("select entity_type from core.entities where entity_id = %s", (target,)).fetchone()["entity_type"]
             kind, domain = VIEW_KIND.get(et, ("project", "projects"))
@@ -1209,7 +1236,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
                                  at, derived_by=BUILDER, gate_=g, decided_by="model:memory_extraction",
                                  attributes={"epistemic": "stated_owner" if owner else "stated_third_party" if third else "agent_reported",
                                              "items": sorted({r["id"] for r in l["rows"]})})
-        if key.startswith("entity:"):
+        if key.startswith("entity:") and target != "owner":
             mark(conn, _pairs(conn, target), reason="understanding")
     from .consolidate import set_embedding
     with connection() as conn:

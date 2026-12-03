@@ -80,6 +80,7 @@ DOMAINS = {"personnel": "personal", "personal": "personal", "projet": "project",
            "tache": "task", "tâche": "task", "task": "task", "relation": "relation", "test": "test"}
 OWNER_ACTS = {"rule", "correction", "goal", "cancel", "instruction", "preference"}
 SEGMENT_CHARS = 24000
+EPISODE_GAP = timedelta(hours=4)    # history of a human conversation: a pause this long ends an exchange (backfill packing)
 MSG_CHARS = 3000
 IDLE = timedelta(minutes=20)
 MAX_WAIT = timedelta(hours=2)
@@ -1341,7 +1342,7 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
         seeds = conn.execute("""select source, thread_id, occurred_at, event_id from core.events
                                 where event_id = any(%s::uuid[]) and source = any(%s) and event_type = any(%s)
                                   and thread_id is not null""",
-                             ([str(e) for e in event_ids], list(RUNTIMES), list(MESSAGE_TYPES))).fetchall()
+                             ([str(e) for e in event_ids], list(SOURCES), list(MESSAGE_TYPES))).fetchall()
     by_thread = defaultdict(set)
     for r in seeds:
         by_thread[(r["source"], r["thread_id"])].add(str(r["event_id"]))
@@ -1380,8 +1381,11 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
 
     def _one(key, res):
         source, thread_id = key
+        contact = channel(source) == "contact"
         with connection() as conn:
             msgs = pending_events(conn, source, thread_id, None)        # uncovered messages of the thread
+            if contact:          # as live (03/12/2026): 1:1 only, who spoke, the words of voice notes and documents
+                msgs = contact_messages(conn, msgs)
             allm = conn.execute("""select event_id::text from core.events where source = %s and thread_id = %s
                                    and event_type = any(%s) order by occurred_at, event_id""",
                                 (source, thread_id, list(MESSAGE_TYPES))).fetchall()
@@ -1407,7 +1411,10 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
             _ledger(tag, generation, [str(sid)])
         segs, cur, size = [], [], 0
         for m in usable:
-            if cur and size + _size(m) > SEGMENT_CHARS:
+            # a human conversation's history (03/12/2026): whole exchanges, several short ones packed together; a pause
+            # of EPISODE_GAP ends a segment once it holds a third of the size, so an exchange is rarely cut
+            pause = contact and cur and m["occurred_at"] - cur[-1]["occurred_at"] > EPISODE_GAP and size >= SEGMENT_CHARS // 3
+            if cur and (size + _size(m) > SEGMENT_CHARS or pause):
                 segs.append(cur); cur, size = [], 0
             cur.append(m); size += _size(m)
         if cur:
@@ -1418,7 +1425,7 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
             if not q["ok"]:              # a real provider limit: the rest of the thread stays uncovered, a later run
                 res["quota_stopped"] = q["reason"]      # takes it up
                 break
-            if not any(m["event_type"] == "message.sent" for m in seg):
+            if not contact and not any(m["event_type"] == "message.sent" for m in seg):   # a contact's words count
                 with connection() as conn:
                     sid = _segment_row(conn, source=source, thread_id=thread_id, status="filtered", msgs=seg,
                                        rejected=[{"reason": "no_owner_message"}])
