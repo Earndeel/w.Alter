@@ -228,13 +228,13 @@ Memory : Drive (≈ 10 k images, 1 070 vidéos, 356 PDF personnels ; quota réel
 boîtes Gmail sans consentement OAuth.
 
 **Modèles (banc aveugle, 2 juges Opus + Sol, /30, 4 extraits ChatGPT + 4 Beeper).** Sol 24,0 / 25,9 ; Opus 5.5 24,0 /
-échecs JSON (3 sur 4) ; Terra 22,2 / 21,0 ; Luna 17,9 / 17,9 ; Gemini indisponible (solde OpenRouter au plancher).
+échecs JSON (3 sur 4 : sorties coupées au plafond `max_tokens=7000` du banc, pas un refus du modèle) ; Terra 22,2 / 21,0 ; Luna 17,9 / 17,9 ; Gemini indisponible (solde OpenRouter au plancher).
 Opus écrit deux fois plus et son quota Claude est saturé par le développement. « Opus ≈ 0,0016 $/M » = valeur ModelDial
 d'une semaine dominée par des lectures de cache ; pour de l'extraction ≈ 0,025 $/M — et sans marge de quota. **Décision :
 Sol sur l'abonnement Codex, sans cascade** (aucun bénéfice mesuré à en ajouter une).
 
 **Lecture de fond (aucun nouveau routage).** Étape `[stages] history` + section `[history]` d'`organic.toml` (sources
-`chatgpt` puis `beeper` 1:1, 160 événements par tranche, 3 workers, abonnement `openai-plus`, plafond 75 %, marge 10).
+`chatgpt` puis `beeper` 1:1, 160 événements par tranche, 3 workers, abonnement `openai-plus`, plafond 75 %, marge 5 depuis le 03/12 au soir, 10 avant).
 Quand la fenêtre des runtimes est vide, `catchup_messages` (timer `walter-memory-catchup`) appelle
 `extract2.history_slice` : une tranche ne part que si le compteur de l'abonnement est lisible, a moins de 3 h, et si
 `utilisé < min(plafond, 100 × part de semaine écoulée − marge)` (`quota.background`) — le fond ne prend que le mou de la
@@ -266,3 +266,44 @@ précédent) : Annie 7 → 25, Alexandre Akar 15 → 23, Slim 19 → 19, Elie 23
 dominé par W.Alter tant que l'historique n'est pas lu (famille, santé, formation, goûts pour un cadeau : absents) ;
 certains portraits courts malgré beaucoup de preuves (Slim) ; multimodal non mesuré (Gemini indisponible) ; Claude non
 utilisé en fond (quota saturé). Résultats : `/user/Lucas/cache/assimilation/eval10*.json` (0600).
+
+### 8.2 Enrichissement global du Kardex (03/12/2026, mission « Enrichissement global du Kardex personnel et relationnel »)
+
+Aucune table, aucun pipeline, aucun stockage nouveau : tout passe par la porte documents, la porte des connaissances
+(`knowledge.Gate`) et le mécanisme de compréhension existants.
+
+**Généalogie (GEDCOM).** `connectors/gedcom.py` lit l'arbre de façon déterministe (fichier tronqué toléré), calcule la
+parenté de chaque personne avec Monsieur (côté paternel/maternel, génération), écrit une fiche familiale par personne dans
+`@instance/state/memory/genealogie/<arbre>.md` (source `genealogie` de `documents.toml`, local_only) et qualifie les
+entités : `attributes.genealogy` (arbre, xref, naissance, décès, parenté, `possible_matches`), relations `family_of`
+`derived_by=genealogy`. Une personne est reconnue par arbre + xref, puis par alias de Monsieur, puis par **un seul**
+homonyme exact ; sinon une entité inactive est créée avec ses homonymes possibles — **jamais de fusion automatique**. La
+parenté est dite comme déclarée par l'arbre, jamais comme une proximité (fiche, carte, vue de Monsieur « Sa famille »
+quand la question parle de famille, `person_card.kin_to_owner`). Ré-exécution idempotente ; annulation
+`knowledge.revert('genealogie-<arbre>-<date>', confirm=True)`. Arbre importé le 03/12 : extrait tronqué (Monsieur, père,
+mère, grands-parents maternels) — l'export complet MyHeritage reste à faire.
+
+**Images (Decision d'abord, mesuré).** Métadonnées et déduplication avant tout modèle : 5 241 images au Raw Vault, toutes
+distinctes par sha256 (dédup à l'ingestion), 702 de moins de 20 Ko, aucune avec EXIF au registre. Essai sur 16 images
+(12 Beeper, 4 Gmail) : Decision (`llm.decide` avec média, d1.2-ultra) contre le poste `vision` du Router (Fable 5) sur
+les mêmes questions. Accord : nature 12/16, nombre de personnes 14/16, texte lisible 14/16, analyse utile 13/16, action
+10/16, valeur 8/16 (désaccords presque tous voisins : enrichir/décrire, moyenne/forte). Coût : Decision 0,000054 $ et
+≈ 1 s par image (≈ 0,28 $ pour tout le stock), vision 0,018 $ et ≈ 115 s (≈ 95 $). La confiance de Decision ne signale
+pas ses erreurs (0,55 sur les désaccords, 0,59 sur les accords). Conséquence : Decision trie (nature, personnes, texte,
+ignorer/décrire) ; la **valeur** se juge avec le contexte de la conversation (relation suivie, épisode), pas sur les
+pixels ; la description par le poste vision est réservée aux images que Decision garde **et** dont le contexte est
+significatif. Decision ne décrit pas (ses questions `text` lisent l'état, pas l'image). Rien de massif n'est lancé.
+Une personne sur une photo n'est jamais une identité confirmée.
+
+**Carte relationnelle (déterministe).** 402 personnes mesurées depuis `kardex.relationship_baselines` : 51 suivies et
+actuelles, 14 suivies en pause, 3 suivies autrefois, 58 régulières, 17 régulières autrefois, 259 ponctuelles ; 11
+relations à sens unique ; les 30 premières font 73 % des messages ; 25 ont une compréhension écrite. Fréquence ≠
+importance : le profil mesuré est le rythme ; la place d'une personne vient de sa compréhension et de ce que Monsieur
+en dit (aucun lien déclaré au 03/12 → questions de l'entretien).
+
+**Audit PostgreSQL (où est quoi).** Portrait de Monsieur = `views.view` clé `entity:owner` (22 points) + 7 aspects
+`entity:owner/<aspect>` (`views.version` = versions, `views.evidence` = preuves). Une autre personne = une vue
+`entity:<id>` (5 à 14 points), rarement des aspects (12 au total) : la représentation multidimensionnelle existe par le
+même mécanisme, elle n'est développée que pour les relations riches. Tables dormantes (aucune écriture depuis ≥ 16/11) :
+`kardex.claims/messages/relationships/contacts/evidence`, `user_model.*`, `legacy.*` — candidates au nettoyage phase 3+
+(go de Monsieur requis).
