@@ -189,7 +189,7 @@ le premier démonstrateur, généralisé ensuite à son entourage, et à terme l
 - *Causes* : couverture de l'extraction (cause n° 1) ; facettes sélectionnées par requêtes étroites ; le rattrapage
   historique ne savait pas lire une conversation humaine (graines limitées aux runtimes, pas de locuteur).
 
-**Mécanismes réutilisés / améliorés (branche `assimilation-2026-12-03`, non fusionnée au 03/12).**
+**Mécanismes réutilisés / améliorés (branche `assimilation-2026-12-03`, fusionnée et en service le 03/12 au soir).**
 Réutilisés tels quels : `extract2` (segments, porte `knowledge.Gate`, réconciliation par le poste décision),
 `backfill` / `backfill_revert` (registre par tag, génération séparée), `understanding` (file `memory.understanding`,
 Decision `understanding_due`), Context. Améliorés : le rattrapage lit les contacts comme le direct (`contact_messages`, un
@@ -206,10 +206,63 @@ Banc (juge Claude Opus à l'aveugle, /35) : Monsieur 15 → 29 (mécanisme seul)
 Alexandre Akar 15 → 23 → 29 ; Slim 19 → 19 → 20 ; Elie 23 → 24 → 24. Défauts restants : famille et santé, goûts
 utilisables pour un cadeau, personnes au portrait trop court (Slim : 3 points pour 85 preuves).
 
-**Stratégie historique retenue (mesurée, non lancée).** Unité = l'échange (conversation 1:1 découpée par pauses), pas le
+**Stratégie historique retenue (mesurée ; lancée en tâche de fond, voir 8.1).** Unité = l'échange (conversation 1:1 découpée par pauses), pas le
 message ni la période : c'est ce qui donne le contexte (qui parle, à qui, quand) au moindre coût ; épisodes, périodes et
 relations se construisent ensuite depuis les connaissances, sans relecture. Écriture directement en `g1` sous un tag par
 tranche (annulable : `knowledge.revert` défait création, supersession et contestation). Priorité : 30 contacts = 71 %
 des messages non lus ; puis 31-100 ; puis le reste ; ensuite e-mails où Monsieur écrit, agenda, export ChatGPT, images.
 Estimation pour les 146 109 messages 1:1 non lus (8,2 M caractères) : 12–20 M jetons Codex (≈ 1–1,5 % d'une semaine
 d'abonnement), ≈ 2,5 $ de réconciliation, ≈ 44 k connaissances, 10–12 h de machine à 4 workers (de nuit, reprenable).
+
+### 8.1 Mise en service et assimilation globale (03/12/2026 au soir, mission « Assimilation globale et compréhension cognitive personnelle »)
+
+Monsieur : « Je valide les résultats de l'expérimentation et la mise en service des améliorations de Memory. » Essai
+`assimilation-pilote-2026-12-03` retiré (505 connaissances, 28 restaurées) : le passé sera relu en `g1` par le rythme de fond.
+
+**Sources (état au 03/12, événements / textuels / indexés / extraits).** Beeper 174 k / 156 k / 133 k / 5,2 k ; ChatGPT
+16,8 k / 15,1 k / 15,1 k / 0 (export importé le 03/12, avril → novembre 2026, ~6 500 messages de Monsieur ; ses réponses
+lues comme « rapporté par ChatGPT ») ; Hermes 54 k / 45 k / 45 k / 14,5 k ; Claude Code et Codex ≈ 8,2 k chacun, largement
+extraits ; Gmail 4,1 k indexés, 0 extrait ; agenda 413, 0 extrait ; GPS 72 k (flows déterministes) ; documents 783. Hors
+Memory : Drive (≈ 10 k images, 1 070 vidéos, 356 PDF personnels ; quota réel 18,3 Go pour 125 Go utilisés — le forfait
+5 To a disparu, restic hors site et Raw Vault en panne), Notion 720 objets sans connecteur, Photos sans accès, autres
+boîtes Gmail sans consentement OAuth.
+
+**Modèles (banc aveugle, 2 juges Opus + Sol, /30, 4 extraits ChatGPT + 4 Beeper).** Sol 24,0 / 25,9 ; Opus 5.5 24,0 /
+échecs JSON (3 sur 4) ; Terra 22,2 / 21,0 ; Luna 17,9 / 17,9 ; Gemini indisponible (solde OpenRouter au plancher).
+Opus écrit deux fois plus et son quota Claude est saturé par le développement. « Opus ≈ 0,0016 $/M » = valeur ModelDial
+d'une semaine dominée par des lectures de cache ; pour de l'extraction ≈ 0,025 $/M — et sans marge de quota. **Décision :
+Sol sur l'abonnement Codex, sans cascade** (aucun bénéfice mesuré à en ajouter une).
+
+**Lecture de fond (aucun nouveau routage).** Étape `[stages] history` + section `[history]` d'`organic.toml` (sources
+`chatgpt` puis `beeper` 1:1, 160 événements par tranche, 3 workers, abonnement `openai-plus`, plafond 75 %, marge 10).
+Quand la fenêtre des runtimes est vide, `catchup_messages` (timer `walter-memory-catchup`) appelle
+`extract2.history_slice` : une tranche ne part que si le compteur de l'abonnement est lisible, a moins de 3 h, et si
+`utilisé < min(plafond, 100 × part de semaine écoulée − marge)` (`quota.background`) — le fond ne prend que le mou de la
+semaine et laisse passer le développement. Ordre : ChatGPT du plus ancien au plus récent, puis 1:1 Beeper antérieurs aux
+contacts en direct, conversations les plus riches d'abord. Chaque tranche est un `backfill` taggé `historique-<source>-<date>`
+(annulable). Pause : `[stages] history = "paused"` ; état : `walter-memory extract2 past`. Estimation : ChatGPT ≈ 1 800
+segments ≈ 25 % d'une semaine Codex ; Beeper tranche 1 ≈ 26 % ; donc plusieurs semaines au rythme de la marge.
+
+**Aspects approfondis (même mécanisme).** Un aspect porté par ≥ 2 points d'un portrait riche devient sa propre
+compréhension `entity:owner/<aspect>` (preuves = items cités + voisins par le sens + plein texte) ; règle v6 : un aspect =
+une grande dimension, partagée mot pour mot. Au 03/12 : portrait 22 points (235 éléments), 7 aspects approfondis
+(parcours, activité professionnelle, création numérique, organisation, mobilité, délégation, mémoire personnelle ; 118
+points). Context y descend quand la demande en parle.
+
+**Vue de Monsieur dans Context.** Chaque point dit d'où viennent ses preuves (dit par lui, observé, dit par un tiers,
+rapporté par un agent, déduit, confirmé par lui) ; une rubrique « Ce que Walter ne sait pas encore » donne les questions
+ouvertes de ce qui est montré et l'historique pas encore lu (« une absence ici n'est pas une preuve »).
+
+**Entretien biographique (aucun stockage nouveau).** `understanding.interview()` / vue `memory_view("entretien")` : ce
+qui est déjà su (ne pas redemander), tensions / hypothèses / lectures sur une seule preuve à faire confirmer, questions
+ouvertes (vie d'abord, pratiques en passant), années sans source ou pas encore lues. Consigne vocale dans
+`@instance/config/interfaces/voice.md`. Les réponses sont des conversations `walter` (via voice) lues par l'extraction
+en direct : elles révisent la compréhension et ferment les questions par le mécanisme existant.
+
+**Évaluation (juge Opus aveugle, 10 demandes réelles sur Monsieur, /250).** Ancien mécanisme (6 facettes) 97 → portrait +
+aspects 141 → avec provenance et lacunes **180** ; pertinence 1,6 → 3,1, profondeur 1,7 → 3,2, justesse 3,7 → 4,2,
+vie entière 1,6 → 3,4, lacunes 1,1 → 4,1 (coût juge 0,88 $ d’équivalent, abonnement Claude, 0 €). Relations (banc
+précédent) : Annie 7 → 25, Alexandre Akar 15 → 23, Slim 19 → 19, Elie 23 → 24. **Limites restantes** : le portrait reste
+dominé par W.Alter tant que l'historique n'est pas lu (famille, santé, formation, goûts pour un cadeau : absents) ;
+certains portraits courts malgré beaucoup de preuves (Slim) ; multimodal non mesuré (Gemini indisponible) ; Claude non
+utilisé en fond (quota saturé). Résultats : `/user/Lucas/cache/assimilation/eval10*.json` (0600).
