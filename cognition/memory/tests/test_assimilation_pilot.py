@@ -58,6 +58,9 @@ def test_the_owner_is_understood_like_any_entity_from_what_is_said_about_him():
         u = understanding.current(c, "entity:owner")
         kind = c.execute("select kind from views.view where view_key = 'entity:owner'").fetchone()["kind"]
     assert u["points"][0]["aspect"] == "parcours" and kind == "person"
+    with connection() as c:                                                    # served when he speaks of himself
+        text, shown = understanding._owner_view(c, "mon parcours", 800)
+    assert "Qui il est" in text and "parcours : Il a vécu à Val-d'Isère." in text and shown
 
 
 def test_depth_follows_how_much_is_said_never_who_it_is():
