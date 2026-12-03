@@ -264,3 +264,14 @@ def test_what_is_understood_reaches_the_answer(monkeypatch):
     assert "Il se lève tard." in v["text"] and "Et le week-end ?" in v["text"]
     monkeypatch.setattr(privacy, "cloud_ceiling", lambda: "redacted_cloud")
     assert not understanding.view(me, ref="mes habitudes")["text"]
+
+
+def test_a_person_not_understood_yet_is_shown_by_what_is_measured(monkeypatch):
+    from walter_memory import relation
+    e = thing("person", "Zora Pytest")
+    monkeypatch.setattr(relation, "state", lambda *a, **k: {})
+    monkeypatch.setattr(relation, "blocks", lambda s: {"rhythm": ("Rythme mesuré", [("- messages par jour 4.8 → 1.1", None)], [])})
+    assert "4.8 → 1.1" in understanding.view(e, ["commitments", "analysis"])["text"]
+    monkeypatch.setattr(understanding, "current", lambda conn, key: {"cls": "cloud_allowed", "points": [point("Compris.", [])],
+                        "open_questions": [], "at": NOW, "evidence": 7, "stale": None})
+    assert "4.8 → 1.1" not in understanding.view(e, ["commitments", "analysis"])["text"]
