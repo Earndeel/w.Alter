@@ -162,12 +162,15 @@ def test_the_history_is_read_in_the_background_slice_by_slice(monkeypatch):
 def test_an_aspect_of_a_rich_portrait_is_understood_in_depth_by_the_same_mechanism(monkeypatch):
     """03/12/2026 (« pas de taille maximale arbitraire »): an aspect the portrait names with several points becomes its own
     understanding (entity:owner/<aspect>), reading what bears on it; Context goes down to it when asked."""
-    monkeypatch.setattr(understanding, "ITEMS", 4)
+    monkeypatch.setattr(understanding, "ITEMS", 12)          # all six statements are read: which ones a smaller share keeps is not this test's matter
     tag = uuid.uuid4().hex[:6]
     texts = [f"Monsieur a fait une saison à Val-d'Isère {tag}", f"Monsieur a travaillé comme analyste de données {tag}",
              f"Monsieur a quitté son poste d'analyste pour la publicité {tag}", f"Monsieur aime la moto {tag}",
              f"Monsieur fait du drift le dimanche {tag}", f"Monsieur a vécu en colocation à Lyon {tag}"]
-    with connection() as c:
+    with connection() as c:      # other tests' statements about the owner would compete for the 4 places (test database)
+        c.execute("""update core.derived_items set status = 'retracted' where status in ('derived', 'verified', 'contested')
+                     and (attributes->>'subject' = 'owner' or epistemic = 'stated_owner')""")
+        c.execute("delete from processing.queue where processor = 'memory.understanding' and key like 'entity:owner/%%'")
         for i, text in enumerate(texts * 2):
             c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, epistemic, stage, privacy_class,
                                                          attributes, source_event_ids, valid_from)

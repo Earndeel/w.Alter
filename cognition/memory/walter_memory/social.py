@@ -235,7 +235,14 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
                                   select distinct e.thread_id from core.events e join core.identity_links l on l.identity_id = e.actor_identity_id
                                   where l.entity_id = %s and e.payload->'chat'->>'type' = 'single')
                                 group by 1""", (entity_id,)).fetchall()
+        kin = []                                 # what this person is to the owner, as his family tree declares it
+        if shown_as == "owner_local":
+            from . import entities
+            me = conn.execute("""select entity_id::text id from core.entities where entity_type = 'person' and status <> 'merged'
+                                 and (attributes->>'is_self')::boolean limit 1""").fetchone()
+            kin = [f for f in entities.family(conn, me["id"]) if f["id"] == str(entity_id)] if me else []
     return {"entity": {k: en[k] for k in ("entity_id", "entity_type", "canonical_name", "aliases", "kardex_contact_id")},
+            "kin_to_owner": kin,
             "accounts": accounts, "relationship": metrics, "deviations": deviations, "knowledge": knowledge,
             "kardex": kardex,
             "shared_groups": groups, "conversations": threads, "recent_interactions": recent,
