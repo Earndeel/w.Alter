@@ -174,7 +174,7 @@ def main() -> int:
         return 0
     from walter_memory import events, ingestion
     from walter_memory.db import connection
-    ingestion.register_connector(CONNECTOR, SOURCE, "manual",
+    ingestion.register_connector(CONNECTOR, SOURCE, "import",
                                  "ChatGPT data export (one-shot, idempotent): conversations → core.events")
     inserted = 0
     try:
