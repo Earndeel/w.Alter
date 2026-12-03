@@ -120,7 +120,16 @@ def _luhn(digits: str) -> bool:
 
 SECRET_PATTERNS = [
     ("api_key", re.compile(r"\b(sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}"
-                           r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})\b")),
+                           r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}"
+                           # 03/12/2026: providers W.Alter uses or may use (an Artificial Analysis key pasted on 28/10 had none of
+                           # the shapes above and entered history before it was in the vault)
+                           r"|aa_[A-Za-z0-9]{24,}|r8_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}"
+                           r"|pplx-[A-Za-z0-9]{40,}|tvly-[A-Za-z0-9_-]{20,}|fc-[a-f0-9]{32}|[sr]k_(?:live|test)_[A-Za-z0-9]{20,}"
+                           r"|whsec_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9_-]{30,}|1//0[A-Za-z0-9_-]{30,})\b")),
+    # any long random token a few words after « clé / key / token / secret… » (a provider whose shape is unknown): the
+    # value is masked, the sentence stays. Checked by _random_token (mixed characters, not a UUID, a path or a word).
+    ("context_key", re.compile(r"(?i)\b(?:cl[ée]f?s?|keys?|api[ _-]?keys?|tokens?|secrets?|bearer|credentials?|identifiants?)\b"
+                               r"(?P<gap>[^\n]{0,40}?)(?<![\w/.@-])(?P<tok>[A-Za-z0-9][A-Za-z0-9_-]{19,}[A-Za-z0-9])(?![\w/@-]|\.\w)")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-1[0-9A-Z]{20,}")),
     ("password_stmt", re.compile(r"(?i)\b(mot de passe|password|passwd|mdp|pwd|passcode|code pin|pin code|code secret)\b\s*"
                                  r"(?:est|is|=|:|:=)\s*\S{4,}")),
@@ -150,6 +159,45 @@ CATEGORY_PATTERNS = {
 }
 
 
+_UUID = re.compile(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _random_token(tok: str, gap: str = "") -> bool:
+    """A credential-like token: long, no UUID, and random-looking — digits mixed with letters, or upper and lower case
+    alternating often (a camelCase name switches case once a word, a key about every other letter), or a short provider
+    prefix. A bare hexadecimal string (a commit, a hash) counts only right after the word (« clé : 9f86… »). Words joined
+    by dashes (« walter-memory-gateway ») never."""
+    if len(tok) < 20 or _UUID.match(tok):
+        return False
+    prefixed = bool(re.match(r"^[A-Za-z]{2,5}[_-]", tok))
+    body = re.sub(r"^[A-Za-z]{2,5}[_-]", "", tok)
+    parts = re.split(r"[_-]", body)
+    if len(parts) > 2 and all(p.isalpha() and p.islower() for p in parts) or max(len(p) for p in parts) < 16:
+        return False
+    if re.fullmatch(r"[0-9a-f]+", body):
+        return len(gap.strip(" :=«»\"'est")) == 0 and len(gap) <= 12
+    letters = re.sub(r"[^A-Za-z]", "", body)
+    switches = sum(a.isupper() != b.isupper() for a, b in zip(letters, letters[1:])) / max(1, len(letters) - 1)
+    digits = bool(re.search(r"\d", body)) and bool(letters)
+    return prefixed and (digits or switches >= 0.2) or digits and len(body) >= 24 or switches >= 0.35
+
+
+def scrub_credentials(text: str | None) -> str | None:
+    """Before storage (core.events write door, walter_logs): API keys, private keys and any vault value are masked —
+    a key has no use in memory, and history cannot be edited afterwards. Passwords stated in a sentence, one-time codes,
+    IBAN and cards stay to their readers (mask_secrets), as before."""
+    if not text:
+        return text
+    for name, rx in SECRET_PATTERNS:
+        if name in ("api_key", "private_key"):
+            text = rx.sub(f"«secret:{name}»", text)
+        elif name == "context_key":
+            text = rx.sub(lambda m: m.group(0)[: m.start("tok") - m.start(0)] + "«secret:api_key»"
+                          if _random_token(m["tok"], m["gap"]) else m.group(0), text)
+    from .logs import vault_scrub
+    return vault_scrub(text)
+
+
 def _vault_value(text: str) -> bool:
     """A value of the owner's vault, whatever its shape (17/11/2026: a provider key pasted in a message has no known
     prefix; mask_secrets scrubbed it, detect did not see it, so a reader that masks only what detect flags let it
@@ -168,7 +216,8 @@ def detect(text: str | None) -> list[tuple[str, str]]:
     """Return [(category, rule)] for the content. Never returns the matched text."""
     if not text:
         return []
-    found = [("secret", name) for name, rx in SECRET_PATTERNS if rx.search(text)]
+    found = [("secret", name) for name, rx in SECRET_PATTERNS
+             if (any(_random_token(m["tok"], m["gap"]) for m in rx.finditer(text)) if name == "context_key" else rx.search(text))]
     if _vault_value(text):
         found.append(("secret", "vault_value"))
     candidates = list(CARD.finditer(text))

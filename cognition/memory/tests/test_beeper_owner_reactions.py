@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from walter_memory import events, ingestion
+from walter_memory import events, ingestion, logs
 from walter_memory.db import connection
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "connectors"))
@@ -59,7 +59,7 @@ def test_two_people_with_the_same_emoji_stay_two_reactions():
 
 
 def test_ws_snapshot_keeps_identifiers_but_masks_content(monkeypatch):
-    monkeypatch.setattr(events, "vault_scrub", lambda t: t.replace("owner-login", "«secret:vault»") if t else t)
+    monkeypatch.setattr(logs, "vault_scrub", lambda t: t.replace("owner-login", "«secret:vault»") if t else t)
     frame = {"type": "message.upserted", "chatID": "!x:pytest", "entries": [
         {"id": "m1", "senderID": "owner-login", "text": "my login is owner-login",
          "reactions": [{"participantID": "owner-login", "reactionKey": "👍"}]}]}

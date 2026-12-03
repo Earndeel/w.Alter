@@ -101,7 +101,12 @@ def ledger(conn) -> dict[str, set[str]]:
 
 
 # ── selection ─────────────────────────────────────────────────────────────────────────────────────────────────────
-def select_targets(conn, *, event_ids=None, object_refs=None, pattern=None, sessions=None, derived_ids=None) -> dict:
+def select_targets(conn, *, event_ids=None, object_refs=None, pattern=None, sessions=None, derived_ids=None,
+                   quoting_only: bool = False) -> dict:
+    """quoting_only (a secret found by its pattern, 03/12/2026): knowledge built from a matched event goes only if it
+    quotes the pattern itself; a work session or a summary of the conversation that never carried the value stays, and
+    so do the views built on it (a purge of one pasted key masked 1 086 view versions otherwise). A later `reapply` on a
+    restored database is conservative: it removes the knowledge citing the events again."""
     t = {k: [] for k in KINDS}
     if derived_ids:   # one piece of knowledge (e.g. a run experience of a test conversation)
         t["derived"] += [r["item_id"] for r in conn.execute(
@@ -127,7 +132,7 @@ def select_targets(conn, *, event_ids=None, object_refs=None, pattern=None, sess
     if object_refs:
         t["object"] += [r["id"] for r in conn.execute(
             "select id from core.objects where id::text = any(%s) or sha256 = any(%s)", (object_refs, object_refs)).fetchall()]
-    if t["event"]:
+    if t["event"] and not (quoting_only and pattern and not event_ids):
         t["derived"] += [r["item_id"] for r in conn.execute(
             "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (t["event"],)).fetchall()]
     if t["derived"]:
@@ -360,14 +365,16 @@ def _remove(conn, t: dict) -> dict:
     ev, dv, ob, wl = (list(t.get(k) or []) for k in KINDS)
     n = collections.Counter()
     src_refs = []
+    cascade = not t.get("quoting_only")    # quoting_only: knowledge citing the events stays unless it is a target itself
     quotes = _quotes(conn, list(dv) + ([str(r["item_id"]) for r in conn.execute(
-        "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (ev,))] if ev else []),
+        "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (ev,))] if ev and cascade else []),
         ev, t.get("pattern")) if (dv or ev) else None   # before the events and knowledge they come from go
     if ev:
         src_refs = [r["ref"] for r in conn.execute(
             "select source || ':' || source_id ref from core.events where event_id = any(%s::uuid[])", (ev,))]
-        dv = sorted(set(dv) | {str(r["item_id"]) for r in conn.execute(
-            "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (ev,))})
+        if cascade:
+            dv = sorted(set(dv) | {str(r["item_id"]) for r in conn.execute(
+                "select item_id from core.derived_items where source_event_ids && %s::uuid[]", (ev,))})
         seen = conn.execute("""select array_agg(distinct actor_identity_id) filter (where actor_identity_id is not null) a,
                                       array_agg(distinct thread_id) filter (where thread_id is not null) t
                                from core.events where event_id = any(%s::uuid[])""", (ev,)).fetchone()
@@ -454,10 +461,10 @@ def _record_ledger(conn, pid: int, targets: dict, reason: str) -> None:
 
 
 def purge(*, reason: str, requested_by: str, event_ids=None, object_refs=None, pattern=None, sessions=None,
-          derived_ids=None, execute=False, rotate_local_dumps=False) -> dict:
+          derived_ids=None, execute=False, rotate_local_dumps=False, quoting_only=False) -> dict:
     with connect() as conn:
         targets = select_targets(conn, event_ids=event_ids, object_refs=object_refs, pattern=pattern, sessions=sessions,
-                                 derived_ids=derived_ids)
+                                 derived_ids=derived_ids, quoting_only=quoting_only)
         selector = {"event_ids": len(event_ids or []), "object_refs": len(object_refs or []),
                     "sessions": len(sessions or []), "derived_ids": len(derived_ids or []),
                     "pattern_sha256": hashlib.sha256(pattern.encode()).hexdigest() if pattern else None}
@@ -476,7 +483,7 @@ def purge(*, reason: str, requested_by: str, event_ids=None, object_refs=None, p
                          (requested_by, reason, json.dumps(selector),
                           _fp([x for k in KINDS for x in targets[k]]), json.dumps(counts)))
             return {"status": "dry_run", "counts": counts}
-        removed = _remove(conn, {**targets, "pattern": pattern})
+        removed = _remove(conn, {**targets, "pattern": pattern, "quoting_only": quoting_only and bool(pattern) and not event_ids})
         counts = {COUNT_KEYS[k]: len(v) for k, v in targets.items()}
         pid = conn.execute("""insert into system.purges (requested_by, reason, selector, fingerprints, counts, status,
                                   backups_rewritten) values (%s,%s,%s,%s,%s,'executed',false) returning purge_id""",
