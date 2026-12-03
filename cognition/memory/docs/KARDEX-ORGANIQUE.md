@@ -143,3 +143,73 @@ Mesures (03/12) : réponses avant/après sur 10 demandes, jugées à l'aveugle ;
 
 Cause du biais vers le développement de W.Alter : la couverture de l'extraction (vie personnelle extraite seulement depuis
 novembre 2026), pas la consolidation. Mesures avant/après : rapport `/root/reports/2026-12-03-memory-qualite-cognitive.md`.
+
+## 8. Le Kardex de Monsieur, cas de référence (mission du 03/12/2026 « Assimilation personnelle et compréhension cognitive »)
+
+**Vision (Monsieur).** Monsieur est l'entité centrale de son univers et la plus documentée. Son Kardex doit devenir la
+représentation cognitive la plus complète, détaillée, évolutive et multidimensionnelle que Memory sache produire. C'est
+le premier démonstrateur, généralisé ensuite à son entourage, et à terme la base de son jumeau numérique dans LifeOS.
+
+**Principes (aucun système propre à Monsieur).**
+- Monsieur est **une entité comme les autres** : son portrait (`entity:owner`) passe par le même mécanisme que celui
+  d'une personne, d'un projet ou d'un lieu (`understanding.py`, usage `entity`). Il n'a de plus que ce que ses données
+  lui donnent : **la résolution suit la quantité de preuves** (lecture jusqu'à `DEEP × ITEMS`, points jusqu'à
+  `MAX_POINTS`), jamais une règle « propriétaire ».
+- **Les dimensions émergent** : chaque point porte un `aspect` choisi par le modèle d'après les preuves (aucune
+  taxonomie). Les compréhensions spécialisées existantes (préférences, habitudes, façon de travailler, objectifs,
+  décisions, difficultés) restent des facettes du même mécanisme.
+- **Une assimilation, toutes les entités** : un segment de conversation est lu une fois (`extract2`) ; ses énoncés
+  portent leur sujet, leur locuteur et les entités qu'ils concernent ; ils alimentent ensuite, sans relecture, le
+  portrait de Monsieur, celui de l'interlocuteur, leur relation, les projets et lieux cités (file `memory.understanding`).
+- **Le passé passe par la même porte que le présent** : le rattrapage historique (`extract2.backfill`) lit une
+  conversation humaine exactement comme le direct (1:1, qui parle, notes vocales), par échanges entiers ; une phase
+  pilote s'écrit dans une génération à part (`g1p-*`, illisible) et se retire avec `backfill_revert`.
+- **Le stockage ne dépend pas du contexte** : la compréhension persistante est aussi riche que les preuves ; Context
+  et Decision choisissent la résolution utile à chaque intention.
+- **Faits, déclarations, observations, mesures, interprétations, hypothèses** restent distincts (épistémique des
+  connaissances, `kind` des points, comptages faits par le code, indices = hypothèses).
+
+**Résolutions (du plus large au plus précis), toutes déjà dans Memory.**
+| Échelle | Où |
+|---|---|
+| Vision globale de Monsieur et de sa trajectoire | `entity:owner` (portrait, points par aspect, overview) |
+| Une dimension approfondie | aspects du portrait (details) + facettes `preference/habit/behaviour/objective/decision/problem:owner` |
+| Une période, un événement | vues `periods`, épisodes (`episodes.py`, `runs.episodes`), flows (visites, conversations) |
+| Une personne, une relation | `entity:<id>`, `relation:<a>+<b>`, mesures `kardex.*` |
+| Une information précise | `core.derived_items` (sourcée, datée) → `core.events` (texte exact) → Raw Vault |
+
+**Ce que l'audit a montré (03/12/2026).**
+- *Sources* (`core.events`) : Beeper 162 653 messages (2018 → 2026, 150 365 en 1:1 sur 475 fils), dont **2 % lus par
+  l'extraction** (vie personnelle extraite seulement depuis le 20/11/2026) ; sessions d'agents (Hermes 45 k, Claude Code
+  8,2 k, Codex 8,2 k) largement lues ; Gmail 4 117 (1 175 envoyés par Monsieur, 864 fils où il écrit) **0 lu** ; agenda 413
+  **0 lu** ; documents 781 sections ; localisation 72 k points mais seulement depuis le 28/10/2026 ; export ChatGPT jamais
+  importé (connecteur prêt) ; 5 218 images sans texte dérivé ; `kardex_legacy` = 88 % de doublons de Beeper.
+- *Représentation* : Monsieur n'existait que par 6 facettes (≈ 67 points), presque toutes sur la construction de W.Alter ;
+  aucun portrait de lui comme entité ; les faits le concernant (`subject = owner`) n'étaient lus par aucune facette.
+- *Causes* : couverture de l'extraction (cause n° 1) ; facettes sélectionnées par requêtes étroites ; le rattrapage
+  historique ne savait pas lire une conversation humaine (graines limitées aux runtimes, pas de locuteur).
+
+**Mécanismes réutilisés / améliorés (branche `assimilation-2026-12-03`, non fusionnée au 03/12).**
+Réutilisés tels quels : `extract2` (segments, porte `knowledge.Gate`, réconciliation par le poste décision),
+`backfill` / `backfill_revert` (registre par tag, génération séparée), `understanding` (file `memory.understanding`,
+Decision `understanding_due`), Context. Améliorés : le rattrapage lit les contacts comme le direct (`contact_messages`, un
+segment = un échange jusqu'à 24 000 caractères, coupé sur une pause de 4 h) ; portrait `entity:owner` par l'usage
+`entity` commun ; champ `aspect` libre sur chaque point ; profondeur proportionnelle aux preuves (`_depth`,
+`MAX_POINTS = 30`).
+
+**Expérience limitée (03/12, génération `g1p-assim`, illisible, annulable par `backfill_revert("assimilation-pilote-2026-12-03")`).**
+Échantillon : 2 054 messages 1:1 (12 contacts × 4 journées réparties sur leur histoire + tout le 1:1 d'avant 2023).
+Résultat : 30 segments, 1 691 messages lus (181 écartés), 505 connaissances (232 sur Monsieur, 273 sur 29 personnes ;
+267 rapportées par un tiers, 231 dites par Monsieur, 7 inférées), 9 min 11 s à 4 workers ; Codex 118 k jetons entrée +
+86 k sortie (abonnement, 0 €), réconciliation 58 appels D1.2 Ultra 0,027 $ ; charge ≤ 3,0 (moy. 1,5), RSS 1,2 Go.
+Banc (juge Claude Opus à l'aveugle, /35) : Monsieur 15 → 29 (mécanisme seul) → **33** (avec l'essai) ; Annie 7 → 25 → 28 ;
+Alexandre Akar 15 → 23 → 29 ; Slim 19 → 19 → 20 ; Elie 23 → 24 → 24. Défauts restants : famille et santé, goûts
+utilisables pour un cadeau, personnes au portrait trop court (Slim : 3 points pour 85 preuves).
+
+**Stratégie historique retenue (mesurée, non lancée).** Unité = l'échange (conversation 1:1 découpée par pauses), pas le
+message ni la période : c'est ce qui donne le contexte (qui parle, à qui, quand) au moindre coût ; épisodes, périodes et
+relations se construisent ensuite depuis les connaissances, sans relecture. Écriture directement en `g1` sous un tag par
+tranche (annulable : `knowledge.revert` défait création, supersession et contestation). Priorité : 30 contacts = 71 %
+des messages non lus ; puis 31-100 ; puis le reste ; ensuite e-mails où Monsieur écrit, agenda, export ChatGPT, images.
+Estimation pour les 146 109 messages 1:1 non lus (8,2 M caractères) : 12–20 M jetons Codex (≈ 1–1,5 % d'une semaine
+d'abonnement), ≈ 2,5 $ de réconciliation, ≈ 44 k connaissances, 10–12 h de machine à 4 workers (de nuit, reprenable).
