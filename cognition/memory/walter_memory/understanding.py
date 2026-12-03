@@ -205,6 +205,24 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
     asked = resolve.owner_dimensions(ref) or []
     uses, each = (asked, 10) if asked else (list(OWNER_USES), 2)
     out, used, shown = [], 0, []
+    portrait = current(conn, "entity:owner")       # who he is, by aspect (the common entity mechanism)
+    if portrait and privacy.cloud_readable(portrait["cls"]):
+        words = {w for w in re.findall(r"\w{4,}", (ref or "").lower())}
+        pts = portrait["points"]
+        if asked or words:                         # the aspects he speaks of first, then the head of the portrait
+            pts = sorted(pts, key=lambda p: -len(words & set(re.findall(r"\w{4,}", f"{p.get('aspect') or ''} {p['text']}".lower()))))
+        lines = [f"### Qui il est (portrait de Walter du {portrait['at']:%d/%m/%Y}, {portrait['evidence']} éléments"
+                 + (", une preuve a changé depuis)" if portrait["stale"] else ")")]
+        for p in pts[:8 if not asked else 4]:
+            line = (f"- {p.get('aspect') + ' : ' if p.get('aspect') else ''}{p['text']} [{p.get('kind', 'interprétation')}, "
+                    f"{len(p.get('items') or []) + len(p.get('events') or [])} preuve(s)]")
+            if used + _tokens(line) > max(budget, 300) // 2:
+                break
+            lines.append(line)
+            used += _tokens(line)
+            shown += [f"item:{i}" for i in (p.get("items") or [])[:2]]
+        if len(lines) > 1:
+            out += lines
     for u in uses:
         c = current(conn, f"{u}:owner")
         if not c or not privacy.cloud_readable(c["cls"]):
@@ -310,7 +328,7 @@ def _thing_state(conn, entity_id: str, limit: int = 8) -> list[tuple[str, str | 
 SETTLE_S = 1800              # reconsidered after 30 min without new knowledge about the target
 MAX_WAIT_S = 6 * 3600
 PROCESSOR = "memory.understanding"
-VERSION = "4"                               # of these rules: an understanding written under other rules is rewritten when due
+VERSION = "5"                               # of these rules: an understanding written under other rules is rewritten when due
 ITEMS, OLDER, MESSAGES = 60, 20, 16     # evidence read: current knowledge, older (pre-V1), latest raw messages of a person
 EARLIER, MOMENT = 6, 6                  # earlier moments of the conversation spread over its whole length, so many messages each
 RECENT_SHARE = 4                        # 1/4 of the knowledge read is the latest; the rest is spread month by month over the past
@@ -882,6 +900,9 @@ def mark_learned(entity_ids: list[str], item_ids: list[str]) -> int:
                 ("objective", own and r["kind"] == "goal"), ("decision", own and r["kind"] == "decision"),
                 ("behaviour", own and (r["kind"] in ("correction", "decision") or r["act"] == "instruction")),
                 ("problem", r["trouble"])) if ok]
+        if conn.execute(f"""select 1 from core.derived_items where item_id = any(%s::uuid[]) and {OWNER_ABOUT} limit 1""",
+                        (list(item_ids),)).fetchone():
+            keys.append("entity:owner")           # something about him: his portrait is reconsidered (Decision says if worth it)
         owner = [k for k in keys if k.endswith(":owner")]
         mark(conn, [k for k in keys if k not in owner])
         mark(conn, owner, settle=3600, max_wait=24 * 3600)
