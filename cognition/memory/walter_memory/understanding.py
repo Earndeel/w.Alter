@@ -645,11 +645,13 @@ Réponds en JSON : {{"points": [{{"from": "P2 ou null", "text": "...", "detail":
   (évolution), ce qui dépend de quoi, ce qui se contredit (tension), ce que cela implique pour la suite, et ce qui reste à
   vérifier (hypothèse, en disant ce qui la confirmerait) ; une tâche terminée ou un détail d'exécution n'est un point que s'il
   change ce que l'objet est ; une seule preuve ne fait un point que si elle énonce une règle, un choix ou un état qui vaut pour la suite ;
-- n'interprète pas au-delà des preuves : peu de preuves = peu de points ; ne force aucune lecture ;
+- n'interprète pas au-delà des preuves et ne force aucune lecture ; ce que seuls des indices disent peut figurer, comme
+  hypothèse dite telle (ce qui la confirmerait) ;
 - l'équilibre : chaque domaine de la vie présent dans les preuves compte pour ce qu'il pèse sur toute la période, pas pour ce
   qu'il occupe les derniers jours ; « même source ×n » = une seule preuve dite n fois, jamais n preuves indépendantes ;
-- une preuve qui nomme l'objet sans parler de lui ne fonde aucun point ; le travail de Walter lui-même (ses tests, réparations,
-  outils, tâches internes) n'est jamais un point sur une personne ou un sujet de la vie de Monsieur, sauf si l'objet est Walter ;
+- une preuve qui nomme l'objet sans parler de lui ne fonde aucun point ; ce que Walter produit pour l'objet (une vidéo, un
+  livrable, ses versions, ce qui l'a bloqué) en fait partie ; seul le fonctionnement interne de Walter (ses tests, réparations,
+  sa mémoire, ses tâches de maintenance) n'est jamais un point sur une personne ou un sujet de la vie de Monsieur ;
 - lis les preuves comme si rien n'était écrit, puis compare à la compréhension précédente (P…), qui n'est qu'un premier jet : from =
   le point P qu'il garde ou révise (null = nouveau) ; un P que tu écrirais encore ainsi se garde tel quel (même texte) ; plusieurs P
   voisins se fondent en un point plus général qui cite ces P dans refs (il reprend leurs preuves, ils disparaissent) ; chaque autre P
@@ -773,7 +775,7 @@ def _gather(conn, use: Use, target: str, prev: dict | None) -> tuple[list[dict],
 
 def _room(ev: list[dict]) -> int:
     """How many points the evidence can carry: depth follows the richness of what was read, never a fixed range."""
-    solid = sum(1 if r["ref"] == "derived" else r["w"] for r in ev if not r.get("clue") and r["kind"] != "comptage")
+    solid = sum((0.5 if r.get("clue") else 1) if r["ref"] == "derived" else r["w"] for r in ev if r["kind"] != "comptage")
     return max(4, min(MAX_POINTS, 3 + int(solid) // 6))
 
 
