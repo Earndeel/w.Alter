@@ -1,0 +1,11 @@
+{
+ "base_sha": "28db4ee0c134bf664d7d65a097cfa275926c141c405755bbe00c11557673da2e",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-03T04:12:56.466625+00:00",
+ "domain": "walter",
+ "kind": "patch",
+ "reason": "Complète la vérification des routes live par une procédure propre à l’alerte glissante de Memory. Le 2 décembre 2026, 7 échecs sur 12 sondes manuelles déclenchaient l’alerte à 58 %, tandis que 49 échecs sur 104 appels de préflight restaient sous le seuil mais méritaient un contrôle séparé. Après expiration du lot, `health.check()` ne signalait plus d’erreur `model_calls`, sans modification du code. [session walter/vm/0e379543-a85b-4bd5-bdee-62ba8566cd57]",
+ "runtime": "learner",
+ "session_id": "walter/vm/0e379543-a85b-4bd5-bdee-62ba8566cd57",
+ "target": "walter-integration-verification"
+}
