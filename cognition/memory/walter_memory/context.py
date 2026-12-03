@@ -200,6 +200,9 @@ def _card_lines(entity_id: str) -> list[str]:
     lines = [f"- {e['canonical_name']} ({', '.join(acc)}): {rel.get('messages', 0)} messages, "
              f"dernier contact {str(rel.get('last_contact') or '?')[:10]}, "
              f"Monsieur initie {round(100 * (rel.get('initiation_ratio_me') or 0))} % des échanges"]
+    for f in c.get("kin_to_owner") or []:     # kinship (family tree), never read as closeness
+        from . import entities
+        lines.append(f"  famille de Monsieur (arbre généalogique) : {entities.kin_line(f)}")
     k = c["kardex"].get("contact") or {}
     if k:
         lines.append("  " + ", ".join(f"{x}: {k[x]}" for x in ("relationship_type", "occupation", "location_current") if k.get(x)))
