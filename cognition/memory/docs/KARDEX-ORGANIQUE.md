@@ -124,3 +124,22 @@ Le Kardex n'a plus d'intelligence ni de stockage propres : il lit Memory (ARCHIT
 | Lecture | `privacy.cloud_readable` (règle du 03/11) ; projet reconnu en toutes casses ; propriétaire qui parle de lui (`resolve.OWNER_SELF` → `_owner_view`) ; personne sans analyse = relation mesurée |
 
 Mesures (03/12) : réponses avant/après sur 10 demandes, jugées à l'aveugle ; rapport `/root/reports/2026-12-03-memory-comprehension-vivante.md`.
+
+
+## 7. Qualité cognitive (03/12/2026, règles v4)
+
+| Sujet | Règle en vigueur |
+|---|---|
+| Qui propose | `label` : une proposition est à son auteur (« proposé par Monsieur », « par un tiers », « par Walter, non validé ») ; une proposition de Walter de plus de 14 jours dit « sans suite depuis… » |
+| Indépendance | énoncés tirés des mêmes messages, ou aux mêmes mots = une preuve montrée une fois, « même source ×n » ; les autres restent ses preuves (`more`) |
+| Messages | un message livré deux fois est lu et compté une fois (`occurred_at`, type, contenu) ; 16 derniers + 6 moments de 6 sur toute la conversation |
+| Choix des preuves | au-delà de la limite : 1/4 le plus récent, puis mois après mois sur tout le passé (le décisif d'abord) ; facettes du propriétaire : domaines et sujets à tour de rôle (`_spread`) ; frise « preuves lues par mois » donnée au modèle |
+| Profondeur | nombre de points selon les preuves (`_room`, 4 à 16) ; `text` = la ligne injectée par Context ; `detail` (fondement, nuances, implications) stocké à part (profondeur `details`) |
+| Nature et durée | kind : fait, régularité, évolution, interprétation, tension, hypothèse ; duration : durable, récurrent, tendance, état, ponctuel, contextuel |
+| Temps | le récent ne remplace l'ancien que sur la même chose ; le durable ne s'efface pas ; un état sans preuve récente est passé ; une proposition de Walter sans suite, différée ou tranchée n'oriente plus rien |
+| Questions ouvertes | chacune appuyée sur des preuves (`question_refs`) ; sans preuve, pas de question ; ses preuves tombées, elle tombe |
+| Compléments | le modèle peut demander une fois au plus 2 périodes ou sujets (`more`) ; 12 preuves chacun ; puis il répond pour de bon (au plus 2 appels) |
+| Decision | un seul rôle : une révision vaut-elle la peine (`understanding_due`) ; ni Kardex, ni relations, ni profil n'ont de mécanisme propre |
+
+Cause du biais vers le développement de W.Alter : la couverture de l'extraction (vie personnelle extraite seulement depuis
+novembre 2026), pas la consolidation. Mesures avant/après : rapport `/root/reports/2026-12-03-memory-qualite-cognitive.md`.
