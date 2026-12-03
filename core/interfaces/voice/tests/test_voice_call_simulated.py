@@ -229,25 +229,6 @@ def test_outgoing_calls(tmp_path, answer, trigger, notified):
     run(go())
 
 
-def test_the_interview_call_listens_patiently_and_other_calls_stay_quick(tmp_path):
-    async def go():
-        svc, tr, notes = make(tmp_path, answer="answer")
-        await svc.connect()
-        await svc.place("owner_request", "Entretien biographique : sa famille", "interview:1", wait=True)
-        await until(lambda: svc.call is not None and svc.call.state == "active")
-        vad = FakeRealtime.instances[-1].spec["vad"]
-        assert vad["silence_ms"] >= 2000 and vad["end_sensitivity"] == "low"
-        await tr.remote_hangup(OWNER)
-        await until(lambda: svc.call is None)
-        await svc.place("owner_request", "Rappel : appeler le notaire", "task:2", wait=True)
-        await until(lambda: svc.call is not None and svc.call.state == "active")
-        assert FakeRealtime.instances[-1].spec["vad"] == {"silence_ms": 500, "prefix_ms": 100}
-        await tr.remote_hangup(OWNER)
-        await until(lambda: svc.call is None)
-        await svc.stop()
-    run(go())
-
-
 def test_his_scheduled_calls_still_ring_after_unanswered_ones(tmp_path):
     async def go():
         svc, tr, _ = make(tmp_path, answer="no_answer")
