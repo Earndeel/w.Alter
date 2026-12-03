@@ -1,0 +1,11 @@
+{
+ "base_sha": "1e5c8c6facdb2e5bf7b4b87087f83a560f051d85c855285f94ffa655da880003",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-03T04:12:13.136270+00:00",
+ "domain": "walter/dsh",
+ "kind": "patch",
+ "reason": "Le Portal relève de la compétence UI existante. La session ajoute une procédure reproductible pour le transport hors JSON, l'invalidation du cache et la validation sur les deux routes. Le premier essai W.Alter a expiré côté client, le premier lecteur de journal a échoué sur une entrée sans `time`, puis les deux routes ont prouvé la lecture d'une image. Monsieur a confirmé la disparition de Bitwarden ; l'envoi depuis son propre navigateur n'a pas été vérifié. [session claude_code/vm/db126756-a886-4a30-b68a-41de652458ba]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/db126756-a886-4a30-b68a-41de652458ba",
+ "target": "dsh-web-ui-composition"
+}
