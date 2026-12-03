@@ -1542,12 +1542,14 @@ RUNTIMES_ONLY = ("hermes", "claude_code", "codex", "dsh", "walter")   # agent wo
 
 
 def interview_view(q: dict) -> dict:
-    """memory_view key « entretien » (or interview): the interview guide, as text."""
+    """memory_view key « questions » (or entretien / interview): the questions to put to him in writing, as text.
+    Owner, 03/12/2026: no interview — he answers written questions by voice notes, which are only transcribed."""
     d = interview()
-    lines = ["# Entretien biographique de Monsieur — guide (lu dans Walter Memory, rien n'est stocké ici)",
-             "Une question à la fois, en partant de ce qu'il raconte ; ne jamais redemander ce qui est déjà su ; distinguer ce qu'il "
-             "affirme, ce dont il se souvient mal, ce qu'il suppose. Ses réponses sont lues comme toute conversation : elles "
-             "révisent sa compréhension et ferment les questions.", "", "## Déjà connu (ne pas redemander, s'en servir pour rebondir)"]
+    lines = ["# Questions écrites à Monsieur — guide (lu dans Walter Memory, rien n'est stocké ici)",
+             "Il répond par notes vocales, simplement transcrites. Questions écrites, courtes, quelques-unes à la fois ; ne jamais "
+             "redemander ce qui est déjà su ; distinguer dans ses réponses ce qu'il affirme, ce dont il se souvient mal, ce qu'il "
+             "suppose. Ses réponses sont lues comme toute conversation : elles révisent sa compréhension et ferment les questions.",
+             "", "## Déjà connu (ne pas redemander)"]
     lines += [f"- {k['about']} : {k['points']} points ({k['evidence']} éléments, {k['at']})" for k in d["known"]] or ["- rien encore"]
     lines += ["", "## À lui faire confirmer ou nuancer (tensions, hypothèses, lectures sur une seule preuve)"]
     lines += [f"- [{c['about']} · {c['kind']}] {c['text']}" for c in d["check"]] or ["- rien"]
@@ -1556,7 +1558,7 @@ def interview_view(q: dict) -> dict:
     lines += ["", "## Questions ouvertes sur sa vie (nées de ses données)"]
     lines += [f"- [{x['about']}] {x['question']}" for x in life] or ["- aucune"]
     if practice:
-        lines += ["", "## En passant seulement (questions pratiques, pas le cœur de l'entretien)"]
+        lines += ["", "## En passant seulement (questions pratiques, après celles sur sa vie)"]
         lines += [f"- [{x['about']}] {x['question']}" for x in practice[:6]]
     if d.get("family"):
         lines += ["", "## Sa famille (arbre généalogique : parenté déclarée, rien sur la proximité — lui demander qui compte et comment)"]
@@ -1575,5 +1577,5 @@ def interview_view(q: dict) -> dict:
         lines.append(f"- Sources pas encore lues (ne pas demander, le rattrapage les lit) : {_years(unread)}")
     text = "\n".join(lines)
     budget = int(q.get("max_tokens") or 1500) * 4
-    return {"key": "entretien", "depth": "state", "version": None, "content": text[:budget], "built_at": datetime.now(timezone.utc),
+    return {"key": "questions", "depth": "state", "version": None, "content": text[:budget], "built_at": datetime.now(timezone.utc),
             "watermark": None, "stale": False, "sources": [k["key"] for k in d["known"]], "deeper": [], "at": None}

@@ -1114,8 +1114,8 @@ def read(q: dict) -> dict:
     sources, deeper}. `at` = an ISO date for the state as it was. Keys owner / now / me: the personal and
     situational projections (personal.py, lot P2); person:<name or id>: the relational state (relation.py, P3)."""
     from . import personal, relation
-    if (q.get("key") or "").strip().lower() in ("entretien", "interview", "entretien:owner", "interview:owner"):
-        from . import understanding        # the biographical interview's guide (03/12/2026)
+    if (q.get("key") or "").strip().lower() in ("questions", "questions:owner", "entretien", "interview", "entretien:owner", "interview:owner"):
+        from . import understanding        # the questions to put to him in writing (03/12/2026; « entretien » kept as an alias)
         return understanding.interview_view(q)
     if personal.kind_of(q.get("key") or ""):
         return personal.read(q)
