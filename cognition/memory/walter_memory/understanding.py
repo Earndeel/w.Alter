@@ -354,7 +354,7 @@ def _thing_state(conn, entity_id: str, limit: int = 8) -> list[tuple[str, str | 
 SETTLE_S = 1800              # reconsidered after 30 min without new knowledge about the target
 MAX_WAIT_S = 6 * 3600
 PROCESSOR = "memory.understanding"
-VERSION = "5"                               # of these rules: an understanding written under other rules is rewritten when due
+VERSION = "6"                               # of these rules: an understanding written under other rules is rewritten when due
 ITEMS, OLDER, MESSAGES = 60, 20, 16     # evidence read: current knowledge, older (pre-V1), latest raw messages of a person
 EARLIER, MOMENT = 6, 6                  # earlier moments of the conversation spread over its whole length, so many messages each
 RECENT_SHARE = 4                        # 1/4 of the knowledge read is the latest; the rest is spread month by month over the past
@@ -772,8 +772,9 @@ Réponds en JSON : {{"points": [{{"from": "P2 ou null", "aspect": "...", "text":
  "given_up": [{{"id": "P4", "why": "...", "refs": ["K1"]}}], "answered": [{{"id": "Q1", "answer": "...", "refs": ["K2"]}}],
  "open_questions": [{{"text": "...", "refs": ["K5"]}}]{more_form}{links_form}}}
 - autant de points que les preuves en portent vraiment, {room} au plus ; text = une phrase claire qui se lit seule ;
-  aspect = la dimension de l'objet que le point éclaire, en un à trois mots que tu choisis d'après les preuves (aucune
-  liste imposée ; plusieurs points peuvent partager un aspect, et un aspect ne s'invente pas sans preuve) ;
+  aspect = la grande dimension de l'objet que le point éclaire, en un ou deux mots que tu choisis d'après les preuves
+  (aucune liste imposée ; un aspect ne s'invente pas sans preuve) : une dimension, pas le sujet précis du point — les
+  points qui éclairent la même dimension portent le même aspect, mot pour mot ;
   detail = ce qui la fonde et la nuance (les cas, depuis quand, les exceptions, ce que cela implique), sans répéter text ;
 - comprendre n'est pas résumer ni tenir un journal : dégage ce qui revient (régularité), ce qui change et dans quel sens
   (évolution), ce qui dépend de quoi, ce qui se contredit (tension), ce que cela implique pour la suite, et ce qui reste à
