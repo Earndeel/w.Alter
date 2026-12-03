@@ -130,3 +130,43 @@ def require(poste: str = POSTE) -> dict:
     if not v["ok"]:
         raise Waiting(v)
     return v
+
+
+# ── background work (03/12/2026) ─────────────────────────────────────────────────────────────────────────────────────
+# The owner's mission « Assimilation globale et compréhension cognitive personnelle »: the reading of his whole history
+# is a background load that uses the subscriptions' unused capacity, preserves development and daily use, and can be
+# slowed down, suspended and resumed. The real-limit hold above still governs every call; this gate only decides
+# whether background work may START a slice: never above the subscription's linear pace of the week minus a margin
+# (what is left is always at least the rest of the week's share plus the margin) nor above a ceiling. Tunables:
+# organic.toml [history]; switch: [stages] history. Reads the Router's live meter (no meter of its own).
+STALE_S = 3 * 3600               # a meter older than this is not trusted: background work waits for a fresh reading
+WEEK = timedelta(days=7)
+
+
+def _meter(sub: str) -> dict:
+    try:
+        r = subprocess.run(["walter-router", "subscriptions", "show", sub], capture_output=True, text=True, timeout=60)
+        rows = json.loads(r.stdout or "[]")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}
+    return next(((s.get("meter") or {}) for s in rows if isinstance(rows, list) and s.get("id") == sub), {})
+
+
+def background(cfg: dict | None = None, now: datetime | None = None, meter: dict | None = None) -> dict:
+    """{"ok": bool, "subscription", "used_percent", "allowed_percent", "reason"?} for a background slice."""
+    now = now or datetime.now(timezone.utc)
+    cfg = cfg or {}
+    sub = str(cfg.get("subscription") or "openai-plus")
+    ceiling, margin = float(cfg.get("ceiling", 75)), float(cfg.get("margin", 10))
+    m = meter if meter is not None else _meter(sub)
+    used, reset = m.get("used_percent"), _dt(m.get("resets_at"))
+    if used is None or reset is None:
+        return {"ok": False, "subscription": sub, "reason": "compteur de l'abonnement illisible"}
+    if float(m.get("age_s") or 0) > STALE_S:
+        return {"ok": False, "subscription": sub, "reason": "compteur de l'abonnement trop ancien"}
+    elapsed = min(1.0, max(0.0, 1 - (reset - now) / WEEK))
+    allowed = round(min(ceiling, 100 * elapsed - margin), 1)
+    v = {"subscription": sub, "used_percent": float(used), "allowed_percent": allowed, "resets_at": reset.isoformat()}
+    if float(used) >= allowed:
+        return {"ok": False, **v, "reason": f"{sub} à {used:g} % (rythme de fond autorisé : {allowed:g} %)"}
+    return {"ok": True, **v}

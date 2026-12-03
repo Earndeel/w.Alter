@@ -31,7 +31,7 @@ def test_each_stage_has_its_own_switch_and_an_absent_one_follows_extraction(monk
     assert organic.stage("episode_summaries") == {"mode": "paused", "from": "extraction"}
     assert organic.paused("extraction") and organic.extraction_paused()
     assert set(organic.stages()) == {"extraction", "catchup", "reconcile_existing", "retype", "episode_summaries",
-                                     "reconsolidation_universal", "understanding"}
+                                     "reconsolidation_universal", "understanding", "history"}
     cur = organic.settings()
     monkeypatch.setattr(organic, "settings", lambda: {**cur, "extraction": {"mode": "active"},
                                                       "stages": {"extraction": "paused"}})

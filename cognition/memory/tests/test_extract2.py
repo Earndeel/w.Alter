@@ -589,7 +589,8 @@ def test_the_history_catch_up_takes_the_oldest_backlog_first_in_slices_under_its
         assert "Valkey" in json.dumps(model.calls[0], ensure_ascii=False, default=str)     # the oldest one first
         r = extract2.catchup(1, chat=model, relate=0)
         assert r["segments"] == 1 and r["remaining"] == 0
-        assert extract2.catchup(1, chat=model, relate=0) == {"done": True, "remaining": 0}
+        done = extract2.catchup(1, chat=model, relate=0)     # then the owner's history, in the background (03/12)
+        assert done["done"] and done["remaining"] == 0 and "history" in done
         extract2.backfill_revert(r["tag"], confirm=True)
     finally:
         with connection() as conn:

@@ -49,6 +49,25 @@ reconsolidation_universal = "active"
 # active again on the common mechanism (owner's mission of 02/12, point 6). Retour arrière : "paused" (the marked keys
 # stay queued and are taken up on "active"; extraction, linking and views keep running).
 understanding = "active"
+# history = the owner's whole history beyond the runtimes' window (03/12/2026, mission « Assimilation globale et
+# compréhension cognitive personnelle », owner: « Je valide … la mise en service des améliorations de Memory ») — read
+# by the catch-up runs once the runtimes are read, in the background, within [history] below. "paused" suspends without
+# losing anything (coverage is idempotent), "active" resumes where it stopped. State: `walter-memory extract2 past`.
+history = "active"
+
+[history]
+# Order = priority (owner, 03/12/2026: ChatGPT and his personal conversations first). A contact source is read 1:1 only,
+# its conversations ingested before contacts_start, the richest first. Notion, e-mails, Drive come later, by their own
+# connectors (no duplicates, quotes or versions); calendar and GPS stay deterministic.
+sources = ["chatgpt", "beeper"]
+events = 160            # messages per slice (one slice per catch-up run)
+workers = 3             # conversations read at once
+# Background load (owner: « exploite les capacités inutilisées … préserve le développement et l'usage quotidien »): a
+# slice starts only while the subscription's week is below its linear pace minus `margin` points, and below `ceiling`
+# (walter_memory/quota.py background; the Router's live meter). Real provider refusals still hold every call.
+subscription = "openai-plus"
+ceiling = 75
+margin = 10
 
 # [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
 # waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset
