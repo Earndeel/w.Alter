@@ -199,3 +199,26 @@ def test_an_aspect_of_a_rich_portrait_is_understood_in_depth_by_the_same_mechani
         assert f["title"] == "Monsieur — parcours" and f["points"][0]["kind"] == "évolution"
         text, _ = understanding._owner_view(c, "raconte mon parcours, de la data à la publicité", 900)
     assert "Parcours, en profondeur" in text and "puis publicité" in text
+
+
+def test_the_interview_guide_is_read_from_the_understandings_and_served_as_a_view():
+    """03/12/2026 (« entretien biographique adaptatif … appuyé sur les lacunes, contradictions et hypothèses ; ne redemande
+    pas ce qui est connu »): no new store — the guide reads the open questions and the tensions of his understandings."""
+    tag = uuid.uuid4().hex[:6]
+    with connection() as c:
+        c.execute("insert into core.derived_items (kind, content, status, derived_by, generation, epistemic, stage, privacy_class, attributes, source_event_ids) "
+                  "values ('fact', %s, 'derived', 'l3.extract', 'g1', 'stated_owner', 'stated', 'cloud_allowed', %s, %s::uuid[])",
+                  (f"Monsieur a vécu à Lyon {tag}", json.dumps({"act": "fact", "subject": "owner"}), [str(uuid.uuid4())]))
+
+    def portrait(t):
+        key = next(x.split()[0] for x in t.splitlines() if tag in x)
+        return {"points": [point(f"Il a vécu à Lyon {tag}.", [key]) | {"aspect": "parcours", "kind": "tension"}],
+                "open_questions": [{"text": f"Pourquoi a-t-il quitté Lyon {tag} ?", "refs": [key]}]}
+    assert understanding.understand("entity:owner", chat=Model(portrait), force=True)["status"] == "stored"
+    guide = understanding.interview()
+    assert any(tag in q["question"] and q["life"] for q in guide["questions"])
+    assert any(tag in x["text"] for x in guide["check"])
+    assert any(k["about"] == "portrait" for k in guide["known"])
+    from walter_memory import projection
+    view = projection.read({"key": "entretien", "max_tokens": 4000})
+    assert f"Pourquoi a-t-il quitté Lyon {tag}" in view["content"] and "ne jamais redemander" in view["content"]

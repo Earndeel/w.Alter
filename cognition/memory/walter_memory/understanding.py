@@ -1382,3 +1382,108 @@ def _pairs(conn, entity_id: str) -> list[str]:
           and (e.entity_type = 'person' or me.entity_type = 'person')
         group by 1 order by max(x.n) desc limit 6""", (entity_id, entity_id, PAIR_MIN, entity_id, entity_id, entity_id)).fetchall()
     return [f"relation:{'+'.join(sorted((entity_id, r['o'])))}" for r in rows]
+
+
+# ── the biographical interview (03/12/2026, mission « Assimilation globale … », point « Récit autobiographique ») ─────────
+# No new mechanism: what the understandings of the owner leave open (their open questions, their tensions, their
+# hypotheses and single-proof readings) and the periods no source covers, gathered for an adaptive interview in several
+# voice sessions. His answers are ordinary conversation: a voice call is a `walter` conversation, read live by the same
+# extraction, so each answer revises the understanding it bears on (and closes its question) — nothing is stored here.
+INTERVIEW_KINDS = ("tension", "hypothèse")
+
+
+def interview(limit: int = 40) -> dict:
+    """{known, check, questions, periods}: what not to ask again, what to have confirmed, what is open, which years no
+    source tells. Deterministic (no model); cloud-readable understandings only."""
+    from . import privacy
+    with connection() as conn:
+        keys = [r["view_key"] for r in conn.execute(
+            """select view_key from views.view where generation = 'g1' and status = 'active'
+               and (view_key = 'entity:owner' or view_key like 'entity:owner/%%' or view_key = any(%s))""",
+            ([f"{u}:owner" for u in OWNER_USES],))]
+        known, check, questions = [], [], []
+        for k in sorted(keys):
+            u = current(conn, k)
+            if not u or not privacy.cloud_readable(u["cls"]):
+                continue
+            use = k.split(":", 1)[0]
+            where = (k.split("/", 1)[1] if "/" in k else "portrait" if use == "entity"
+                     else OWNER_TITLES.get(use, use).replace("Ses ", "ses ").replace("Sa ", "sa ").replace("Les ", "les "))
+            known.append({"key": k, "about": where, "points": len(u["points"]), "evidence": u["evidence"],
+                          "at": u["at"].date().isoformat()})
+            for p in u["points"]:
+                proofs = len(p.get("items") or []) + len(p.get("events") or [])
+                if p.get("kind") in INTERVIEW_KINDS or (p.get("kind") == "interprétation" and proofs <= 1):
+                    check.append({"about": where, "kind": p.get("kind"), "text": p["text"], "proofs": proofs})
+            for q in u["open_questions"]:
+                questions.append({"about": where, "question": q, "since": (u.get("asked") or {}).get(q),
+                                  "life": use == "entity"})   # the portrait and its aspects = his life; facets = practice
+        # the years: what he wrote (any source) against what is understood of him — unread ≠ untold
+        years = {r["y"]: dict(r) for r in conn.execute(
+            """select extract(year from occurred_at)::int y, count(*) wrote,
+                      count(*) filter (where exists (select 1 from extraction.covered c where c.event_id = e.event_id)) read
+               from core.events e where event_type in ('message.sent', 'email.sent') and occurred_at > '1990-01-01'
+                 and source <> all(%s) group by 1""", (list(RUNTIMES_ONLY),))}
+        for r in conn.execute(f"""select extract(year from coalesce(valid_from, created_at))::int y, count(*) n from core.derived_items
+                                   where derived_by = 'l3.extract' and generation = 'g1' and status in ('derived', 'verified')
+                                     and {OWNER_ABOUT} group by 1"""):
+            years.setdefault(r["y"], {"y": r["y"], "wrote": 0, "read": 0})["known"] = r["n"]
+    periods = []
+    for y in range(min(years, default=2026), max(years, default=2026) + 1):
+        r = years.get(y, {"wrote": 0, "read": 0})
+        state = ("aucune source : seul son récit peut le dire" if not r["wrote"] and not r.get("known")
+                 else "sources pas encore lues (le rattrapage les lira : ne pas demander)" if r["wrote"] and r["read"] < r["wrote"] // 2
+                 else "lu")
+        periods.append({"year": y, "wrote": r["wrote"], "read": r["read"], "known": r.get("known", 0), "state": state})
+    order = {"tension": 0, "hypothèse": 1, "interprétation": 2}
+    check.sort(key=lambda c: (order.get(c["kind"], 3), c["proofs"]))
+    questions.sort(key=lambda x: not x["life"])
+    return {"known": known, "check": check[:limit], "questions": questions[:limit], "periods": periods}
+
+
+def _years(ys: list[int]) -> str:
+    """2013, 2014, 2015, 2018 → « 2013–2015, 2018 »."""
+    out, run = [], [ys[0]]
+    for y in ys[1:]:
+        if y == run[-1] + 1:
+            run.append(y)
+        else:
+            out.append(run); run = [y]
+    out.append(run)
+    return ", ".join(f"{r[0]}–{r[-1]}" if len(r) > 1 else str(r[0]) for r in out)
+
+
+RUNTIMES_ONLY = ("hermes", "claude_code", "codex", "dsh", "walter")   # agent work: not his life story
+
+
+def interview_view(q: dict) -> dict:
+    """memory_view key « entretien » (or interview): the interview guide, as text."""
+    d = interview()
+    lines = ["# Entretien biographique de Monsieur — guide (lu dans Walter Memory, rien n'est stocké ici)",
+             "Une question à la fois, en partant de ce qu'il raconte ; ne jamais redemander ce qui est déjà su ; distinguer ce qu'il "
+             "affirme, ce dont il se souvient mal, ce qu'il suppose. Ses réponses sont lues comme toute conversation : elles "
+             "révisent sa compréhension et ferment les questions.", "", "## Déjà connu (ne pas redemander, s'en servir pour rebondir)"]
+    lines += [f"- {k['about']} : {k['points']} points ({k['evidence']} éléments, {k['at']})" for k in d["known"]] or ["- rien encore"]
+    lines += ["", "## À lui faire confirmer ou nuancer (tensions, hypothèses, lectures sur une seule preuve)"]
+    lines += [f"- [{c['about']} · {c['kind']}] {c['text']}" for c in d["check"]] or ["- rien"]
+    life = [x for x in d["questions"] if x["life"]]
+    practice = [x for x in d["questions"] if not x["life"]]
+    lines += ["", "## Questions ouvertes sur sa vie (nées de ses données)"]
+    lines += [f"- [{x['about']}] {x['question']}" for x in life] or ["- aucune"]
+    if practice:
+        lines += ["", "## En passant seulement (questions pratiques, pas le cœur de l'entretien)"]
+        lines += [f"- [{x['about']}] {x['question']}" for x in practice[:6]]
+    lines += ["", "## Années : ce que seules ses paroles peuvent dire"]
+    first = min((p["year"] for p in d["periods"] if p["wrote"] or p["known"]), default=None)
+    gaps = [p["year"] for p in d["periods"] if p["state"].startswith("aucune")]
+    unread = [p["year"] for p in d["periods"] if p["state"].startswith("sources pas")]
+    lines.append(f"- Aucune source avant {first} : enfance, famille, études, premiers emplois, lieux de vie — seul son récit peut le dire."
+                 if first else "- Aucune source : tout est à raconter.")
+    if gaps:
+        lines.append(f"- Années sans aucune source depuis : {', '.join(map(str, gaps))}")
+    if unread:
+        lines.append(f"- Sources pas encore lues (ne pas demander, le rattrapage les lit) : {_years(unread)}")
+    text = "\n".join(lines)
+    budget = int(q.get("max_tokens") or 1500) * 4
+    return {"key": "entretien", "depth": "state", "version": None, "content": text[:budget], "built_at": datetime.now(timezone.utc),
+            "watermark": None, "stale": False, "sources": [k["key"] for k in d["known"]], "deeper": [], "at": None}
