@@ -68,7 +68,8 @@ def test_an_open_question_waits_for_its_answer_and_is_then_closed_with_a_proof()
     for i in range(6):
         item([e], f"Constat {i}")
     key = f"entity:{e}"
-    understanding.understand(key, chat=Model({"points": [point("Vu.", ["K1"])], "open_questions": ["Quel budget ?", "Quelle date ?"]}))
+    understanding.understand(key, chat=Model({"points": [point("Vu.", ["K1"])], "open_questions": [
+        {"text": "Quel budget ?", "refs": ["K1"]}, {"text": "Quelle date ?", "refs": ["K2"]}]}))
     item([e], "Monsieur aime le bleu")
     d = decide("minor")
     r = understanding.understand(key, chat=never, decide=d)                       # one piece of news: confronted with the questions
@@ -79,7 +80,7 @@ def test_an_open_question_waits_for_its_answer_and_is_then_closed_with_a_proof()
     m = Model(lambda t: {"points": [point("Budget : 500 euros.", [next(x.split()[0] for x in t.splitlines() if "500 euros" in x)])],
                          "answered": [{"id": "Q1", "answer": "500 euros", "refs": [next(x.split()[0] for x in t.splitlines() if "500 euros" in x)]},
                                       {"id": "Q2", "answer": "inventée", "refs": []}],
-                         "open_questions": ["Quelle date ?"]})
+                         "open_questions": [{"text": "Quelle date ?", "refs": ["K2"]}]})
     r = understanding.understand(key, chat=m, decide=decide("deepen"))
     u = u_of(key)
     assert r["answered"] == 1 and "Q1 [question ouverte depuis" in m.seen[0]
@@ -88,13 +89,27 @@ def test_an_open_question_waits_for_its_answer_and_is_then_closed_with_a_proof()
     assert "Quelle date ?" in understanding.view(e, ["analysis"])["text"]
 
 
+def test_a_question_rests_on_evidence_and_goes_when_it_falls():
+    e = thing()
+    ids = [item([e], f"Constat {i}") for i in range(6)]
+    key = f"entity:{e}"
+    understanding.understand(key, chat=Model(lambda t: {"points": [point("Vu.", ["K1", "K2", "K3"])], "open_questions": [
+        "Sans preuve ?", {"text": "Née d'une proposition ?", "refs": [next(x.split()[0] for x in t.splitlines() if "Constat 0" in x)]}]}))
+    assert u_of(key)["open_questions"] == ["Née d'une proposition ?"]                 # no proof, no question
+    with connection() as c:
+        c.execute("update core.derived_items set status = 'superseded' where item_id = %s", (ids[0],))
+        prev = understanding.current(c, key)
+        understanding._gather(c, understanding.USES["entity"], e, prev)
+    assert prev["open_questions"] == []                                                # what made it arise fell: it goes
+
+
 def test_unsure_about_a_question_waits_and_a_point_without_proof_is_revised_at_once():
     e = thing()
     ids = [item([e], f"Constat {i}") for i in range(6)]
     key = f"entity:{e}"
     understanding.understand(key, chat=Model(lambda t: {"points": [
         point("Fragile.", [next(x.split()[0] for x in t.splitlines() if "Constat 0" in x)]), point("Solide.", ["K1", "K2", "K3"])],
-        "open_questions": ["Quand ?"]}))
+        "open_questions": [{"text": "Quand ?", "refs": ["K1"]}]}))
     item([e], "Détail")
     assert understanding.understand(key, chat=never, decide=decide("deepen", 0.3))["status"] == "not_due"
     with connection() as c:

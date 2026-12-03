@@ -260,8 +260,13 @@ def label(epistemic: str | None, attrs: dict | None, stage: str | None) -> str:
     """Who says it and where it stands, in French (« dit par Monsieur, décidé », « proposé par Walter, non validé »,
     « hypothèse, non vérifiée »); "" when the item says neither (pre-V1 rows)."""
     act = (attrs or {}).get("act")
-    if act == "proposal" or stage == "proposed" and epistemic == "agent_reported":
-        return "proposé par Walter, non validé"
+    if act == "proposal" or stage == "proposed":       # who proposes is who says it (K10 « proposé par Walter » was Monsieur's, 03/12/2026)
+        if epistemic == "stated_owner":
+            return "proposé par Monsieur"
+        if epistemic == "stated_third_party":
+            return "proposé par un tiers, non validé par Monsieur"
+        if act == "proposal" or epistemic in (None, "agent_reported", "inferred"):
+            return "proposé par Walter, non validé"
     if act == "hypothesis":
         return "hypothèse, non vérifiée"
     if not epistemic:
@@ -305,14 +310,19 @@ def _thing_state(conn, entity_id: str, limit: int = 8) -> list[tuple[str, str | 
 SETTLE_S = 1800              # reconsidered after 30 min without new knowledge about the target
 MAX_WAIT_S = 6 * 3600
 PROCESSOR = "memory.understanding"
-VERSION = "3"                               # of these rules: an understanding written under other rules is rewritten when due
-ITEMS, OLDER, MESSAGES = 60, 20, 24     # evidence read: current knowledge, older (pre-V1), raw messages of a person
-EARLIER = 3                             # earlier moments of the conversation read too (8 messages each)
+VERSION = "4"                               # of these rules: an understanding written under other rules is rewritten when due
+ITEMS, OLDER, MESSAGES = 60, 20, 16     # evidence read: current knowledge, older (pre-V1), latest raw messages of a person
+EARLIER, MOMENT = 6, 6                  # earlier moments of the conversation spread over its whole length, so many messages each
+RECENT_SHARE = 4                        # 1/4 of the knowledge read is the latest; the rest is spread month by month over the past
+SCAN = 4000                             # candidates looked at before choosing (ids and dates only)
+MORE, MORE_EACH = 2, 12                 # evidence the model may ask for once: requests, pieces each
 MESSAGES_WORTH = 6                      # so many messages weigh as one statement
 CARRIED = 40                            # evidence of the previous points shown again
-MAX_POINTS = 12
+MAX_POINTS = 16                         # a ceiling; how many points the evidence can carry is said per object (_room)
 REWRITE_MIN = 12                        # new pieces of evidence at least, for a full rewriting
-POINT_KINDS = ("fait", "interprétation", "hypothèse", "tension")
+POINT_KINDS = ("fait", "régularité", "évolution", "interprétation", "tension", "hypothèse")
+DURATIONS = ("durable", "récurrent", "tendance", "état", "ponctuel", "contextuel")
+STALE_PROPOSAL = timedelta(days=14)     # a proposal of Walter left without a word of Monsieur for so long is not pending any more
 MIN_DECIDED = 0.5
 
 
@@ -333,34 +343,72 @@ DECISIVE = "(epistemic = 'stated_owner' or attributes->>'act' in ('decision', 'c
 
 
 def _rows(conn, where: str, args: dict, limit: int, readable: list[str], *, varied: bool = False) -> list[dict]:
-    """Knowledge as evidence: what it says, who says it, whether it is decisive. Never another understanding. Beyond the
-    limit: half the latest, half the decisive ones spread evenly over the whole past (what it is, not only what is new).
-    varied: the latest of each subject before a second one of any, so that one busy subject does not hide the others."""
-    first = "row_number() over (partition by coalesce(attributes->>'subject', '') order by at desc, item_id)" if varied else "1"
-    rows = conn.execute(f"""
-        with x as (select item_id, kind, content, stage, epistemic, attributes, privacy_class, created_at, source_event_ids,
-                          subject_entity_ids, coalesce(valid_from, created_at) at, coalesce({DECISIVE}, false) dec
-                   from core.derived_items where generation = 'g1' and status in ('derived', 'verified', 'contested')
-                     and (valid_to is null or valid_to > now()) and kind not in ('summary', 'understanding')
-                     and privacy_class = any(%(cls)s) and {where}),
-             w as (select *, {first} sn from x),
-             y as (select *, row_number() over (order by sn, at desc, item_id) rn, count(*) over () n from w),
-             z as (select *, row_number() over (partition by rn > %(half)s order by dec desc, at desc, item_id) k,
-                          count(*) filter (where dec) over (partition by rn > %(half)s) nd from y)
-        select item_id::text id, kind, content, stage, epistemic, attributes, privacy_class cls, created_at seen, at,
-               source_event_ids::text[] ev, subject_entity_ids::text[] ents from z
-        where n <= %(lim)s or rn <= %(half)s
-           or (case when nd > %(lim)s - %(half)s then dec and (k * (%(lim)s - %(half)s)) / nd <> ((k - 1) * (%(lim)s - %(half)s)) / nd
-                    else k <= %(lim)s - %(half)s end)
-        order by at desc""", {**args, "cls": readable, "lim": limit, "half": limit // 2}).fetchall()
-    out = []
-    for r in rows:
+    """Knowledge as evidence: what it says, who says it, whether it is decisive. Never another understanding.
+    Same source, one piece of evidence: statements drawn from the same messages (or saying the same words) are one
+    piece, shown once with how many say it — they are not independent proofs (03/12/2026: 13 of Elie's 92).
+    Beyond the limit (03/12/2026, the latest weeks were crowding out a life): a quarter is the latest; the rest is spread
+    month by month over the whole past, the decisive first in each month. varied (the owner's facets): within each share,
+    one of each domain and subject in turn, so that one busy project does not hide the rest of his life."""
+    cands = conn.execute(f"""
+        select item_id::text id, coalesce(valid_from, created_at) at, coalesce({DECISIVE}, false) dec,
+               coalesce(source_event_ids, '{{}}')::text[] ev, coalesce(subject_entity_ids[1]::text, '') ent,
+               coalesce(attributes->>'domain', attributes->>'reach', kind) dom, md5(lower(regexp_replace(content, '\\W+', ' ', 'g'))) words
+        from core.derived_items where generation = 'g1' and status in ('derived', 'verified', 'contested')
+          and (valid_to is null or valid_to > now()) and kind not in ('summary', 'understanding')
+          and privacy_class = any(%(cls)s) and {where}
+        order by at desc, item_id limit {SCAN}""", {**args, "cls": readable}).fetchall()
+    groups: dict[str, list] = {}
+    key_of: dict = {}
+    for c in sorted(cands, key=lambda c: (not c["dec"], -c["at"].timestamp())):       # the decisive one speaks for its group
+        keys = [("w", c["words"])] + ([("e", tuple(sorted(c["ev"])))] if c["ev"] else [])
+        g = next((key_of[k] for k in keys if k in key_of), None) or c["id"]
+        groups.setdefault(g, []).append(c)
+        for k in keys:
+            key_of.setdefault(k, g)
+    heads = [m[0] for m in groups.values()]
+    chosen = heads if len(heads) <= limit else _spread(heads, limit, varied)
+    twins = {m[0]["id"]: [x["id"] for x in m[1:]] for m in groups.values()}
+    rows = conn.execute("""select item_id::text id, kind, content, stage, epistemic, attributes, privacy_class cls, created_at seen,
+                                  coalesce(valid_from, created_at) at, source_event_ids::text[] ev, subject_entity_ids::text[] ents
+                           from core.derived_items where item_id = any(%s::uuid[])""", ([c["id"] for c in chosen],)).fetchall()
+    out, now = [], datetime.now(timezone.utc)
+    for r in sorted(rows, key=lambda r: r["at"], reverse=True):
         a = r["attributes"] or {}
         decisive = r["epistemic"] == "stated_owner" or a.get("act") in ("decision", "commitment", "instruction")
+        who = label(r["epistemic"], a, r["stage"]) or "source non précisée"
+        if who.startswith("proposé par Walter") and now - r["at"] > STALE_PROPOSAL:
+            who += f", sans suite depuis le {r['at']:%d/%m/%Y}"
+        same = twins.get(r["id"]) or []
         out.append({"ref": "derived", "id": r["id"], "at": r["at"], "seen": r["seen"], "kind": r["kind"], "cls": r["cls"],
-                    "who": label(r["epistemic"], a, r["stage"]) or "source non précisée", "text": r["content"], "events": r["ev"] or [],
+                    "who": who, "text": r["content"], "events": r["ev"] or [], "more": same, "same": len(same),
                     "ents": r["ents"] or [], "epistemic": r["epistemic"], "w": 2 if decisive else 1})
     return out
+
+
+def _spread(heads: list, limit: int, varied: bool) -> list:
+    """limit pieces out of more: the latest quarter, then month after month (oldest first, the decisive first), each month
+    giving one piece in turn until the limit — a busy month gives no more per turn than a quiet one."""
+    def turn(xs):           # one of each domain/subject in turn (varied), else as they come
+        if not varied:
+            return xs
+        by: dict = {}
+        for x in xs:
+            by.setdefault((x["dom"], x["ent"]), []).append(x)
+        lanes = sorted(by.values(), key=lambda l: (not l[0]["dec"], -l[0]["at"].timestamp()))
+        return [l[i] for i in range(max(map(len, lanes))) for l in lanes if i < len(l)]
+    latest = sorted(heads, key=lambda x: x["at"], reverse=True)
+    recent = turn(latest[: max(limit // RECENT_SHARE * (3 if varied else 1), limit // RECENT_SHARE)])[: limit // RECENT_SHARE]
+    taken = {x["id"] for x in recent}
+    months: dict = {}
+    for x in sorted(heads, key=lambda x: (not x["dec"], -x["at"].timestamp())):
+        if x["id"] not in taken:
+            months.setdefault(x["at"].strftime("%Y-%m"), []).append(x)
+    queues = [turn(months[m]) for m in sorted(months)]
+    rest, i = [], 0
+    while len(rest) < limit - len(recent) and any(i < len(q) for q in queues):
+        rest += [q[i] for q in queues if i < len(q)]
+        i += 1
+    return recent + rest[: limit - len(recent)]
 
 
 def _older(conn, where: str, args: dict, readable: list[str], limit: int = OLDER) -> list[dict]:
@@ -416,13 +464,14 @@ def _messages(conn, entity_id: str, readable: list[str]) -> list[dict]:
     if not th:
         return []
     me, name = events.owner_label(), _name(conn, entity_id)
-    rows = conn.execute("""
-        with x as (select event_id::text id, event_type, occurred_at, ingested_at, content, privacy_class,
-                          row_number() over (order by occurred_at desc) rn, count(*) over () n from core.events
+    rows = conn.execute(f"""
+        with d as (select distinct on (occurred_at, event_type, md5(content)) event_id::text id, event_type, occurred_at, ingested_at,
+                          content, privacy_class from core.events
                    where source = %s and thread_id = %s and event_type in ('message.sent', 'message.received')
-                     and content is not null and privacy_class = any(%s))
-        select * from x where rn <= %s      -- the latest, then a few earlier moments: a bond is not its last week
-           or exists (select 1 from generate_series(1, %s) k where rn - (n * k) / %s between 1 and 8)
+                     and content is not null and privacy_class = any(%s) order by occurred_at, event_type, md5(content), ingested_at),
+             x as (select *, row_number() over (order by occurred_at desc) rn, count(*) over () n from d)
+        select * from x where rn <= %s      -- the latest, then earlier moments over the whole conversation: a bond is not its last week
+           or exists (select 1 from generate_series(1, %s) k where rn - (n * k) / %s between 1 and {MOMENT})
         order by occurred_at desc""", (th[0]["source"], th[0]["thread_id"], readable, MESSAGES, EARLIER, EARLIER + 1)).fetchall()
     return [{"ref": "event", "id": r["id"], "at": r["occurred_at"], "seen": r["ingested_at"], "kind": "message",
              "cls": r["privacy_class"], "who": me if r["event_type"] == "message.sent" else name, "text": r["content"],
@@ -437,12 +486,14 @@ def _exchanges(conn, entity_id: str, readable: list[str]) -> list[dict]:
     if not th:
         return []
     me, name, z = events.owner_label(), _name(conn, entity_id), str(tz())
-    r = conn.execute("""select count(*) n, count(*) filter (where event_type = 'message.sent') mine, min(occurred_at) lo, max(occurred_at) hi,
+    r = conn.execute("""with d as (select distinct on (occurred_at, event_type, md5(coalesce(content, ''))) * from core.events
+                                   where source = %s and thread_id = %s and event_type in ('message.sent', 'message.received')
+                                     and privacy_class = any(%s))      -- a message delivered twice is counted once
+                        select count(*) n, count(*) filter (where event_type = 'message.sent') mine, min(occurred_at) lo, max(occurred_at) hi,
                                count(distinct (occurred_at at time zone %s)::date) days, max(ingested_at) seen,
                                count(distinct (occurred_at at time zone %s)::date) filter (where occurred_at > now() - interval '56 days') d8,
                                count(*) filter (where occurred_at > now() - interval '56 days') n8, array_agg(distinct privacy_class) cls
-                        from core.events where source = %s and thread_id = %s and event_type in ('message.sent', 'message.received')
-                          and privacy_class = any(%s)""", (z, z, th[0]["source"], th[0]["thread_id"], readable)).fetchone()
+                        from d""", (th[0]["source"], th[0]["thread_id"], readable, z, z)).fetchone()
     ids = [x["id"] for x in conn.execute("""select item_id::text id from core.derived_items where derived_by = 'flows.conversations'
              and status = 'derived' and attributes->>'thread' = %s and privacy_class = any(%s) order by valid_from desc limit 12""",
              (th[0]["thread_id"], readable)).fetchall()]
@@ -481,9 +532,11 @@ def _relation_evidence(conn, target: str, readable: list[str]) -> list[dict]:
             continue
         rx = r"(^|[^[:alnum:]])(" + "|".join(re.escape(n) for n in names) + r")([^[:alnum:]]|$)"
         me, name = events.owner_label(), _name(conn, who)
-        for r in conn.execute("""select event_id::text id, event_type, occurred_at, ingested_at, content, privacy_class from core.events
+        for r in conn.execute("""select * from (select distinct on (occurred_at, event_type, md5(content)) event_id::text id, event_type,
+                                        occurred_at, ingested_at, content, privacy_class from core.events
                                  where source = %s and thread_id = %s and event_type in ('message.sent', 'message.received')
-                                   and content ~* %s and privacy_class = any(%s) order by occurred_at desc limit %s""",
+                                   and content ~* %s and privacy_class = any(%s) order by occurred_at, event_type, md5(content), ingested_at) d
+                                 order by occurred_at desc limit %s""",
                               (th[0]["source"], th[0]["thread_id"], rx, readable, MESSAGES)).fetchall():
             out.append({"ref": "event", "id": r["id"], "at": r["occurred_at"], "seen": r["ingested_at"], "kind": "message",
                         "cls": r["privacy_class"], "who": me if r["event_type"] == "message.sent" else name, "text": r["content"],
@@ -533,7 +586,7 @@ def _habits(conn, target: str, readable: list[str]) -> list[dict]:
                             "ents": [], "epistemic": "observed", "w": 1})
     return out + _selected("epistemic = 'stated_owner' and content ~* "
                            r"'(?i)\m(habitude|d.habitude|tous les (jours|matins|soirs|lundis|mardis|mercredis|jeudis|vendredis|samedis|dimanches|mois)|toutes les (nuits|semaines)"
-                           r"|chaque (jour|matin|soir|nuit|semaine|mois))\M'", 30)(conn, target, readable)
+                           r"|chaque (jour|matin|soir|nuit|semaine|mois))\M'", 30, older=_noted("life_pattern", "location_pattern"))(conn, target, readable)
 
 
 def _noted(*categories: str) -> str:
@@ -551,13 +604,13 @@ USES: dict[str, Use] = {
                     "ce qu'elles ont en commun, ce qui l'a fait évoluer", _relation_evidence, first=3, worth=6),
     "preference": Use("preference", "profile", "stable", "ce que Monsieur préfère ou refuse, dans quel domaine et jusqu'où cela vaut ; "
                       "ce qui a changé ; ce qui se contredit", _selected("epistemic = 'stated_owner' and (kind = 'preference' "
-                      "or attributes->>'act' in ('preference', 'opinion'))", older=f"kind = 'preference' or {_noted('preference_update', 'evolving_preference', 'boundary')}")),
+                      "or attributes->>'act' in ('preference', 'opinion'))", older=f"kind = 'preference' or {_noted('preference_update', 'evolving_preference', 'boundary', 'stable_preference')}")),
     "habit": Use("habit", "activities", "medium", "ce qui revient dans la vie de Monsieur : lieux, rythmes de travail, personnes ; la "
                  "régularité réelle, les exceptions, ce qui change", _habits, first=4, worth=12),
     "behaviour": Use("behaviour", "profile", "long", "comment Monsieur travaille, décide, demande et corrige : ce qu'il attend, ce qui "
                      "déclenche une correction, ce qu'il valide ; uniquement ce que plusieurs preuves montrent",
                      _selected("epistemic = 'stated_owner' and (kind in ('correction', 'decision') or attributes->>'act' = 'instruction')",
-                               older=_noted("communication_style")), worth=16),
+                               older=_noted("communication_style", "identity", "relationship_pattern")), worth=16),
     "objective": Use("objective", "goals", "long", "ce que Monsieur cherche à obtenir dans la durée (pas chaque demande) : objectifs en cours, "
                      "ce qui les fait avancer, ce qui les bloque, ce qui a été abandonné",
                      _selected("kind = 'goal' and epistemic = 'stated_owner' and coalesce(scope, 'durable') <> 'task' "
@@ -583,31 +636,45 @@ en décision de Monsieur. ★ = nouveau depuis la dernière compréhension.
 
 Ce qu'il faut comprendre : {question}
 
-Réponds en JSON : {{"points": [{{"from": "P2 ou null", "text": "...", "kind": "...", "refs": ["K3", "P2"]}}],
+Réponds en JSON : {{"points": [{{"from": "P2 ou null", "text": "...", "detail": "...", "kind": "...", "duration": "...", "refs": ["K3", "P2"]}}],
  "given_up": [{{"id": "P4", "why": "...", "refs": ["K1"]}}], "answered": [{{"id": "Q1", "answer": "...", "refs": ["K2"]}}],
- "open_questions": ["..."]{links_form}}}
-- 3 à 10 points en français, chacun une phrase courte et précise ; chaque point porte sur plusieurs preuves quand c'est possible ;
-- comprendre n'est pas tenir un journal : d'abord ce qui tient dans la durée (nature, rôle, règles, choix), puis l'état actuel en
-  peu de points ; une tâche terminée ou un détail d'exécution n'est un point que s'il change ce que l'objet est ; regroupe, et
-  dégage ce que plusieurs preuves montrent ensemble (interprétation) ;
-- un point dit ce que plusieurs cas ont en commun, ce que cela montre et jusqu'où cela vaut ; reformuler une seule preuve n'est pas
-  comprendre : elle seule ne fait un point que si elle énonce une règle, un choix ou un état qui vaut pour la suite ;
-- l'équilibre : ce qui occupe les derniers jours ne prend pas plus de place que ce qu'il pèse dans l'ensemble ;
-- une preuve qui nomme l'objet sans parler de lui ne fonde aucun point ;
+ "open_questions": [{{"text": "...", "refs": ["K5"]}}]{more_form}{links_form}}}
+- autant de points que les preuves en portent vraiment, {room} au plus ; text = une phrase claire qui se lit seule ;
+  detail = ce qui la fonde et la nuance (les cas, depuis quand, les exceptions, ce que cela implique), sans répéter text ;
+- comprendre n'est pas résumer ni tenir un journal : dégage ce qui revient (régularité), ce qui change et dans quel sens
+  (évolution), ce qui dépend de quoi, ce qui se contredit (tension), ce que cela implique pour la suite, et ce qui reste à
+  vérifier (hypothèse, en disant ce qui la confirmerait) ; une tâche terminée ou un détail d'exécution n'est un point que s'il
+  change ce que l'objet est ; une seule preuve ne fait un point que si elle énonce une règle, un choix ou un état qui vaut pour la suite ;
+- n'interprète pas au-delà des preuves : peu de preuves = peu de points ; ne force aucune lecture ;
+- l'équilibre : chaque domaine de la vie présent dans les preuves compte pour ce qu'il pèse sur toute la période, pas pour ce
+  qu'il occupe les derniers jours ; « même source ×n » = une seule preuve dite n fois, jamais n preuves indépendantes ;
+- une preuve qui nomme l'objet sans parler de lui ne fonde aucun point ; le travail de Walter lui-même (ses tests, réparations,
+  outils, tâches internes) n'est jamais un point sur une personne ou un sujet de la vie de Monsieur, sauf si l'objet est Walter ;
 - lis les preuves comme si rien n'était écrit, puis compare à la compréhension précédente (P…), qui n'est qu'un premier jet : from =
   le point P qu'il garde ou révise (null = nouveau) ; un P que tu écrirais encore ainsi se garde tel quel (même texte) ; plusieurs P
   voisins se fondent en un point plus général qui cite ces P dans refs (il reprend leurs preuves, ils disparaissent) ; chaque autre P
   va dans given_up : avec la preuve s'il est démenti ; refs vide et why = « accessoire » s'il est juste mais trop étroit pour figurer ;
-- kind ∈ fait (dit explicitement) | interprétation (ta lecture de plusieurs preuves) | hypothèse (plausible, non vérifiée) |
-  tension (preuves qui se contredisent) ;
+- kind ∈ fait (dit explicitement) | régularité (ce qui revient, plusieurs fois et à des dates différentes) | évolution (ce qui a
+  changé, avant → après) | interprétation (ta lecture de plusieurs preuves) | tension (preuves qui se contredisent) | hypothèse ;
+- duration ∈ durable (ce qu'il est, ses règles, ses préférences de fond) | récurrent | tendance (en train de changer) | état (vrai
+  en ce moment, finira) | ponctuel (une fois) | contextuel (vrai dans une situation précise : dis laquelle) ;
+- le temps : le récent ne remplace l'ancien que sur la même chose (un état, une décision révisée, une préférence qui a changé : dis
+  alors l'évolution) ; ce qui est durable ne s'efface pas parce que les derniers jours parlent d'autre chose ; un état sans preuve
+  récente est passé ; une fois n'est pas une habitude ; un point qui ne repose que sur du passé le date (« en 2023… ») ;
+- une proposition de Walter n'est ni une décision ni une attente de Monsieur ; restée sans suite, ou différée ou tranchée par lui,
+  elle n'oriente plus rien : ni point d'état, ni question ;
 - aucun point sans preuve ; rien sur la santé, l'argent ou l'intimité au-delà de ce que les preuves disent ;
 - un « indice » ne vaut pas une preuve : seul, il ne fonde qu'une hypothèse ;
-- les preuves sont datées : le plus récent l'emporte ; un point qui ne repose que sur du passé le dit (« en octobre… ») ;
 - Q… = les questions restées ouvertes : answered si une preuve y répond (la réponse devient aussi un point si elle compte) ; encore
-  utile et sans réponse, elle se garde telle quelle dans open_questions ; devenue sans objet, elle ne s'y garde pas ;
-- open_questions = ce qu'il faudrait encore vérifier auprès de Monsieur (0 à 3, les anciennes encore utiles comprises).{links_rule}
+  utile et sans réponse, elle se garde dans open_questions avec les preuves qui la font naître ; devenue sans objet (tranchée,
+  différée, abandonnée, née d'une proposition restée sans suite), elle ne s'y garde pas ;
+- open_questions = ce qu'il faudrait encore vérifier auprès de Monsieur, 0 à 3, chacune avec ses refs (sans preuve, pas de question).{more_rule}{links_rule}
 
 """
+MORE_FORM = ',\n "more": [{"about": "mots-clés", "from": "AAAA-MM", "to": "AAAA-MM"}]'
+MORE_RULE = ("\n- more (facultatif, 0 à 2) : si une période ou un sujet manque pour comprendre (un trou dans le temps, un domaine à peine "
+             "esquissé), demande ces preuves-là ; tu les recevras une fois, avec tes preuves actuelles, avant de répondre pour de bon ; "
+             "sinon liste vide.")
 LINKS_FORM = ',\n "links": [{"from": "E0", "link": "client_of|supplier_of|works_with|works_on|family_of|friend_of|owns|part_of", "to": "E1", "refs": ["K3"]}]'
 LINKS_RULE = ("\n- links : seulement un lien que les preuves citées établissent, entre les E… listés (E0 = l'objet) ; jamais parce que deux "
               "noms apparaissent ensemble ; « A client_of B » = A est le client de B ; liste vide sinon.")
@@ -639,7 +706,7 @@ def current(conn, key: str) -> dict | None:
         return None
     s = r["source_refs"] or {}
     return {"version": r["version"], "points": s.get("points") or [], "open_questions": s.get("open_questions") or [],
-            "asked": s.get("asked") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
+            "asked": s.get("asked") or {}, "question_refs": s.get("question_refs") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
             "hash": r["inputs_hash"], "title": r["title"], "cls": r["privacy_class"], "attributes": r["attributes"] or {}}
 
 
@@ -681,6 +748,12 @@ def _gather(conn, use: Use, target: str, prev: dict | None) -> tuple[list[dict],
     if not prev:
         return rows, 0
     have = {r["id"] for r in rows}
+    qrefs = prev.get("question_refs") or {}
+    asked_on = list(dict.fromkeys(i for q in prev["open_questions"] for i in qrefs.get(q) or []))
+    if asked_on:            # a question lives by what made it arise (03/12/2026: one born of a proposal left without follow-up stayed open)
+        up = {r["id"] for r in conn.execute("""select item_id::text id from core.derived_items where item_id = any(%s::uuid[])
+                 and status in ('derived', 'verified', 'contested', 'legacy_derived') and (valid_to is null or valid_to > now())""", (asked_on,))}
+        prev["open_questions"] = [q for q in prev["open_questions"] if not qrefs.get(q) or up & set(qrefs[q])]
     cited = list(dict.fromkeys(i for p in prev["points"] for i in p.get("items") or []))
     held = {r["id"]: r for r in conn.execute("""
         select item_id::text id, status = 'contested' and exists (select 1 from core.derived_changes c where c.item_id = d.item_id
@@ -696,6 +769,66 @@ def _gather(conn, use: Use, target: str, prev: dict | None) -> tuple[list[dict],
         rows += _rows(conn, "item_id = any(%(ids)s::uuid[])", {"ids": missing}, CARRIED, readable)
         rows += _older(conn, "item_id = any(%(ids)s::uuid[])", {"ids": missing}, readable, limit=CARRIED)
     return rows, len(set(cited) - alive) + sum(r["shaken"] for r in held.values())
+
+
+def _room(ev: list[dict]) -> int:
+    """How many points the evidence can carry: depth follows the richness of what was read, never a fixed range."""
+    solid = sum(1 if r["ref"] == "derived" else r["w"] for r in ev if not r.get("clue") and r["kind"] != "comptage")
+    return max(4, min(MAX_POINTS, 3 + int(solid) // 6))
+
+
+def _month(x, end: bool = False) -> datetime | None:
+    m = re.fullmatch(r"(\d{4})-(\d{2})", str(x or "").strip())
+    if not m or not 1 <= int(m[2]) <= 12:
+        return None
+    y, mo = int(m[1]), int(m[2]) + (1 if end else 0)
+    return datetime(y + (mo > 12), (mo - 1) % 12 + 1, 1, tzinfo=timezone.utc)
+
+
+def _more(conn, target: str, asks: list, readable: list[str], have: set) -> list[dict]:
+    """The evidence the model asked for, once (a period, a subject it found missing): knowledge of the target in that period
+    or on these words, now and before V1, and a person's messages of then. Bounded: MORE requests, MORE_EACH pieces each."""
+    where, args = _of(target)
+    out: list[dict] = []
+    for a in [x for x in asks if isinstance(x, dict)][:MORE]:
+        words = [w for w in re.findall(r"[^\W_]{3,}", str(a.get("about") or ""))][:6]
+        lo, hi = _month(a.get("from")), _month(a.get("to"), end=True)
+        if not words and not lo and not hi:
+            continue
+        cond = [where, "not (item_id::text = any(%(have)s))"]
+        prm = {**args, "have": sorted(have | {r["id"] for r in out})}
+        if words:
+            cond.append("to_tsvector('simple', content) @@ to_tsquery('simple', %(q)s)")
+            prm["q"] = " | ".join(words)
+        if lo:
+            cond.append("coalesce(valid_from, created_at) >= %(lo)s")
+            prm["lo"] = lo
+        if hi:
+            cond.append("coalesce(valid_from, created_at) < %(hi)s")
+            prm["hi"] = hi
+        got = _rows(conn, "derived_by = 'l3.extract' and " + " and ".join(cond), prm, MORE_EACH, readable)
+        got += _older(conn, " and ".join(cond), prm, readable, limit=2 * (MORE_EACH - len(got)))[: MORE_EACH - len(got)]
+        out += got
+        e = conn.execute("select entity_type from core.entities where entity_id::text = %s", (target,)).fetchone() if "+" not in target and target != "owner" else None
+        if e and e["entity_type"] == "person":
+            from . import events, style
+            th = style.threads(conn, target, 1)
+            if th:
+                me, name = events.owner_label(), _name(conn, target)
+                for r in conn.execute(f"""select * from (select distinct on (occurred_at, event_type, md5(content)) event_id::text id, event_type,
+                                              occurred_at, ingested_at, content, privacy_class from core.events
+                                          where source = %s and thread_id = %s and event_type in ('message.sent', 'message.received')
+                                            and content is not null and privacy_class = any(%s)
+                                            {"and to_tsvector('simple', content) @@ to_tsquery('simple', %s)" if words else ""}
+                                            and occurred_at >= %s and occurred_at < %s
+                                          order by occurred_at, event_type, md5(content), ingested_at) d order by occurred_at desc limit %s""",
+                                      [th[0]["source"], th[0]["thread_id"], readable, *([" | ".join(words)] if words else []),
+                                       lo or datetime(1970, 1, 1, tzinfo=timezone.utc), hi or datetime.now(timezone.utc), MORE_EACH]).fetchall():
+                    if r["id"] not in have:
+                        out.append({"ref": "event", "id": r["id"], "at": r["occurred_at"], "seen": r["ingested_at"], "kind": "message",
+                                    "cls": r["privacy_class"], "who": me if r["event_type"] == "message.sent" else name, "text": r["content"],
+                                    "events": [r["id"]], "ents": [], "epistemic": None, "w": 1 / MESSAGES_WORTH})
+    return out
 
 
 def mark(conn, keys: list[str], *, reason: str = "knowledge", settle: float = SETTLE_S, max_wait: float = MAX_WAIT_S) -> int:
@@ -794,25 +927,40 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
                                   'put_off', coalesce((attributes->>'put_off')::int, 0) + 1) where view_key = %s""",
                              (seen.isoformat() if seen else None, key))
             return {"status": "put_off", "verdict": verdict, **s}
-    system = PROMPT.format(question=use.question, links_form=LINKS_FORM if ents else "", links_rule=LINKS_RULE if ents else "")
+    def ask(more: bool):
+        system = PROMPT.format(question=use.question, room=_room(ev), more_form=MORE_FORM if more else "",
+                               more_rule=MORE_RULE if more else "", links_form=LINKS_FORM if ents else "", links_rule=LINKS_RULE if ents else "")
 
-    def call():
-        out = (chat or llm.chat)([{"role": "system", "content": system}, {"role": "user", "content": text}], poste="memory_extraction",
-                                 processor=PROCESSOR, privacy_class=cls, budget=budget, purpose=f"understand {use_name}",
-                                 response_format={"type": "json_object"}, max_tokens=3000, timeout=240)
-        raw = re.sub(r"^```(json)?|```$", "", (out.get("content") or "").strip())
-        return {"answer": json.loads(raw), "model": out.get("model")}, out.get("model")
-    try:
+        def call():
+            out = (chat or llm.chat)([{"role": "system", "content": system}, {"role": "user", "content": text}], poste="memory_extraction",
+                                     processor=PROCESSOR, privacy_class=cls, budget=budget, purpose=f"understand {use_name}",
+                                     response_format={"type": "json_object"}, max_tokens=6000, timeout=300)
+            raw = re.sub(r"^```(json)?|```$", "", (out.get("content") or "").strip())
+            return {"answer": json.loads(raw), "model": out.get("model")}, out.get("model")
         got, reused = processing.decide_once(PROCESSOR, VERSION, {"system": system, "text": text}, call, privacy_class=cls,
                                              refs=[r["id"] for r in ev if r["ref"] == "derived"], input_key=key)
+        return got, reused, (got["answer"] if isinstance(got["answer"], dict) else {})
+    try:
+        got, reused, data = ask(True)
+        asks = data.get("more") if isinstance(data.get("more"), list) else []
+        extra = []
+        if asks:                        # what the model found missing, once, within a bound: then it answers for good
+            from . import privacy as _p
+            with connection() as conn:
+                extra = _more(conn, target, asks, _p.allowed_classes("cloud_allowed"), {r["id"] for r in ev})
+        if extra:
+            ev = ev + extra
+            refs, text = _render(use, title, ev, prev, ents, rewrite)
+            cls = privacy.strictest(cls, *(r["cls"] for r in extra))
+            got, reused, data = ask(False)
     except (ValueError, TypeError) as e:
         return {"status": "unreadable", "why": str(e)[:120]}
-    data = got["answer"] if isinstance(got["answer"], dict) else {}
     points, given_up, dropped = _checked(use, data, refs, prev, rewrite)
     if not points:
         return {"status": "no_points", "dropped": dropped, **s}
     return _store(key, use, title, target, points, given_up, data, refs, ev, cls, got.get("model"), prev, seen, tag,
-                  _entity_links(data, refs, ents) if use.links else [], rewrite) | {"rewrite": rewrite, "dropped": dropped, "reused": reused, **s}
+                  _entity_links(data, refs, ents) if use.links else [], rewrite) | {"rewrite": rewrite, "dropped": dropped, "reused": reused,
+                                                                                    "asked_more": len(extra), **s}
 
 
 def _others(conn, ev: list[dict], target: str) -> list[dict]:
@@ -847,11 +995,20 @@ def _render(use: Use, title: str, ev: list[dict], prev: dict | None, ents: list[
     if ents:
         lines.append("Entités : " + " ; ".join(f"E{i} {e['name']} ({e['type']})" for i, e in enumerate([{"name": title, "type": "l'objet"}, *ents])))
     know, said = [r for r in ev if r["ref"] == "derived"], [r for r in ev if r["ref"] == "event"]
+    months: dict[str, int] = {}
+    for r in ev:
+        if r["kind"] != "comptage":
+            months[f"{r['at']:%Y-%m}"] = months.get(f"{r['at']:%Y-%m}", 0) + 1
+    if months:                      # where in time what was read lies: a gap is seen, not guessed
+        lines.append("Preuves lues par mois : " + ", ".join(f"{m} {n}" for m, n in sorted(months.items())))
     lines.append("Connaissances (les plus récentes d'abord) :")
+    by_id = {}
     for i, r in enumerate(sorted(know, key=lambda r: r["at"], reverse=True), 1):
         refs[f"K{i}"] = r
+        by_id[r["id"]] = f"K{i}"
         star = "★ " if mark_ is None or r["seen"] > mark_ else ""
-        lines.append(f"K{i} {star if prev else ''}[{r['at']:%d/%m/%Y} · {r['kind']} · {r['who']}] {mask(r['text'])[:280]}")
+        same = f" · même source ×{r['same'] + 1}" if r.get("same") else ""
+        lines.append(f"K{i} {star if prev else ''}[{r['at']:%d/%m/%Y} · {r['kind']} · {r['who']}{same}] {mask(r['text'])[:280]}")
     if said:
         lines.append("Derniers messages (du plus récent au plus ancien) :")
         for i, r in enumerate(said, 1):
@@ -866,7 +1023,9 @@ def _render(use: Use, title: str, ev: list[dict], prev: dict | None, ents: list[
             lines.append(f"P{i} [{p.get('kind')}, {held} preuve(s) encore valables] {p['text']}")
         for i, q in enumerate(prev["open_questions"], 1):
             refs[f"Q{i}"] = {"question": q}
-            lines.append(f"Q{i} [question ouverte depuis le {prev['asked'].get(q) or prev['at'].date().isoformat()}] {q}")
+            on = [by_id[x] for x in (prev.get("question_refs") or {}).get(q) or [] if x in by_id]
+            lines.append(f"Q{i} [question ouverte depuis le {prev['asked'].get(q) or prev['at'].date().isoformat()}"
+                         + (f", née de {', '.join(on)}" if on else "") + f"] {q}")
     return refs, "\n".join(lines)
 
 
@@ -929,7 +1088,9 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
             used.add(src)
         old = refs[src]["point"] if src else None
         kind = p.get("kind") if p.get("kind") in use.kinds else "interprétation"
-        points.append({"text": " ".join(p["text"].split())[:300], "kind": kind if solid else "hypothèse", **({} if solid else {"clues_only": True}),
+        extra = {**({"detail": " ".join(p["detail"].split())[:1200]} if isinstance(p.get("detail"), str) and p["detail"].strip() else {}),
+                 **({"duration": p["duration"]} if p.get("duration") in DURATIONS else {})}
+        points.append({"text": " ".join(p["text"].split())[:300], "kind": kind if solid else "hypothèse", **({} if solid else {"clues_only": True}), **extra,
                        "items": sorted(items), "events": sorted(events_)[:20], "latest": max(dates) if dates else None,
                        "since": (old or {}).get("since") or datetime.now(timezone.utc).date().isoformat(),
                        "change": "new" if not old else "kept" if old["text"] == " ".join(p["text"].split())[:300] else "revised"})
@@ -980,7 +1141,12 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     items = sorted({i for p in points for i in p["items"]})
     now = datetime.now(timezone.utc)
     ids = [] if target == "owner" else target.split("+")
-    qs = [str(q)[:200] for q in (data.get("open_questions") or []) if isinstance(q, str)]
+    qs, qrefs = [], {}
+    for q in data.get("open_questions") or []:     # a question rests on evidence, like a point: without any, none
+        on = [refs[x]["id"] for x in (q.get("refs") or [] if isinstance(q, dict) else []) if isinstance(x, str) and refs.get(x, {}).get("id")]
+        if on and isinstance(q.get("text"), str) and q["text"].strip():
+            qs.append(q["text"].strip()[:200])
+            qrefs[qs[-1]] = sorted(set(on))[:6]
     answered, today = [], now.date().isoformat()
     for a in data.get("answered") or []:           # an answer needs a proof, like a point
         x = refs.get(a.get("id")) if isinstance(a, dict) and isinstance(a.get("id"), str) else None
@@ -992,14 +1158,15 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     before = list((prev or {}).get("open_questions") or [])
     dropped_q = [q for q in before if q not in qs and q not in done]
     asked = {q: ((prev or {}).get("asked") or {}).get(q) or (prev["at"].date().isoformat() if prev and q in before else today) for q in qs}
+    qrefs = {q: qrefs[q] for q in qs}
     head = next((p["text"] for p in points), "")
     index = f"{title} — {head[:160]}"
     overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {len(ev)} preuves lues)\n" + "\n".join(
-        f"- {p['text']} [{p['kind']}, {len(p['items']) + len(p['events'])} preuve(s)" + (f", jusqu'au {p['latest']}" if p["latest"] else "") + "]"
-        for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "")
+        f"- {p['text']} [{p['kind']}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
+        + (f", jusqu'au {p['latest']}" if p["latest"] else "") + "]" for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "")
     by_id = {r["id"]: r for r in ev}
     details = f"# {title} : preuves\n" + "\n".join(
-        f"- {p['text']}\n" + "\n".join(f"    · derived:{i}" + (f" [{by_id[i]['at']:%d/%m/%Y} · {by_id[i]['who']}] {by_id[i]['text'][:200]}"
+        f"- {p['text']}\n" + (f"    {p['detail']}\n" if p.get("detail") else "") + "\n".join(f"    · derived:{i}" + (f" [{by_id[i]['at']:%d/%m/%Y} · {by_id[i]['who']}] {by_id[i]['text'][:200]}"
                                                                if i in by_id else "") for i in p["items"][:6]) for p in points)
     synthesis = f"# {title} : ce qui a changé ({now:%d/%m/%Y})\n" + ("\n".join(
         [f"- {'nouveau' if p['change'] == 'new' else 'révisé'} : {p['text']}" for p in points if p["change"] != "kept"]
@@ -1016,7 +1183,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
                                      "privacy_class": cls, "last_at": max((r["at"] for r in ev), default=now),
                                      "attributes": {"use": key.split(":")[0], "target": target}},
                                {"index": index, "overview": overview, "synthesis": synthesis, "details": details},
-                               refs={"points": points, "open_questions": qs, "asked": asked, "answered": answered, "questions_dropped": dropped_q,
+                               refs={"points": points, "open_questions": qs, "asked": asked, "question_refs": qrefs, "answered": answered, "questions_dropped": dropped_q,
                                      "given_up": given_up, "evidence": len(ev), "items": items, "rules": VERSION if rewrite or not prev else prev["rules"],
                                      "written": now.isoformat() if rewrite or not prev else prev["written"] or prev["at"].isoformat()},
                                watermark=seen, model=model, builder=BUILDER,
