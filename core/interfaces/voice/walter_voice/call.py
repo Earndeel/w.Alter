@@ -112,11 +112,21 @@ class Call:
         c = self.cfg["call"]
         spec = {"instructions": self.instructions, "voice": c.get("voice"), "tools": TOOLS,
                 "history": [{"role": h["role"], "text": h["text"]} for h in self.history],
-                "vad": {"silence_ms": c.get("vad_silence_ms", 500), "prefix_ms": c.get("vad_prefix_ms", 100)}}
+                "vad": self._vad(c)}
         self.rt = self.realtime_factory()
         self.ready = await self.rt.open(spec)
         self.metrics["setup_ms"] = round((time.monotonic() - t0) * 1000)
         self.metrics["model"] = {"model_id": self.ready.get("model_id"), "provider": self.ready.get("provider")}
+
+    def _vad(self, c: dict) -> dict:
+        """Voice activity detection: quick turns by default; patient listening when the call is the biographical
+        interview (its reason says so), so long answers and pauses to think are never cut."""
+        vad = {"silence_ms": c.get("vad_silence_ms", 500), "prefix_ms": c.get("vad_prefix_ms", 100)}
+        reason = (self.reason or "").lower()
+        if any(w in reason for w in c.get("interview_reasons", ["entretien", "biograph"])):
+            vad.update(silence_ms=c.get("interview_vad_silence_ms", 2500), end_sensitivity=c.get("interview_end_sensitivity", "low"))
+            self.metrics["listening"] = "patient"
+        return vad
 
     # ── the call itself ──
     async def run(self) -> str:
