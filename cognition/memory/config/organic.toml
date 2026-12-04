@@ -76,6 +76,33 @@ assistant_replies = "adaptive"
 reply_chars = 800
 segment_chars = 8000     # per call in that reading (pilot 04/12: bigger calls drew less knowledge from the same messages)
 
+[investigation]
+# Deep understanding by the Builder (owner, 04/12/2026, « Évolution de la stratégie de compréhension cognitive »):
+# Claude Code without UI, Claude Opus 5.5 at effort high on his Anthropic subscription (never OpenRouter nor a separately
+# billed API), investigating with Memory's read-only cloud-safe tools; walter_memory/investigate.py. Triggered by
+# investigate.consider (code, then Walter Decision signal investigation_due), run one at a time by run_due when an
+# account's week is below its linear pace minus `margin` and below `ceiling` (quota.background); the development
+# account only while no Claude Code session wrote for `dev_quiet_min` minutes (its five-hour window is development's).
+# Switch: [stages] understanding (investigations follow it).
+model = "claude-opus-5-5"
+effort = "high"
+accounts = ["anthropic-pro", "anthropic-pro-2"]     # tried in order
+dev_account = "anthropic-pro-2"                     # the account of the Builder's development sessions (measured 04/12)
+dev_quiet_min = 45
+ceiling = 80
+margin = 0
+session_max = 35            # five-hour window: one investigation of the owner took ~57 % of a Pro account's (04/12); start only below this
+timeout_s = 2700
+max_api_value_usd = 40      # the CLI's own run-away stop (API-equivalent value; the subscription is what is used)
+first_evidence = 25         # knowledge about an object before a first investigation is worth it
+renew_share = 0.25          # new knowledge since the last investigation (share of what it cited) before another is weighed
+renew_min = 10
+max_points = 40
+max_questions = 6
+verify = true               # 04/12: every investigation is read again against the text of its proofs before it is stored
+verify_effort = "high"      # (two blind judges found the unverified answer broader but less faithful than one-call answers)
+per_day = 4                 # Walter-initiated investigations per 24 h (requested ones are not counted against anything)
+
 # [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
 # waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset
 # the Router reports or 15 min); dollar limits stay in system.budgets (monthly, hard stop) and the paid floor.
