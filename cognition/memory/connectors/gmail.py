@@ -111,20 +111,23 @@ def _headers(m: dict) -> dict:
 class Gate:
     """Decides per message from metadata; knows the threads where Monsieur wrote and the people he wrote to."""
 
-    def __init__(self):
+    def __init__(self, me: str = ME):
         with connection() as conn:
+            own = {r["a"].lower() for r in conn.execute(      # every mailbox of the owner read so far
+                "select distinct source_account a from core.events where source = 'gmail' and source_account is not null")}
             rows = conn.execute("""select thread_id, payload->'to' t, payload->'cc' c from core.events
                                    where source = 'gmail' and payload->'labels' ? 'SENT'""").fetchall()
             self.stored_threads = {r["thread_id"] for r in conn.execute(
                 "select distinct thread_id from core.events where source = 'gmail'").fetchall()}
         self.human_threads = {r["thread_id"] for r in rows}
-        self.correspondents = {a.lower() for r in rows for a in (r["t"] or []) + (r["c"] or [])} - {ME}
+        self.own = own | {ME, me.lower()}
+        self.correspondents = {a.lower() for r in rows for a in (r["t"] or []) + (r["c"] or [])} - self.own
 
     def learn(self, m: dict) -> None:
         if "SENT" in (m.get("labelIds") or []):
             h = _headers(m)
             self.human_threads.add(m["threadId"])
-            self.correspondents |= {a.lower() for _, a in getaddresses([h.get("to", ""), h.get("cc", "")]) if a} - {ME}
+            self.correspondents |= {a.lower() for _, a in getaddresses([h.get("to", ""), h.get("cc", "")]) if a} - self.own
 
     def ok(self, m: dict) -> bool:
         labels = m.get("labelIds") or []
@@ -219,7 +222,7 @@ def _reconcile_due(hours: int = 24) -> bool:
 
 
 def main() -> None:
-    ingestion.register_connector(CONNECTOR, "gmail", "pull", "Gmail lucas.jouvencon@gmail.com (read-only, human only)",
+    ingestion.register_connector(CONNECTOR, "gmail", "pull", "Gmail of the owner's mailboxes (read-only, human only)",
                                  timedelta(minutes=15))
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     pages = int(args[0]) if args else 5
@@ -232,7 +235,7 @@ def main() -> None:
         key = f"v2:{me}"
         cp = ingestion.get_checkpoint(CONNECTOR, key)
         cp.setdefault("history_id", prof["historyId"])     # incremental starts from the moment backfill began
-        gate, total = Gate(), 0
+        gate, total = Gate(me), 0
         for lane, q in (("sent", "in:sent"), ("rest", "-in:sent -in:chats")):
             if cp.get(f"{lane}_done"):
                 continue
