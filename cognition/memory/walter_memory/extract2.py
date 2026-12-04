@@ -1695,11 +1695,13 @@ def history_readers(cfg: dict | None = None) -> list[dict]:
     return out
 
 
-def _reader_chat(model: str | None, chat=None):
+def _reader_chat(model: str | None, chat=None, effort: str | None = None):
     if chat or not model:
         return chat
 
     def exact(messages, poste=None, **kw):       # the extraction's call, sent to the reader's own model
+        if effort:                               # the reader's reasoning level (« Sol Low »: extraction needs little thought)
+            kw["reasoning_effort"] = effort
         return llm.chat(messages, model=model, **kw)
     return exact
 
@@ -1749,7 +1751,7 @@ def history_slice(*, dry: bool = False, chat=None) -> dict:
                     continue
             tag = f"historique-{source}-{datetime.now(timezone.utc):%Y-%m-%d}" + ("" if name == "sol" else f"-{name}")
         with privacy.stricter_reader(reader.get("ceiling")):
-            out = backfill(ids, tag=tag, chat=_reader_chat(reader.get("model"), chat), window=0,
+            out = backfill(ids, tag=tag, chat=_reader_chat(reader.get("model"), chat, reader.get("effort")), window=0,
                            workers=int(reader["workers"]), dry=dry, generation="g1")
         out.update(source=source, reader=name, model=reader.get("model"),
                    pace={k: pace.get(k) for k in ("subscription", "used_percent", "allowed_percent")})
