@@ -187,3 +187,20 @@ def test_every_point_and_connection_is_read_again_against_its_proofs_before_it_i
     assert u["investigated"]["verified"]["connects"]["retirer"] == 1
     monkeypatch.setattr(investigate, "session", lambda *a, **k: {"result": None, "trace": [], "meta": {}, "error": "timeout", "answer": None})
     assert investigate.verified_store(key, a, investigate.brief(key), META, [], account="x", model="m", effort="high")["status"] == "not_verified"
+
+
+def test_investigation_reader_never_gets_local_only_even_with_oui_tout(monkeypatch):
+    """Monsieur 2026-12-04: local_only never goes to Claude or Gemini, whatever « oui tout » allows other cloud readers."""
+    from walter_memory import investigate, privacy, read_policy, organic
+    base = organic.settings()
+    monkeypatch.setattr(organic, "settings", lambda: {**base, "privacy": {**(base.get("privacy") or {}),
+                                                                           "cloud_context": "local_only", "kardex_cloud": "full"}})
+    monkeypatch.delenv("WALTER_CLOUD_CEILING", raising=False)
+    assert privacy.cloud_ceiling() == "local_only" and read_policy._reasoning_full()
+    monkeypatch.setenv("WALTER_CLOUD_CEILING", "local_only")        # restored by monkeypatch after the call below
+    assert investigate.strict_reader() == "redacted_cloud"
+    assert privacy.allowed_classes("cloud_allowed") == ["cloud_allowed", "redacted_cloud"]
+    assert not privacy.model_may_receive("local_only") and not read_policy._reasoning_full()
+    monkeypatch.setenv("WALTER_CLOUD_CEILING", "local_only")        # never looser than the setting
+    monkeypatch.setattr(organic, "settings", lambda: {**base, "privacy": {"cloud_context": "cloud_allowed"}})
+    assert privacy.cloud_ceiling() == "cloud_allowed"

@@ -429,6 +429,7 @@ def main(argv=None) -> None:
             print(r.get("content") or r)
     elif a.cmd == "investigate":
         from . import investigate
+        investigate.strict_reader()          # what this process reads goes to Claude or Gemini: never local_only
         if a.action in ("brief", "run", "verify", "consider") and not a.key:
             p.error(f"investigate {a.action} needs a key")
         if a.action == "brief":

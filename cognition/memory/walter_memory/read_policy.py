@@ -147,6 +147,9 @@ def _reasoning_full() -> bool:
     """organic.toml [privacy] kardex_cloud = "full" (Monsieur, 2026-11-03: no local model, so the cloud model is the one
     that reasons): a cloud model sees what the owner sees about people, each claim keeping its mention policy so it
     is never repeated to someone else. "policy" = the earlier filtered view."""
+    import os
+    if os.environ.get("WALTER_CLOUD_CEILING", "local_only") != "local_only":
+        return False                                   # a stricter reader (the Builder on Claude/Gemini): filtered view
     try:
         from . import organic
         return (organic.settings().get("privacy") or {}).get("kardex_cloud", "policy") == "full"
