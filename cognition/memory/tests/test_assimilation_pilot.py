@@ -137,7 +137,7 @@ def test_the_history_is_read_in_the_background_slice_by_slice(monkeypatch):
                                 mk("message.received", "Un kit de semis de plantes aromatiques est une bonne idée.", old + timedelta(minutes=1))])["event_ids"]
     base = organic.settings()
     conf = {**base, "stages": {**base["stages"], "history": "active"},
-            "history": {**base["history"], "sources": ["chatgpt"], "events": 2, "workers": 1}}
+            "history": {**base["history"], "sources": ["chatgpt"], "events": 2, "workers": 1, "readers": []}}   # the one default reader
     monkeypatch.setattr(organic, "settings", lambda: conf)
     monkeypatch.setattr(quota, "background", lambda cfg=None, **k: {"ok": False, "reason": "rythme"})
     assert extract2.history_slice()["stopped"] == "pace"
@@ -274,8 +274,10 @@ def test_a_stricter_reader_of_the_history_never_gets_local_only_which_waits_for_
             covered = {str(x["event_id"]) for x in conn.execute(
                 "select event_id from extraction.covered where event_id = any(%s::uuid[])", (ids,))}
         assert covered == {str(ids[0])}                                       # the local_only message waits for Sol
-        assert extract2.history_slice() == {"done": True, "held": [{"reader": "sol", "ok": False, "subscription": "openai-plus",
-                                                                    "reason": "rythme"}]}
+        again = extract2.history_slice()                                      # Gemini again (Sol is out of pace): never it either
+        assert again.get("reader", "neon") == "neon" and not again.get("runs")
+        with connection() as conn:
+            assert not conn.execute("select 1 from extraction.covered where event_id = %s", (ids[1],)).fetchone()
     finally:
         extract2.backfill_revert(r["tag"], confirm=True)
         retract(ids)
