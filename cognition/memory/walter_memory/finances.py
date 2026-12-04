@@ -589,12 +589,22 @@ def view(q: dict) -> dict:
                     top[(k, cur)] += v
         out.append("## Où va l'argent (12 derniers mois, achats carte, principaux)")
         out.append("- " + " ; ".join(f"{k} {round(v)} {cur}" for (k, cur), v in top.most_common(15)))
+    years = [i for i in by["finance_year"] if i["a"].get("count", 0) >= 50]
+    if years:
+        out.append("## Par année (catégories lues sur le nom du marchand)")
+        out += [f"- {i['content'].split(' — ')[0].split(', ', 1)[-1]} — "
+                + ", ".join(f"{k} {round(v)}" for k, v in sorted((i['a'].get('categories') or {}).items(),
+                                                             key=lambda kv: -kv[1])[:7])
+                for i in years[-8:]]
+    if by["finance_declared"]:
+        out.append("## Déclarés par lui, sans paiement régulier dans le relevé")
+        out += [f"- {i['a']['title']}" for i in by["finance_declared"]]
     out.append("## Dernières périodes de dépenses en devise étrangère")
     out += [f"- {i['content'].split(' (')[0]}" for i in by["finance_currency_period"][-6:]] or ["- aucune"]
     out.append("")
     out.append("Les lignes bancaires brutes restent sur la VM ; un achat ne prouve ni la possession actuelle ni la "
-               "présence sur place. Détail : memory_search (finance_month, finance_merchant, finance_purchase, "
-               "finance_counterparty).")
+               "présence sur place. Question précise (montant, marchand, période, catégorie) : finance_query, calculé sur la "
+               "VM ; détail : memory_search (finance_year, finance_month, finance_merchant, finance_purchase).")
     text = "\n".join(out)
     return {"key": "finances", "depth": "state", "version": None, "content": text[:budget],
             "built_at": datetime.now(timezone.utc), "watermark": None, "stale": False,
