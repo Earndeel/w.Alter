@@ -167,6 +167,10 @@ pseudonymise = false
 # "full" = the cloud model reasons with everything Kardex knows about people (each claim tagged when it must never be
 # repeated to someone else); "policy" = the filtered view used before.
 kardex_cloud = "full"
+# Sources whose RAW events never reach a cloud reader, whatever cloud_context says (Monsieur, 2026-12-04: « ne transmets
+# pas l'historique bancaire brut à un fournisseur externe »): their rows are local_only, never indexed for search, and
+# cloud readers see only the knowledge computed from them on the VM (walter_memory/finances.py). [] = no exception.
+raw_local_sources = ["revolut"]
 
 [media]
 # A5 (SOCLE, 2026-11-11): every Raw Vault object gets a derived text found from its message (walter_memory/media.py).
