@@ -260,12 +260,31 @@ def ready(conn) -> dict | None:
     return None
 
 
+def resolve(st: dict, slice_id: str) -> dict | None:
+    """A slice by id, or a period of consecutive slices understood together (« T01-T04 », owner 04/12/2026: several
+    periods understood in one investigation when they can be): their window, label and members."""
+    sl = st.get("slices") or []
+    if "-" not in slice_id:
+        return next((x for x in sl if x["id"] == slice_id), None)
+    a, b = slice_id.split("-", 1)
+    ids = [x["id"] for x in sl]
+    if a not in ids or b not in ids or ids.index(a) > ids.index(b):
+        return None
+    members = sl[ids.index(a):ids.index(b) + 1]
+    out = {"id": slice_id, "since": members[0]["since"], "until": members[-1].get("until"),
+           "messages": sum(x.get("messages") or 0 for x in members), "members": [x["id"] for x in members]}
+    return {**out, "label": label(out)}
+
+
 def mark_understood(slice_id: str, info: dict) -> None:
     with connection() as conn:
         st = state(conn)
+        got = resolve(st, slice_id) or {"members": [slice_id]}
+        members = set(got.get("members") or [slice_id])
         for s in st.get("slices") or []:
-            if s["id"] == slice_id:
-                s["understood"] = {"at": datetime.now(timezone.utc).isoformat(), **info}
+            if s["id"] in members:
+                s["understood"] = {"at": datetime.now(timezone.utc).isoformat(), **info,
+                                   **({"with": slice_id} if len(members) > 1 else {})}
         _save(conn, st)
 
 
