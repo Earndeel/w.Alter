@@ -23,10 +23,15 @@ items that no longer exist are retracted. Refs are stable: `<institution>:<kind>
 from __future__ import annotations
 
 import collections
+import functools
+import json
 import re
 import statistics
+import subprocess
+import tomllib
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from . import entities
 from .db import connection
@@ -59,6 +64,40 @@ def money(x: float, cur: str) -> str:
 
 def day(d: datetime) -> str:
     return f"{d.day} {MOIS[d.month]} {d.year}"
+
+
+@functools.lru_cache(maxsize=1)
+def category_rules() -> tuple:
+    """(category, words) in reading order: the instance's own merchants first, then the neutral defaults
+    (config/finance_categories.toml). Read from the merchant's name only: deterministic, no model."""
+    paths = []
+    try:
+        inst = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, timeout=20).stdout.strip()
+        if inst:
+            paths.append(Path(inst) / "config" / "memory" / "finance_categories.toml")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    paths.append(Path(__file__).resolve().parent.parent / "config" / "finance_categories.toml")
+    out = []
+    for p in paths:
+        if p.exists():
+            for cat, words in tomllib.loads(p.read_text()).get("categories", {}).items():
+                out.append((cat, tuple(fold(w) for w in words)))
+    return tuple(out)
+
+
+def category_of(row: dict) -> str:
+    """The spending category of one operation: cash and fees by their nature, purchases by the merchant's words;
+    « non classé » when no word matches (never guessed)."""
+    if row["nature"] == "retrait":
+        return "espèces"
+    if row["nature"] == "frais":
+        return "frais bancaires"
+    padded = f" {merchant_key(row['desc'])} "
+    for cat, words in category_rules():
+        if any(f" {w} " in padded for w in words):
+            return cat
+    return "non classé"
 
 
 def load(conn) -> list[dict]:
@@ -159,6 +198,7 @@ def build(dry_run: bool = False) -> dict:
                 _upsert(conn, kind=kind, builder=BUILDER, ref=ref, content=content, attributes=attrs, event_ids=ev,
                         privacy_class="local_only", at=at, entities=(ents or []) + subj, changed=changed)
 
+        recurring_found: list[tuple[str, dict]] = []
         by_inst = collections.defaultdict(list)
         for r in rows:
             by_inst[r["inst"]].append(r)
@@ -199,6 +239,11 @@ def build(dry_run: bool = False) -> dict:
                         top[merchant_key(r["desc"])] += -r["amount"]
                     attrs["by_currency"][cur] = {k: round(v, 2) for k, v in tot.items() if v}
                     attrs["by_currency"][cur]["achats_n"] = len(buys)
+                    cats = collections.Counter()
+                    for r in cs:
+                        if r["nature"] in SPENDING and r["amount"] < 0:
+                            cats[category_of(r)] += -r["amount"]
+                    attrs["by_currency"][cur]["categories"] = {k: round(v, 2) for k, v in cats.most_common()}
                     attrs["by_currency"][cur]["top"] = {k: round(v, 2) for k, v in top.most_common(5)}
                     bits = []
                     if buys:
@@ -235,14 +280,14 @@ def build(dry_run: bool = False) -> dict:
                     spread = (f" (de {money(rec['min'], cur)} à {money(rec['max'], cur)})"
                               if rec["max"] - rec["min"] > max(0.5, rec["typical"] * 0.15) else "")
                     band = "" if rr is ms else f":{rec['typical']:.0f}"
-                    put("finance_recurring", f"{slug}:recurring:{mk}:{cur}{band}",
-                        f"Paiement régulier ({rec['cadence']}) chez « {rr[-1]['desc']} » : environ "
-                        f"{money(rec['typical'], cur)}{spread}, {rec['count']} fois du {day(rec['first'])} au "
-                        f"{day(rec['last'])} ; {state} (relevé {inst} arrêté au {day(end)}). Abonnement, charge fixe ou "
-                        "habitude d'achat : à confirmer.",
-                        {"institution": inst, "merchant": mk, "label": rr[-1]["desc"], "currency": cur,
-                         "total": round(-sum(r["amount"] for r in rr), 2), **rec},
-                        _ids(rr), rr[0]["at"].replace(hour=0, minute=0, second=0, microsecond=0))
+                    rref = f"{slug}:recurring:{mk}:{cur}{band}"
+                    rtext = (f"Paiement régulier ({rec['cadence']}) chez « {rr[-1]['desc']} » : environ "
+                             f"{money(rec['typical'], cur)}{spread}, {rec['count']} fois du {day(rec['first'])} au "
+                             f"{day(rec['last'])} ; {state} (relevé {inst} arrêté au {day(end)}). Abonnement, charge "
+                             f"fixe ou habitude d'achat : à confirmer. Catégorie : {category_of(rr[-1])}.")
+                    rattrs = {"institution": inst, "merchant": mk, "label": rr[-1]["desc"], "currency": cur,
+                              "category": category_of(rr[-1]), "total": round(-sum(r["amount"] for r in rr), 2), **rec}
+                    recurring_found.append((rref, dict(rattrs, _content=rtext, _ev=_ids(rr))))
                 if len(ms) >= 4 or tot >= LARGE.get(cur, 200):
                     yrs = collections.Counter(r["at"].year for r in ms)
                     put("finance_merchant", f"{slug}:merchant:{mk}:{cur}",
@@ -314,6 +359,87 @@ def build(dry_run: bool = False) -> dict:
                     {"institution": inst, "currency": s["cur"], "count": len(ms), "atm": atm, "total": round(tot, 2),
                      "first": ms[0]["at"], "last": ms[-1]["at"]},
                     _ids(ms), ms[0]["at"])
+            # ── years: spending by category and its evolution ──
+            years_cur = collections.defaultdict(list)
+            for r in rs:
+                if not r["internal"]:
+                    years_cur[(r["at"].year, r["cur"])].append(r)
+            for (y, cur), ys in sorted(years_cur.items()):
+                spend = [r for r in ys if r["nature"] in SPENDING and r["amount"] < 0]
+                if len(spend) < 20:
+                    continue
+                cats = collections.Counter()
+                for r in spend:
+                    cats[category_of(r)] += -r["amount"]
+                prev = collections.Counter()
+                for r in years_cur.get((y - 1, cur), []):
+                    if r["nature"] in SPENDING and r["amount"] < 0:
+                        prev[category_of(r)] += -r["amount"]
+                total = sum(cats.values())
+                income = sum(r["amount"] for r in ys if r["nature"] in ("revenu", "virement_entrant", "cashback"))
+                sent = -sum(r["amount"] for r in ys if r["nature"] == "virement_sortant")
+                evo = []
+                if sum(prev.values()) >= total * 0.2:
+                    for k, v in cats.most_common(8):
+                        if prev.get(k, 0) >= 20 and abs(v - prev[k]) >= max(50, prev[k] * 0.25):
+                            evo.append(f"{k} {'+' if v > prev[k] else '-'}{abs(round((v - prev[k]) / prev[k] * 100))} %")
+                partial = y == end.year
+                content = (f"{inst}, année {y} en {cur}"
+                           + (f" (jusqu'au {day(end)}, incomplète)" if partial else "")
+                           + f" : dépenses {money(total, cur)} en {len(spend)} opérations — "
+                           + ", ".join(f"{k} {money(v, cur)}" for k, v in cats.most_common(10))
+                           + (f" ; reçu de tiers et revenus {money(income, cur)}" if income else "")
+                           + (f" ; envoyé à des tiers {money(sent, cur)}" if sent else "")
+                           + (f". Évolution sur {y - 1} : " + ", ".join(evo) if evo else "")
+                           + ". Catégories lues sur le nom du marchand (« non classé » quand aucun mot ne correspond) ; "
+                             "mouvements entre ses comptes exclus.")
+                put("finance_year", f"{slug}:year:{y}:{cur}", content,
+                    {"institution": inst, "year": y, "currency": cur, "total": round(total, 2), "count": len(spend),
+                     "categories": {k: round(v, 2) for k, v in cats.most_common()},
+                     "previous": {k: round(v, 2) for k, v in prev.most_common()}, "income": round(income, 2),
+                     "sent": round(sent, 2), "partial": partial},
+                    _ids(spend), datetime(y, 1, 1, tzinfo=timezone.utc))
+
+        # ── recurring payments reconciled with what he declared (Notion, Sheets) and his invoices (Gmail) ──
+        docs = conn.execute("""select item_id::text id, content, attributes->>'source' src, attributes->>'path' path,
+                                      source_event_ids::text[] ev
+                               from core.derived_items where kind = 'doc_section' and status = 'derived'
+                                 and attributes->>'source' in ('notion', 'achats', 'tableaux')""").fetchall()
+        heads = [(d, fold(d["content"].split("\n", 1)[0])) for d in docs]
+        recs = [(ref, a) for ref, a in recurring_found]
+        seen_declared = set()
+        for ref, a in recs:
+            words = [w for w in a["merchant"].split() if len(w) >= 4][:1]
+            w = words[0] if words else None
+            hits = [d for d, h in heads if w and f" {w} " in f" {re.sub(r'[^a-z ]+', ' ', h)} "]
+            if not hits:
+                put("finance_recurring", ref, a["_content"], {k: v for k, v in a.items() if k not in ("_ev", "_content")},
+                    a["_ev"], a["first"].replace(hour=0, minute=0, second=0, microsecond=0))
+                continue
+            declared = [d for d in hits if d["src"] in ("notion", "tableaux")]
+            mails = [d for d in hits if d["src"] == "achats"]
+            seen_declared.update(d["id"] for d in declared)
+            bits = []
+            if declared:
+                bits.append("déclaré par lui dans " + ", ".join(sorted({Path(d["path"] or "").stem or d["src"]
+                                                                          for d in declared})))
+            if mails:
+                bits.append(f"{len(mails)} section(s) d'e-mails d'achat/facture à ce nom")
+            a2 = dict(a, seen_in=[{"item_id": d["id"], "source": d["src"]} for d in hits[:20]],
+                      declared=bool(declared), invoices=len(mails))
+            put("finance_recurring", ref, a["_content"] + " Vu aussi : " + " ; ".join(bits) + ".",
+                {k: v for k, v in a2.items() if k not in ("_ev", "_content")}, a["_ev"],
+                a["first"].replace(hour=0, minute=0, second=0, microsecond=0))
+        for d in docs:
+            if d["path"] and Path(d["path"]).stem == "base-recurring-payment" and d["id"] not in seen_declared:
+                title = d["content"].split("\n", 1)[0].lstrip("# ").split(" (notion")[0]
+                body = [ln for ln in d["content"].split("\n")[1:] if ln.startswith("- ") and "Ligne créée" not in ln]
+                put("finance_declared", f"declared:{d['id']}",
+                    f"Abonnement « {title} » déclaré dans sa base Notion des paiements récurrents ("
+                    + "; ".join(b[2:] for b in body) + "). Aucun paiement régulier à ce nom dans les relevés lus : "
+                    "payé par un autre moyen, partagé, arrêté ou facturé sous un autre nom — à confirmer.",
+                    {"declared_item": d["id"], "title": title}, d["ev"] or [], at0)
+
         retracted = 0
         if not dry_run:
             gone = conn.execute("""update core.derived_items set status = 'retracted',
@@ -331,6 +457,98 @@ if __name__ == "__main__":
     import json
     import sys
     print(json.dumps(build(dry_run="--dry-run" in sys.argv), ensure_ascii=False, indent=1, default=str))
+
+
+LONG_NUMBER = re.compile(r"\b(?:[A-Z]{2}\d{2})?\d[\d ]{7,}\d\b")
+GROUPS = ("month", "year", "category", "merchant", "currency", "nature")
+MAX_LINES = 100
+
+
+def query(merchant: str = "", category: str = "", text: str = "", since: str = "", until: str = "", nature: str = "",
+          currency: str = "", min_amount: float | None = None, max_amount: float | None = None, group_by: str = "",
+          limit: int = 30, actor: str = "cli") -> dict:
+    """Precise questions on the owner's transactions, answered on the VM (Monsieur 2026-12-04: « interroger précisément
+    mes données transactionnelles par des outils locaux sécurisés, sans transmettre mon relevé brut »).
+
+    The statement itself never leaves: the answer is computed here — totals per currency, groups (month, year, category,
+    merchant…) and, only when at least one filter narrows the question, the matching operations (date, amount, merchant
+    as written, category, nature; at most 100, newest first). No balance, no account or card number (masked at import
+    and again here), no unfiltered listing. Internal moves (pockets, own accounts, conversions, investments) are left
+    out unless `nature` asks for them. Each call is written to system.audit_log (filters and counts, never rows)."""
+    filtered = any(x not in (None, "") for x in (merchant, category, text, since, until, nature, currency, min_amount,
+                                                  max_amount))
+    m, cat, tx = fold(merchant), fold(category), fold(text)
+    lo = datetime.fromisoformat(since).replace(tzinfo=timezone.utc) if since else None
+    hi = datetime.fromisoformat(until).replace(tzinfo=timezone.utc) if until else None
+    if hi and len(until) <= 10:
+        hi += timedelta(days=1)
+    with connection() as conn:
+        rows = load(conn)
+        out = []
+        for r in rows:
+            if r["internal"] and nature not in ("interne", "conversion", "investissement"):
+                continue
+            if nature and r["nature"] != nature:
+                continue
+            if currency and r["cur"] != currency.upper():
+                continue
+            if lo and r["at"] < lo or hi and r["at"] >= hi:
+                continue
+            d = fold(r["desc"])
+            if m and m not in d and m not in merchant_key(r["desc"]):
+                continue
+            if tx and tx not in d and tx not in fold(r["cp"] or ""):
+                continue
+            c = category_of(r) if r["nature"] in SPENDING else r["nature"]
+            if cat and cat not in fold(c):
+                continue
+            a = abs(r["amount"])
+            if min_amount is not None and a < float(min_amount) or max_amount is not None and a > float(max_amount):
+                continue
+            out.append((r, c))
+        totals = collections.defaultdict(lambda: {"out": 0.0, "in": 0.0, "count": 0})
+        groups = collections.defaultdict(lambda: {"total": 0.0, "count": 0})
+        for r, c in out:
+            t = totals[r["cur"]]
+            t["out" if r["amount"] < 0 else "in"] += abs(r["amount"])
+            t["count"] += 1
+            if group_by in GROUPS:
+                k = {"month": f"{r['at']:%Y-%m}", "year": str(r["at"].year), "category": c,
+                     "merchant": merchant_key(r["desc"]), "currency": r["cur"], "nature": r["nature"]}[group_by]
+                g = groups[(k, r["cur"])]
+                g["total"] += r["amount"]
+                g["count"] += 1
+        lines = []
+        if filtered:
+            for r, c in sorted(out, key=lambda x: x[0]["at"], reverse=True)[:max(0, min(int(30 if limit is None else limit), MAX_LINES))]:
+                lines.append({"date": f"{r['at']:%Y-%m-%d}", "amount": round(r["amount"], 2), "currency": r["cur"],
+                              "merchant": LONG_NUMBER.sub("[n°]", r["desc"])[:80], "category": c,
+                              "nature": r["nature"], **({"counterparty": LONG_NUMBER.sub("[n°]", r["cp"])[:60]}
+                                                        if r["cp"] and r["nature"].startswith("virement") else {})})
+        conn.execute("""insert into system.audit_log (actor, action, target, details)
+                        values (%s, 'finance_query', 'transaction.recorded', %s)""",
+                     (f"finances:{actor}", json.dumps({"filters": {k: v for k, v in dict(
+                         merchant=merchant, category=category, text=text, since=since, until=until, nature=nature,
+                         currency=currency, min_amount=min_amount, max_amount=max_amount, group_by=group_by).items() if v},
+                         "matched": len(out), "lines": len(lines)}, ensure_ascii=False)))
+    first, last = (rows[0]["at"], rows[-1]["at"]) if rows else (None, None)
+    res = {"matched": len(out),
+           "totals": {k: {"spent_or_sent": round(v["out"], 2), "received": round(v["in"], 2), "count": v["count"]}
+                      for k, v in totals.items()},
+           "coverage": (f"relevés lus : {', '.join(sorted({r['inst'] for r in rows}))} du {day(first)} au {day(last)} ; "
+                        "un seul compte : d'autres banques, cartes ou espèces peuvent exister. Montants dans leur devise "
+                        "d'origine, mouvements entre ses comptes exclus.") if rows else "aucun relevé",
+           "categories_note": "catégorie lue sur le nom du marchand ; « non classé » quand aucun mot ne correspond"}
+    if group_by in GROUPS:
+        res["groups"] = [{"key": k, "currency": cur, "total": round(v["total"], 2), "count": v["count"]}
+                         for (k, cur), v in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0]))][:400]
+    if filtered:
+        res["operations"] = lines
+        if len(out) > len(lines):
+            res["operations_note"] = f"{len(out) - len(lines)} opérations plus anciennes non listées (totaux complets)"
+    else:
+        res["operations_note"] = "aucun filtre : seulement les totaux (le relevé n'est jamais listé en entier)"
+    return res
 
 
 VIEW_KEYS = ("finances", "finances:owner", "abonnements", "budget", "depenses", "dépenses")
