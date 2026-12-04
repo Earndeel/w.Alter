@@ -194,7 +194,7 @@ def get_events(*, source: str | None = None, event_types: list[str] | None = Non
         if source == "people":
             where.append("""e.source <> all(%s) and coalesce(i.attributes->>'author', 'human') = 'human'
                             and (e.thread_id is null or e.thread_id <> all(%s))""")
-            args += [sorted(authors.agent_sources()), list(others)]
+            args += [sorted(authors.agent_sources()) + privacy.raw_local_sources(), list(others)]
         else:
             where.append("""(e.source = any(%s) or i.attributes->>'author' in ('walter', 'agent')
                              or e.thread_id = any(%s))""")
@@ -218,6 +218,8 @@ def get_events(*, source: str | None = None, event_types: list[str] | None = Non
         where.append("e.content ilike %s"); args.append(f"%{text}%")
     allowed = privacy.allowed_classes(max_privacy)
     where.append("e.privacy_class = any(%s)"); args.append(allowed)
+    if max_privacy == "cloud_allowed" and privacy.raw_local_sources():   # raw bank rows never leave the VM (04/12)
+        where.append("e.source <> all(%s)"); args.append(privacy.raw_local_sources())
     if not include_retracted:
         where.append("""not exists (select 1 from core.events r where r.event_type = 'event.retracted'
                         and r.payload->>'target_event_id' = e.event_id::text)""")
