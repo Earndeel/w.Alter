@@ -48,12 +48,15 @@ reconsolidation_universal = "active"
 # suspends temporairement les analyses approfondies automatiques »): paused ; same day,
 # active again on the common mechanism (owner's mission of 02/12, point 6). Retour arrière : "paused" (the marked keys
 # stay queued and are taken up on "active"; extraction, linking and views keep running).
-understanding = "active"
+# 04/12/2026 evening (owner's mission « Accélération massive »: no understanding refresh after each small extraction;
+# the Builder (Opus) understands by periods): paused during the historical initialisation, its marks stay queued.
+understanding = "paused"
 # history = the owner's whole history beyond the runtimes' window (03/12/2026, mission « Assimilation globale et
 # compréhension cognitive personnelle », owner: « Je valide … la mise en service des améliorations de Memory ») — read
 # by the catch-up runs once the runtimes are read, in the background, within [history] below. "paused" suspends without
 # losing anything (coverage is idempotent), "active" resumes where it stopped. State: `walter-memory extract2 past`.
-history = "active"
+# 04/12/2026 evening: paused while the initialisation reads the history by large blocks (initial.py), same coverage.
+history = "paused"
 
 [history]
 # Order = priority (owner, 03/12/2026: ChatGPT and his personal conversations first). A contact source is read 1:1 only,
@@ -256,3 +259,30 @@ per_run = 200
 # cost estimate per model call when system.model_calls has no observed cost yet (USD)
 est_usd_audio = 0.0003
 est_usd_image = 0.002
+
+# Historical initialisation by large blocks (04/12/2026, owner's mission « Accélération massive de l'initialisation
+# cognitive »: hours, not weeks; fewest tokens; his subscriptions only, never a paid route). walter-memory initial run|status.
+# Each reader on its own subscription only (model@provider), in parallel, never two on one block; ceiling = the strictest
+# privacy class it may read (Gemini: never local_only); ceiling_pct = how far this operation may take the subscription's
+# week (Codex keeps 30 % for development and his daily use; Google AI Pro serves neither).
+[initial]
+block_chars = 110000
+
+[[initial.readers]]
+name = "neon"
+model = "gemini-4-neon@antigravity"
+effort = "low"
+subscription = "google-ai-pro"
+ceiling = "redacted_cloud"
+ceiling_pct = 95
+margin = -100
+workers = 3
+
+[[initial.readers]]
+name = "sol"
+model = "gpt-6-2-sol@codex"
+effort = "low"
+subscription = "openai-plus"
+ceiling_pct = 70
+margin = -100
+workers = 2

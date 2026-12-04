@@ -130,3 +130,30 @@ def test_a_slice_understanding_goes_into_the_facets_of_the_one_understanding_of_
     assert rel["given_up"] == [{"id": "P1", "why": "démenti", "refs": ["event:z"]}]
     assert form["open_questions"][0]["text"] == "Pourquoi l'économie ? (période : 2014)"
     assert any(q["text"] == "Et après ?" for f in out.values() for q in f["open_questions"])
+
+
+def test_a_block_answer_is_split_back_into_its_conversations_with_local_numbers():
+    """One call for many conversations (initial.py): numbers run across the block; each statement goes back to the
+    conversation of its messages with numbers local to it, an entity to the conversations that name it, a truncated
+    answer (no "fin") is never taken as read."""
+    from walter_memory import initial
+    t = datetime(2014, 5, 2, 10, tzinfo=timezone.utc)
+    def m(et, text, who):
+        return {"event_id": uuid.uuid4(), "event_type": et, "occurred_at": t, "content": text, "speaker": who, "source": "gmail",
+                "privacy_class": "redacted_cloud"}
+    block = [{"source": "gmail", "thread": "a", "chan": "contact", "msgs": [m("message.received", "Bienvenue à Lyon 2", "Université"),
+                                                                           m("message.sent", "Merci je viens lundi", "Monsieur")]},
+             {"source": "beeper", "thread": "b", "chan": "contact", "msgs": [m("message.sent", "On se voit chez Marie samedi", "Monsieur")]}]
+    text, index = initial.render(block)
+    assert "### C1" in text and "### C2" in text and "\n3 [" in text and index == [(0, 0), (0, 1), (1, 0)]
+    ans = {"e": [["Marie", "personne"], ["Lyon 2", "organisation"]],
+           "i": [{"t": "fait", "x": "Monsieur verra Marie samedi chez elle.", "a": "m", "w": "monsieur", "d": "relation",
+                  "p": "personne", "s": "Marie", "n": ["Marie"], "m": [3], "q": "chez Marie samedi"},
+                 {"t": "fait", "x": "Monsieur est inscrit à Lyon 2.", "a": "c", "m": [1, 2], "q": "Bienvenue à Lyon 2"},
+                 {"t": "fait", "x": "sans source", "m": [9], "q": "x y z"}], "fin": True}
+    per, lost = initial.split(ans, block, index)
+    assert per[1]["items"][0]["msgs"] == [1] and per[0]["items"][0]["msgs"] == [1, 2] and per[0]["items"][0]["author"] == "contact"
+    assert [e["name"] for e in per[1]["entities"]] == ["Marie"] and [e["name"] for e in per[0]["entities"]] == ["Lyon 2"]
+    assert len(lost) == 1
+    assert initial._parse(json.dumps(ans)) and initial._parse(json.dumps({**ans, "fin": None})) is None
+    assert initial._parse('{"i": [{"t": "fait"') is None
