@@ -50,6 +50,7 @@
       "mcp__walter__memory_events",
       "mcp__walter__memory_reflect",
       "mcp__walter__memory_view",
+      "mcp__walter__finance_query",
       "mcp__walter__person_lookup",
       "mcp__walter__logs_*",
       "mcp__walter__vault_search",
