@@ -68,6 +68,13 @@ workers = 3             # conversations read at once
 subscription = "openai-plus"
 ceiling = 75
 margin = 5              # 03/12 (owner: « évite une politique inutilement conservatrice »): 10 → 5; last week ended at 71 %, ceiling keeps the end of week
+# An external assistant's export (ChatGPT, mission 04/12/2026 « optimisation de l'assimilation ChatGPT »): his messages are
+# read whole; one of its replies joins (cut to reply_chars) only when his next message points back to it (« ça », « le
+# deuxième », a short reaction…); the other replies are covered as filtered (reason assistant_reply_not_needed), still
+# searchable and readable as events. "full" = every reply up to MSG_CHARS (pilot A, ~5× the tokens).
+assistant_replies = "adaptive"
+reply_chars = 800
+segment_chars = 8000     # per call in that reading (pilot 04/12: bigger calls drew less knowledge from the same messages)
 
 # [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
 # waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset

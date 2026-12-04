@@ -391,6 +391,34 @@ def on_bus_events(evs: list[dict]) -> int:
 
 
 # ───────────────────────────── reading a thread ─────────────────────────────
+# an owner message that needs the assistant's reply before it to be understood (mission 04/12/2026, ChatGPT reading)
+REFERS_BACK = re.compile(
+    r"(?i)^\s*(et|mais|ok|oui|non|donc|alors|du coup|plutôt|plutot|pareil|idem|parfait|super|d'accord|merci|ça|ca|cela|"
+    r"ce|cette|ces|celui|celle|ceux|lequel|laquelle|and|but|yes|no|so|this|that|it|these|those)\b"
+    r"|\b(le|la|les|the) (premier|première|premiere|deuxième|deuxieme|second|seconde|troisième|dernier|dernière|"
+    r"précédent|précédente|first|second|third|last)\b|\b(ta réponse|ta reponse|tu as dit|tu m'as|tu dis|ton tableau|"
+    r"ta liste|ton idée|ton exemple|ta proposition|ci-dessus|ci dessus|plus haut|above|your answer|you said)\b")
+
+
+def replies_needed(msgs: list[dict], reply_chars: int = 800) -> tuple[list[dict], list[dict]]:
+    """(kept, set aside) for an external assistant's conversation read adaptively: every owner message; an assistant
+    reply only when the owner's next message refers back to it (REFERS_BACK, or a reaction under 80 characters), cut to
+    reply_chars. A reply is context to understand him, never a statement of his (EXTERNAL_NOTE)."""
+    kept, aside = [], []
+    for i, m in enumerate(msgs):
+        if m["event_type"] == "message.sent":
+            kept.append(m)
+            continue
+        nxt = next((x for x in msgs[i + 1:] if x["event_type"] == "message.sent"), None)
+        text = (nxt["content"] or "").strip() if nxt else ""
+        if nxt and (len(text) < 80 or REFERS_BACK.search(text)):
+            c = m["content"] or ""
+            kept.append(dict(m, content=c[:reply_chars] + (" … (réponse coupée)" if len(c) > reply_chars else "")))
+        else:
+            aside.append(m)
+    return kept, aside
+
+
 def _noise(m: dict) -> str | None:
     from .views import INJECTED, NOISE, is_test_session
     text = RUNTIME_NOTES.sub("", INJECTED.sub("", m["content"] or "")).strip()
@@ -1311,6 +1339,11 @@ def enqueue(*, since: str | None = None, thread: str | None = None, source: str 
     return len(rows)
 
 
+def organic_history() -> dict:
+    from . import organic
+    return organic.settings().get("history") or {}
+
+
 STAGING = "g1p"      # the pilot's generation (core.generations, never readable until the owner promotes it)
 
 
@@ -1340,7 +1373,8 @@ def _ledger(tag: str, generation: str, seg_ids: list[str], staged: list[dict] | 
 
 
 def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfill", window: int = 1,
-             max_threads: int | None = None, workers: int = 4, dry: bool = False, generation: str = "g1") -> dict:
+             max_threads: int | None = None, workers: int = 4, dry: bool = False, generation: str = "g1",
+             replies: str | None = None) -> dict:
     """Selective catch-up of pre-V1 history (g0 → g1 migration, 2026-11-10): only the given messages, each with
     `window` neighbours on either side in its thread (the assistant turn an approval answers), go through the same
     extraction as live messages (same prompt, validation, supersession, privacy, entity links, view invalidation).
@@ -1418,6 +1452,17 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
             return res
         usable = [m for m in sel if privacy.cloud_readable(m["privacy_class"]) and not _noise(m)]
         noise = [m for m in sel if privacy.cloud_readable(m["privacy_class"]) and _noise(m)]
+        hist = organic_history()
+        mode = replies or hist.get("assistant_replies", "full")
+        if source in EXTERNAL_ASSISTANTS and mode == "adaptive":
+            usable, aside = replies_needed(usable, int(hist.get("reply_chars", 800)))
+            if aside:
+                with connection() as conn:
+                    sid = _segment_row(conn, source=source, thread_id=thread_id, status="filtered", msgs=aside,
+                                       rejected=[{"reason": "assistant_reply_not_needed"}])
+                res["filtered"] += len(aside)
+                res["segment_ids"].append(str(sid))
+                _ledger(tag, generation, [str(sid)])
         if noise:
             with connection() as conn:
                 sid = _segment_row(conn, source=source, thread_id=thread_id, status="filtered", msgs=noise,
@@ -1426,11 +1471,16 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
             res["segment_ids"].append(str(sid))
             _ledger(tag, generation, [str(sid)])
         segs, cur, size = [], [], 0
+        # an external assistant read adaptively: the same number of his words per call as a full reading gives
+        # (pilot 04/12/2026: one 12 000-character call per conversation drew knowledge from 20 of his 37 messages, two
+        # calls from 29); the replies left aside are what saves tokens, not fewer calls
+        limit = int(hist.get("segment_chars", SEGMENT_CHARS)) if source in EXTERNAL_ASSISTANTS and mode == "adaptive" \
+            else SEGMENT_CHARS
         for m in usable:
             # a human conversation's history (03/12/2026): whole exchanges, several short ones packed together; a pause
             # of EPISODE_GAP ends a segment once it holds a third of the size, so an exchange is rarely cut
             pause = contact and cur and m["occurred_at"] - cur[-1]["occurred_at"] > EPISODE_GAP and size >= SEGMENT_CHARS // 3
-            if cur and (size + _size(m) > SEGMENT_CHARS or pause):
+            if cur and (size + _size(m) > limit or pause):
                 segs.append(cur); cur, size = [], 0
             cur.append(m); size += _size(m)
         if cur:
