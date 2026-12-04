@@ -76,6 +76,23 @@ assistant_replies = "adaptive"
 reply_chars = 800
 segment_chars = 8000     # per call in that reading (pilot 04/12: bigger calls drew less knowledge from the same messages)
 
+# Readers (mission « initialisation cognitive », 04/12/2026; Monsieur : « reste sur Neon »): each reader with slack on
+# its own subscription reads one slice per catch-up run, in this order. Blind pilot on the same 349 messages through
+# this extraction: Gemini 4 Neon High = Sol (fidelity 19 vs 17 of 30, recall 0.85 vs 0.88). Gemini reads on Google AI
+# Pro (the Router's Antigravity route, 0 €) and NEVER local_only (ceiling): those messages wait for Sol, whom « oui
+# tout » allows. A reader may set its own events / workers / margin / pace_ceiling (%).
+[[history.readers]]
+name = "neon"
+subscription = "google-ai-pro"
+model = "gemini-4-neon-high"
+ceiling = "redacted_cloud"
+pace_ceiling = 90
+margin = -20            # Google AI Pro serves neither development nor daily use: up to 20 points ahead of the week's linear pace
+
+[[history.readers]]
+name = "sol"
+subscription = "openai-plus"
+
 [investigation]
 # Deep understanding by the Builder (owner, 04/12/2026, « Évolution de la stratégie de compréhension cognitive »):
 # Claude Code without UI, Claude Opus 5.5 at effort high on his Anthropic subscription (never OpenRouter nor a separately
