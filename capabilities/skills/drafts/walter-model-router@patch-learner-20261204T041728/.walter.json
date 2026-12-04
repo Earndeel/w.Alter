@@ -1,0 +1,11 @@
+{
+ "base_sha": "a04f3edf6c880cdd37fa0270717003084fd99f9e8395e6e3ec90029625af14b4",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-04T04:17:28.361023+00:00",
+ "domain": "models",
+ "kind": "patch",
+ "reason": "Adds a Router-specific procedure for tracing delivered alerts, separating subscription news from accounting, and checking that recommendations are actionable without sending a test notification. The session recovered from a wrong-schema query and a scratch-script import failure, corrected a legacy test fixture that had no provider, regenerated stale reference docs, passed all 630 tests, and verified that both real unroutable proposals were excluded. [session claude_code/vm/4a4d6fc9-7794-444e-8d55-6e2857d52989]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/4a4d6fc9-7794-444e-8d55-6e2857d52989",
+ "target": "walter-model-router"
+}
