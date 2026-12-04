@@ -19,7 +19,7 @@ task (`research/benchmarks/aa.py`), AA media leaderboards (`aa_media.py`), Desig
 Pareto mathematics (`make_frontier`, `ladder_knee`) lives in `analysis/pareto.py`. For anything the router uses, read
 the router, not this cache:
 
-- `walter-router library` (or https://library.walter-ai.cloud): per-task choice, tiers L1/L2/L3, prices, leaderboards;
+- `walter-router library` (or the Portal « Modèles » tab; the public library site was removed 2026-12-04): per-task choice, tiers L1/L2/L3, prices, leaderboards;
 - `walter-router route "<request>"`: routing from a task description (replaces `router.py` for routing), and
   `walter-router pick <task> [--level L1|L2|L3]` for a known task;
 - `walter-router dossier <task>`: every candidate with its per-board evidence;
