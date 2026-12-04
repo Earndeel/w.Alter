@@ -1521,35 +1521,29 @@ def interview(limit: int = 40) -> dict:
             "chapters": chapters}
 
 
-CURRENCY_LAND = {"CAD": "Canada", "AUD": "Australie", "USD": "États-Unis ou zone dollar", "THB": "Thaïlande", "GBP": "Royaume-Uni",
-                 "CHF": "Suisse", "JPY": "Japon", "NZD": "Nouvelle-Zélande", "SGD": "Singapour", "HKD": "Hong Kong",
-                 "IDR": "Indonésie", "VND": "Viêt Nam", "MXN": "Mexique", "BRL": "Brésil", "MAD": "Maroc"}
+from .finances import CURRENCY_LAND  # noqa: E402 — one table, where the texts are written
 
 
 def _interview_chapters(conn) -> list[dict]:
-    """Chapters of his life his bank statement outlines (04/12): the years he lived in another currency than his usual
-    one, merged into spans — counts only, local reading. They say where money moved, not where or why he lived: each is a
-    question for him, never an assumption."""
-    rows = conn.execute("""select extract(year from occurred_at)::int y, payload->>'currency' cur, count(*) n
-                           from core.events where source = 'revolut' and payload->>'currency' is not null
-                           group by 1, 2""").fetchall()
-    if not rows:
-        return []
-    total = collections.Counter()
+    """Chapters of his life his bank statement outlines (04/12): the years he SPENT in another currency than his usual
+    one (purchases and cash withdrawals, from the finance flow's spending spans — never conversions to a savings
+    pocket, which say nothing of where he was), merged into spans — counts only, local reading. They say where money
+    was spent, not where or why he lived: each is a question for him, never an assumption."""
+    rows = conn.execute("""select attributes->>'currency' cur, (attributes->>'first')::timestamptz f,
+                                  (attributes->>'count')::int n, coalesce((attributes->>'atm')::int, 0) atm
+                           from core.derived_items where kind = 'finance_currency_period' and status = 'derived'""").fetchall()
+    years = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
     for r in rows:
-        total[r["cur"]] += r["n"]
-    home = total.most_common(1)[0][0]
-    years = collections.defaultdict(dict)
-    for r in rows:
-        if r["cur"] != home and r["n"] >= 30:
-            years[r["cur"]][r["y"]] = r["n"]
+        y = years[r["cur"]][r["f"].year]
+        y[0] += r["n"]; y[1] += r["atm"]
     out = []
     for cur, ys in years.items():
+        ys = {y: v for y, v in ys.items() if v[0] >= 10}
         run = []
         for y in sorted(ys) + [None]:
             if run and (y is None or y != run[-1] + 1):
                 out.append({"currency": cur, "land": CURRENCY_LAND.get(cur, cur), "from": run[0], "to": run[-1],
-                            "operations": sum(ys[x] for x in run)})
+                            "operations": sum(ys[x][0] for x in run), "cash_withdrawals": sum(ys[x][1] for x in run)})
                 run = []
             if y is not None:
                 run.append(y)
@@ -1630,11 +1624,13 @@ def interview_view(q: dict) -> dict:
         if any(x.get("died") for x in d["family"]):
             lines.append("- Proches décédés dans l'arbre : en parler seulement s'il les évoque.")
     if d.get("chapters"):
-        lines += ["", "## Chapitres que son relevé bancaire esquisse (sommes et devises seulement : où l'argent a circulé, "
-                      "pas où ni pourquoi il vivait — lui demander)"]
+        lines += ["", "## Chapitres que son relevé bancaire esquisse (achats et retraits dans une autre devise, conversions "
+                      "d'épargne exclues : où l'argent a été dépensé, pas où ni pourquoi il vivait — lui demander)"]
         for c in d["chapters"]:
             span = f"{c['from']}" if c["from"] == c["to"] else f"{c['from']}–{c['to']}"
-            lines.append(f"- {span} : {c['operations']} opérations en {c['currency']} ({c['land']}) — que se passait-il dans sa vie "
+            lines.append(f"- {span} : {c['operations']} achats ou retraits en {c['currency']} ({c['land']})"
+                         + (f", dont {c['cash_withdrawals']} retraits d'espèces" if c.get("cash_withdrawals") else "")
+                         + " — que se passait-il dans sa vie "
                          f"alors : où vivait-il, pourquoi ce départ, avec qui, que faisait-il, qu'en retient-il ?")
     lines += ["", "## Années : ce que seules ses paroles peuvent dire"]
     first = min((p["year"] for p in d["periods"] if p["wrote"] or p["known"]), default=None)
