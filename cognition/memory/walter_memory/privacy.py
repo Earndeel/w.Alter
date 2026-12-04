@@ -6,6 +6,7 @@ redact()/restore() — reversible pseudonymisation for redacted_cloud before any
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from typing import Any
@@ -86,7 +87,12 @@ def cloud_ceiling() -> str:
         c = (organic.settings().get("privacy") or {}).get("cloud_context", "cloud_allowed")
     except Exception:
         c = "cloud_allowed"
-    return c if c in ORDER else "cloud_allowed"
+    c = c if c in ORDER else "cloud_allowed"
+    # A reader started with WALTER_CLOUD_CEILING may only be STRICTER than the setting (never looser): the Builder's
+    # understanding investigations on Claude or Gemini (Monsieur, 2026-12-04: « les données local_only ne doivent pas
+    # être transmises à Claude ou Gemini »), whatever « oui tout » allows the other cloud readers.
+    own = os.environ.get("WALTER_CLOUD_CEILING", "")
+    return own if own in ORDER and ORDER.index(own) < ORDER.index(c) else c
 
 
 def raw_local_sources() -> list[str]:
