@@ -277,7 +277,9 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
             if words & vocab:
                 import importlib
                 v = importlib.import_module(f"walter_memory.{mod}").view({"max_tokens": max(budget, 300) // 2})
-                body = [l for l in v["content"].split("\n") if l.strip()]
+                body = [l for l in (v.get("content") or "").split("\n") if l.strip()]
+                if not body:                       # not readable by this reader (local_only) or empty
+                    continue
                 out += ["### " + body[0].lstrip("# ")] + body[1:]
                 shown.append(f"view:{v['key']}")
         if words:                                  # the aspect he asks about, in depth (its own understanding), when there is one

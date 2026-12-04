@@ -85,3 +85,15 @@ def test_money_questions_bring_the_bank_sums_section_and_others_do_not():
     for q in ("Parle-moi de ma famille du côté de ma mère", "Qu'est-ce que j'ai écrit dans Notion ?"):
         assert not context.MONEY_HINT.search(q), q
     assert "money" in context.ORDER and context.DEFAULT_BUDGET["money"] > 0
+
+
+def test_special_views_answer_at_any_depth_and_only_to_a_reader_allowed_local_only(monkeypatch):
+    """04/12: the engine read memory_view key="finances" at the default depth and got « no view »; and the finance and
+    inventory views (local_only figures) had no gate of their own."""
+    from walter_memory import privacy, views
+    for key in ("finances", "inventaire", "questions"):
+        assert "no view" not in str(views.read({"key": key, "depth": "overview"}).get("error") or "")
+    monkeypatch.setattr(privacy, "cloud_readable", lambda c: (c or "local_only") != "local_only")
+    for key in ("finances", "inventaire"):
+        r = views.read({"key": key, "depth": "overview"})
+        assert r.get("error") and not r.get("content")

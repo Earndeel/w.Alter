@@ -23,6 +23,10 @@ def _group(tags: list[str]) -> str:
 
 
 def view(q: dict) -> dict:
+    from . import privacy
+    if not privacy.cloud_readable("local_only"):   # local_only figures: shown only to a reader allowed them (04/12)
+        return {"key": "inventaire", "depth": "state", "version": None, "error": "Inventaire : données local_only, lecteur non autorisé",
+                "content": "", "built_at": None}
     budget = int(q.get("max_tokens") or 2500) * 4
     with connection() as conn:
         owner = entities.owner_id(conn)
