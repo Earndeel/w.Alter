@@ -309,6 +309,15 @@ def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0) -> 
         if not _lease(c["source"], c["thread"]):
             return {"busy": 1}
         try:
+            return _one(ci, c)
+        except Exception as e:      # this conversation stays uncovered and is read again later; the others are kept
+            log.warning("initial: consolidation failed for %s/%s: %s", c["source"], c["thread"], e)
+            return {"failed": 1}
+        finally:
+            _release(c["source"], c["thread"])
+
+    def _one(ci, c):
+        if True:
             u = {k: round(v * share[ci] / total) for k, v in usage.items() if isinstance(v, (int, float))}
             with connection() as conn:
                 known_rows = x._known(conn, c["source"], c["thread"],
@@ -319,13 +328,11 @@ def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0) -> 
                               prompt_hash=f"init-{chan}", budget="backfill", backfill=tag, defer=True)
             x._ledger(tag, "g1", [str(r["segment_id"])])
             return r
-        finally:
-            _release(c["source"], c["thread"])
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         for r in pool.map(one, range(len(block))):
-            if r.get("busy"):
-                out["busy_convs"] += 1
+            if r.get("busy") or r.get("failed"):
+                out["busy_convs" if r.get("busy") else "failed_convs"] += 1
                 continue
             changed.update(r.get("changed") or []); touched.update(r.get("touched") or [])
             if r.get("named"):
@@ -500,7 +507,11 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
                 return
             s, b = job
             done_blocks[name] += 1
-            r = read_block(b, reader=reader, tag=s["tag"])   # take() gave it only classes within its ceiling
+            try:
+                r = read_block(b, reader=reader, tag=s["tag"])   # take() gave it only classes within its ceiling
+            except Exception as e:                               # a worker never dies: the block goes back
+                log.exception("initial: block failed")
+                r = {"error": f"{type(e).__name__}: {e}"[:300]}
             r["reader"] = name
             log.info("initial %s %s: %s", s["id"], name, r)
             if r.get("error"):
