@@ -27,7 +27,7 @@ import re
 import time
 from pathlib import Path
 
-from . import events, privacy, search, social
+from . import entities, events, privacy, search, social
 from .db import connection
 
 @functools.lru_cache(maxsize=1)
@@ -45,7 +45,8 @@ def _owner_profile() -> Path | None:
 
 
 DEFAULT_BUDGET = {"profile": 600, "rules": 300, "working": 700, "people": 400, "records": 700, "knowledge": 900,
-                  "evidence": 500, "views": 200, "periods": 700, "tasks": 250, "experience": 350}
+                  "evidence": 500, "views": 200, "periods": 700, "tasks": 250, "experience": 350, "family": 450,
+                  "dates": 250}
 TASK_BOARD = 5                    # other open objectives listed, one line each
 EXPERIENCE_ITEMS = 3
 RECORD_CHARS = 1200
@@ -351,6 +352,58 @@ def _experience_section(thread_id: str | None, query: str, budget: int, max_priv
     return text, {"tokens": used, "items": len(items), "refs": [i["run_id"] for i in items]}
 
 
+# Monsieur's family as his tree states it (04/12/2026, eval: « ma famille du côté de ma mère » found scattered clues only)
+FAMILY_HINT = re.compile(r"(?i)\b(ma famille|mes parents|famille (du côté|maternelle|paternelle|de ma|de mon)|"
+                         r"du côté de ma (mère|maman)|du côté de mon (père|papa)|branche|arbre généalogique|g[ée]n[ée]alog|"
+                         r"mes (cousins?|cousines?|oncles?|tantes?|grands?-parents|ancêtres|aïeux|neveux|nièces)|"
+                         r"mes (frères?|sœurs?)|mes origines)\b")
+# Dates coming up among the people he knows (04/12/2026, eval: « l'anniversaire d'un proche » listed past dates only)
+DATES_HINT = re.compile(r"(?i)\b(anniversaires?|birthdays?|cadeaux?|offrir|f[êe]te de|occasions?|bient[ôo]t)\b")
+
+
+def _family(message: str, budget: int) -> tuple[str, list[str]]:
+    """The owner's kin from his family tree, closest first, the branch the message names; « en contact » = Kardex has
+    an identity of them (a channel exists), never a measure of closeness."""
+    from .db import connection
+    low = message.lower()
+    branch = "maternelle" if re.search(r"m[èe]re|maman|maternel", low) else \
+        "paternelle" if re.search(r"p[èe]re|papa|paternel", low) else None
+    with connection() as conn:
+        me = conn.execute("""select entity_id::text id from core.entities where (attributes->>'is_self')::boolean
+                             and status <> 'merged' limit 1""").fetchone()
+        if not me:
+            return "", []
+        kin = entities.family(conn, me["id"], limit=400)
+        linked = {r["id"] for r in conn.execute("""select distinct entity_id::text id from core.identity_links
+                                                   where entity_id = any(%s::uuid[])""", ([k["id"] for k in kin],))}
+    if branch:
+        kin = [k for k in kin if (k.get("branch") or branch) == branch or entities.kin_rank(k["kin"]) < 2]
+    kin.sort(key=lambda k: (entities.kin_rank(k["kin"]), k.get("born") or ""))
+    alive = sum(1 for k in kin if not k.get("died"))
+    head = (f"{len(kin)} personnes de l'arbre{' (branche ' + branch + ')' if branch else ''}, {alive} sans date de décès ; "
+            f"{sum(1 for k in kin if k['id'] in linked)} en contact avec Monsieur (un canal de messages existe). La "
+            "parenté ne dit rien de la proximité : celle-ci se lit dans les échanges.")
+    lines = [head] + [f"- {entities.kin_line(k)}" + (" — en contact" if k["id"] in linked else "") for k in kin]
+    text, _ = _clip(lines, budget)
+    return text, [k["id"] for k in kin[:40]]
+
+
+def _dates(budget: int) -> tuple[str, list[str]]:
+    from datetime import date
+    from .db import connection
+    with connection() as conn:
+        rows = entities.upcoming_birthdays(conn, 60)
+    if not rows:
+        return "Aucun anniversaire connu dans les 60 prochains jours (carnets d'adresses et arbre).", []
+    lines = [f"Aujourd'hui {date.today():%d/%m/%Y}. Anniversaires dans les 60 prochains jours (carnets d'adresses de "
+             "Monsieur et arbre généalogique ; une date manquante n'est pas une absence d'anniversaire) :"]
+    lines += [f"- {r['day']:02d}/{r['month']:02d} (dans {r['in_days']} j) : {r['name']}"
+              + (f", {r['age']} ans" if r["age"] else "") + (f" — {r['kin']}" if r["kin"] else "") + f" [{r['source']}]"
+              for r in rows]
+    text, _ = _clip(lines, budget)
+    return text, [r["id"] for r in rows]
+
+
 HISTORY_HINT = re.compile(r"(?i)\b(avant|auparavant|ancien(ne)?s?|pr[ée]c[ée]dent|historique|[ée]volu|a chang[ée]|"
                           r"changement|depuis quand|[ée]tait|before|previous(ly)?|used to|history|changed)")
 
@@ -474,9 +527,12 @@ def working_scope(ids: list[str], query: str, conversation: list[str]) -> dict[s
     return working.out_of_scope(ids, query, conversation)
 
 
-ORDER = ["profile", "rules", "preferences", "reference", "working", "tasks", "state", "experience", "people", "records",
+ORDER = ["profile", "rules", "preferences", "reference", "working", "tasks", "state", "experience", "people", "family", "dates",
+         "records",
          "knowledge", "periods", "views", "evidence"]
 TITLES = {"profile": "Profil de Monsieur", "people": "Personnes concernées (Kardex)",
+          "family": "Famille de Monsieur (arbre généalogique, parenté la plus proche d'abord)",
+          "dates": "Anniversaires à venir",
           "reference": "Personne désignée sans être nommée (« certain » = nommée juste avant ; « probable » = "
                        "hypothèse à dire ; « ambiguë » = demander laquelle, ne rien supposer)",
           "rules": "Règles durables de Monsieur (en vigueur)",
@@ -792,6 +848,19 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
             trace["sections"]["views"] = {"tokens": used, "ms": round((time.perf_counter() - t) * 1000)}
         except Exception as e:
             trace["sections"]["views"] = {"error": type(e).__name__}
+    for name, hint, build in (("family", FAMILY_HINT, lambda: _family(message, b["family"])),
+                              ("dates", DATES_HINT, lambda: _dates(b["dates"]))):
+        # the tree and the address books are local_only: only for a reader allowed that class (the cloud ceiling)
+        if b.get(name, 0) > 0 and hint.search(message) and "local_only" in privacy.allowed_classes(max_privacy):
+            t = time.perf_counter()
+            try:
+                text, keys = build()
+                if text:
+                    sections[name] = text
+                trace["sections"][name] = {"tokens": tokens(text) if text else 0, "refs": keys,
+                                           "ms": round((time.perf_counter() - t) * 1000)}
+            except Exception as e:
+                trace["sections"][name] = {"error": type(e).__name__}
     if b.get("periods", 0) > 0 and PERIOD_HINT.search(message):
         t = time.perf_counter()
         try:
