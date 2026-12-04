@@ -224,3 +224,49 @@ def test_env_must_point_to_a_declared_part(home):
     card(home, "broken", 'owner = "walter"\nkind = "api_key"\n[secret]\ntoken = "file:/x"\n[env]\nX = "missing"\n')
     with pytest.raises(grants.GrantError):
         grants.card("broken")
+
+
+def test_rarely_read_oauth_grant_is_renewed_before_it_lapses(home):
+    """04/12: google-workspace was refreshed only when read; between two reads it stayed expired for an hour+."""
+    private(home / "tok.json", json.dumps({"refresh_token": "r", "access_token": "old", "expires_at": time.time() + 120}))
+    private(home / "late.json", json.dumps({"refresh_token": "r", "access_token": "old", "expires_at": time.time() + 7200}))
+    private(home / "client.json", json.dumps({"web": {"client_id": "c", "client_secret": "s"}}))
+    for ident, tok in (("soon", "tok.json"), ("later", "late.json")):
+        card(home, ident, f'owner = "owner"\nkind = "oauth"\nrenewer = "walter-secrets"\n[secret]\n'
+             f'token = "file:{home}/{tok}"\nclient = "file:{home}/client.json#web"\n')
+    card(home, "vendor", f'owner = "owner"\nkind = "oauth"\nrenewer = "vendor:other"\n[secret]\ntoken = "file:{home}/tok.json"\n')
+
+    class R:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"access_token": "fake-renewed-xyz", "expires_in": 3600}
+    with patch("httpx.post", return_value=R()) as post:
+        assert grants.renew_due() == {"soon": "renewed"}
+        assert post.call_count == 1
+    assert json.loads((home / "tok.json").read_text())["access_token"] == "fake-renewed-xyz"
+    assert "fake-renewed-xyz" not in json.dumps(grants.check())
+    private(home / "gauth.json", json.dumps({"token": "old", "refresh_token": "r", "expiry": "2026-11-25T13:49:51.054591Z"}))
+    card(home, "soon", f'owner = "owner"\nkind = "oauth"\nrenewer = "walter-secrets"\n[secret]\n'
+         f'token = "file:{home}/gauth.json"\nclient = "file:{home}/client.json#web"\n')
+    with patch("httpx.post", return_value=R()):
+        assert grants.renew_due() == {"soon": "renewed"}
+    saved = json.loads((home / "gauth.json").read_text())
+    assert saved["token"] == saved["access_token"] == "fake-renewed-xyz"
+    assert grants._oauth_state({"expiry": saved["expiry"]})[1] > time.time() + 3500
+
+
+def test_refused_renewal_is_reported_and_not_hammered(home):
+    private(home / "tok.json", json.dumps({"refresh_token": "r", "access_token": "old", "expires_at": time.time() - 60}))
+    private(home / "client.json", json.dumps({"web": {"client_id": "c", "client_secret": "s"}}))
+    card(home, "g", f'owner = "owner"\nkind = "oauth"\nrenewer = "walter-secrets"\n[secret]\n'
+         f'token = "file:{home}/tok.json"\nclient = "file:{home}/client.json#web"\n')
+
+    class R:
+        status_code = 400
+    with patch("httpx.post", return_value=R()) as post:
+        assert grants.renew_due()["g"].startswith("error: grant g: refresh refused (HTTP 400)")
+        assert grants.renew_due()["g"] == "refused earlier, owner login needed"
+        assert post.call_count == 1
+    assert "new owner login needed" in grants.check("g")["grants"][0]["problems"][0]

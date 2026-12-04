@@ -10,7 +10,8 @@ age bootstrap vault and the instance's declared env files (sync.env_files; ~/.he
   secrets_sync.py check         dry run: which local targets differ from Bitwarden
   secrets_sync.py once          apply differences now
   secrets_sync.py watch         daemon: poll the vault revision date every 30 s; on change apply keys, file new entries
-                                (vault_react), emit `vault.changed` on the bus, back up once calm (+ full pass every 6 h)
+                                (vault_react), emit `vault.changed` on the bus, back up once calm (+ full pass every 6 h);
+                                every 5 min renew the grants walter-secrets owns before they expire (grants.renew_due)
 
 Changes: backup of every touched file first, write, restart only the units that read the file, verify they are
 active, roll back automatically otherwise. Bitwarden deletions are never propagated (logged instead).
@@ -41,7 +42,7 @@ BW_DATA = settings.path("bitwarden_data", Path.home() / ".config/Bitwarden CLI/d
 VAULT_ENC, VAULT_KEY = settings.VAULT_ENC, settings.VAULT_KEY
 ENV_FILES = [Path(p) for p in settings.setting("sync", "env_files", [])]
 HEADER = "# Clés gérées dans Bitwarden (dossier « W.Alter – Clés API ») et appliquées par walter-secrets-sync : modifier là-bas."
-POLL, FULL_EVERY, BACKUP_SETTLE = 30, 6 * 3600, 120
+POLL, FULL_EVERY, BACKUP_SETTLE, RENEW_EVERY = 30, 6 * 3600, 120, 300
 
 
 def log(msg: str) -> None:
@@ -323,10 +324,20 @@ def watch() -> None:
     Each pass also rebuilds the value-free fingerprints other modules mask vault values with (fingerprints.py)."""
     from . import vault_react
     from walter_memory import bus
-    last_rev, last_full, changed_at = None, 0.0, None
+    last_rev, last_full, changed_at, last_renew = None, 0.0, None, 0.0
     log("watch started")
     while True:
         now = time.time()
+        if now - last_renew >= RENEW_EVERY:       # grants walter-secrets renews never lapse between two reads
+            last_renew = now
+            try:
+                from . import grants
+                renewed = grants.renew_due()
+                for ident, outcome in renewed.items():
+                    log(f"grant {ident}: {outcome}")
+                status(last_renewal=datetime.now(timezone.utc).isoformat(timespec="seconds"), last_renewal_result=renewed)
+            except Exception as e:
+                log(f"ERROR grant renewal failed: {type(e).__name__}")
         rev = revision_date()
         status(last_check=datetime.now(timezone.utc).isoformat(timespec="seconds"), server_reachable=rev is not None)
         if rev is not None and (rev != last_rev or now - last_full > FULL_EVERY):

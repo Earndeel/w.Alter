@@ -182,7 +182,7 @@ def _jwt_exp(token: str) -> float:
 
 
 # ── access (one renewer per grant) ─────────────────────────────────────────────────────────────────────────
-def _oauth_access(c: dict) -> str:
+def _oauth_access(c: dict, margin: float = REFRESH_MARGIN["oauth"]) -> str:
     """OAuth token file {refresh_token, access_token, expires_at}: walter-secrets is the only one refreshing it."""
     scheme, where, _ = _split(c["secret"]["token"])
     if scheme != "file":
@@ -191,7 +191,7 @@ def _oauth_access(c: dict) -> str:
     with _lock:
         tok = json.loads(path.read_text())
         current, expires_at = _oauth_state(tok)
-        if current and expires_at - REFRESH_MARGIN["oauth"] >= time.time():
+        if current and expires_at - margin >= time.time():
             return current
         if c["renewer"] != "walter-secrets":
             raise GrantError(f"grant {c['id']}: access token expired and {c['renewer']} renews it")
@@ -207,6 +207,10 @@ def _oauth_access(c: dict) -> str:
         _note_refresh(path, None)
         d = r.json()
         tok.update(access_token=d["access_token"], expires_at=time.time() + d["expires_in"])
+        if "token" in tok or "expiry" in tok:   # google-auth's own fields (Workspace skill): same token, so it never refreshes itself
+            from datetime import datetime, timezone
+            tok.update(token=d["access_token"], expiry=datetime.fromtimestamp(tok["expires_at"], timezone.utc)
+                       .strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
         tmp = path.with_name(path.name + ".tmp")
         old = os.umask(0o077)
         try:
@@ -237,7 +241,7 @@ def _subscription_access(c: dict) -> str:
     return tok
 
 
-def _claude_subscription_access(c: dict) -> str:
+def _claude_subscription_access(c: dict, margin: float = 300) -> str:
     """Refresh an opaque Claude OAuth token once across all processes; only this grant is a writer.
 
     Token shape remains CLI-compatible, but the CLI receives only the current access token in memory.
@@ -254,7 +258,7 @@ def _claude_subscription_access(c: dict) -> str:
         fcntl.flock(lock, fcntl.LOCK_EX)
         document = json.loads(path.read_text())
         token = document.get("claudeAiOauth") or {}
-        if token.get("accessToken") and token.get("expiresAt", 0) / 1000 - time.time() > 300:
+        if token.get("accessToken") and token.get("expiresAt", 0) / 1000 - time.time() > margin:
             return token["accessToken"]
         if not token.get("refreshToken"):
             raise GrantError("Claude subscription needs a new owner login")
@@ -285,6 +289,42 @@ def _claude_subscription_access(c: dict) -> str:
             if os.path.exists(temporary):
                 os.unlink(temporary)
         return token["accessToken"]
+
+
+# ── proactive renewal ──────────────────────────────────────────────────────────────────────────────────────
+RENEW_AHEAD_S = 600     # renew a token walter-secrets owns when it expires within this window
+RETRY_REFUSED_S = 3600  # after a refused refresh (owner login needed), try again at most hourly
+
+
+def renew_due(within: float = RENEW_AHEAD_S) -> dict[str, str]:
+    """Refresh every OAuth/subscription grant whose renewer is walter-secrets and whose access token expires within
+    `within` seconds, so it never lapses between two reads. Refresh used to happen only inside access(): a grant read
+    rarely (google-workspace: contacts, sheets, the skill) stayed expired for hours and health reported it as not
+    renewed (04/12). Called by walter-secrets-sync. Answers {grant id: outcome}, never a value."""
+    out: dict[str, str] = {}
+    for c in cards():
+        if c.get("renewer") != "walter-secrets" or c.get("kind") not in ("oauth", "subscription"):
+            continue
+        state = _expiry(c)
+        left = state.get("access_expires_in_s")
+        if not isinstance(left, int) or left > within:
+            continue
+        if time.time() - (state.get("refresh_error") or {}).get("at", 0) < RETRY_REFUSED_S:
+            out[c["id"]] = "refused earlier, owner login needed"
+            continue
+        try:
+            if c["kind"] == "oauth":
+                _oauth_access(c, margin=within)
+            elif c.get("provider") == "anthropic-claude":
+                _claude_subscription_access(c, margin=within)
+            else:
+                _subscription_access(c)
+            out[c["id"]] = "renewed"
+        except GrantError as exc:
+            out[c["id"]] = f"error: {exc}"
+        except Exception as exc:  # noqa: BLE001  (network, malformed file): report the type only
+            out[c["id"]] = f"error: {type(exc).__name__}"
+    return out
 
 
 def _allowed(c: dict, consumer: str | None) -> None:
