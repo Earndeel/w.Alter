@@ -477,6 +477,9 @@ JOB_OPTIONAL_KEYS = {
                 "WALTER_OFFSITE_STATE": ("offsite", "state_dir")},               # last pushed fingerprints (skip if same)
     "restic": {"WALTER_RESTIC_EXCLUDE": ("restic", "exclude"), "WALTER_RESTIC_CACHE": ("restic", "cache"),
                "WALTER_BUNDLE_EXCLUDE": ("offsite", "config_exclude")},
+    # a retired runtime database (Hermes' state.db, 5.6 GB) is not restored by the monthly test: its last snapshot is
+    # kept (restic `keep`), and dumping it to the slow volume took hours and most of the free disk (2026-12-04)
+    "restore_test": {"WALTER_STATEDB_RETIRED": ("kinds", "statedb", "retired")},
     "git_publish": {"WALTER_GIT_PUBLISH_EXCLUDE": ("git_publish", "exclude"),     # module repositories never published
                     "WALTER_GIT_PUBLISH_DENY": ("git_publish", "deny_paths")},    # JSON {module: [path globs]}
 }

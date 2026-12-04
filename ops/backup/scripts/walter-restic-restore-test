@@ -33,10 +33,14 @@ for t in $WALTER_RESTORE_COMPARE; do
 done
 
 echo "== runtime state"
+if [ -n "${WALTER_STATEDB_RETIRED:-}" ]; then
+  echo "statedb retired since $WALTER_STATEDB_RETIRED: last snapshot kept, not restored by this test"
+else
 restic dump latest --tag statedb state.db > "$W/state.db" || fail "statedb dump"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); r=c.execute("pragma quick_check").fetchone()[0]; print("quick_check:", r); sys.exit(r!="ok")' \
   "$W/state.db" || fail "statedb integrity"
 rm -f "$W/state.db"
+fi
 
 echo "== config bundle"
 restic dump latest --tag config config.tar > "$W/config.tar" || fail "config dump"
