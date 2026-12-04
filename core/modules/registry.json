@@ -2591,6 +2591,7 @@
           "memory_recall",
           "memory_reflect",
           "memory_view",
+          "finance_query",
           "tasks_list",
           "task_create",
           "task_update"
@@ -2835,6 +2836,29 @@
                 },
                 "status": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "finance_query": {
+            "effects": [
+              "none"
+            ],
+            "concurrency": "parallel",
+            "returns": {
+              "type": "object",
+              "properties": {
+                "matched": {
+                  "type": "integer"
+                },
+                "totals": {
+                  "type": "object"
+                },
+                "groups": {
+                  "type": "array"
+                },
+                "operations": {
+                  "type": "array"
                 }
               }
             }
