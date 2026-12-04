@@ -115,3 +115,14 @@ def test_raw_local_sources_stay_on_the_vm_even_when_the_cloud_ceiling_is_local_o
     assert 'source <> all' in seen[-1][0] and ['revolut'] in seen[-1][1]
     objects.search('releve', max_privacy='local_only')
     assert 'source <> all' not in seen[-1][0]
+
+
+def test_entities_are_classified_by_what_they_carry():
+    from walter_memory import privacy
+    assert privacy.entity_class("person", {"genealogy": {"born": "1967"}}) == "local_only"
+    assert privacy.entity_class("person", {"contact": {"birthday": {"day": 1, "month": 2}}}) == "local_only"
+    assert privacy.entity_class("person", {}) == "redacted_cloud"
+    assert privacy.entity_class("group", None) == "redacted_cloud"
+    assert privacy.entity_class("object", {}) == "local_only" and privacy.entity_class("place", {}) == "local_only"
+    assert privacy.entity_class("person", {"is_self": True, "genealogy": {}}) == "cloud_allowed"
+    assert privacy.entity_class("project", {}) == "cloud_allowed"

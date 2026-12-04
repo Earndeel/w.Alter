@@ -550,6 +550,9 @@ class Gate:
             op: str = "create") -> str:
         """A new registry row (entity or relationship) → its id; recorded with what decided it."""
         sql, pk, _ = REGISTRY[table]
+        if table == "entities":                  # every entity is born classified (2026-12-04)
+            row = {**row, "privacy_class": privacy.strictest(row.get("privacy_class"), privacy.entity_class(
+                row.get("entity_type"), row.get("attributes")))}
         cols = list(row)
         vals = [json.dumps(_j(row[c]), ensure_ascii=False) if c == "attributes" else row[c] for c in cols]
         rid = self.conn.execute(f"""insert into {sql} ({', '.join(cols)}) values
@@ -566,6 +569,10 @@ class Gate:
         row = self.conn.execute(f"select {', '.join(known)} from {sql} where {pk} = %s for update", (row_id,)).fetchone()
         if row is None:
             return "missing"
+        if table == "entities" and ("attributes" in fields or row["privacy_class"] is None):
+            cls = privacy.strictest(row["privacy_class"], fields.get("privacy_class"), privacy.entity_class(
+                fields.get("entity_type", row["entity_type"]), fields.get("attributes", row["attributes"])))
+            fields = {**fields, "privacy_class": cls}          # a card or a tree added → stricter, never looser
         fields = {k: v for k, v in fields.items() if _j(row[k]) != _j(v)}
         if not fields:
             return "unchanged"
