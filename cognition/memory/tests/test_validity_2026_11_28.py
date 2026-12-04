@@ -75,7 +75,7 @@ def test_a_consigne_of_a_stopped_project_is_suspended_not_applied(monkeypatch):
 
 def test_no_period_view_is_built_for_an_empty_period(monkeypatch):
     empty = {"knowledge": [], "observations": [], "open_commitments": [], "episodes": [], "work": [], "flows": []}
-    monkeypatch.setattr(periods, "inputs", lambda conn, start, end, allowed: {**empty})
+    monkeypatch.setattr(periods, "inputs", lambda conn, start, end, allowed, **kw: {**empty})
     monkeypatch.setattr(periods, "render", lambda kind, start, end, data, local: {
         "index": "x", "overview": "x", "details": "# Journée\n\n" + periods.EMPTY})
     out = periods.build("day", (datetime.now(timezone.utc) + timedelta(days=4000)).date())

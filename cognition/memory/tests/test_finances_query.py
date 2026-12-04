@@ -62,3 +62,16 @@ def test_a_filtered_question_lists_matching_operations_with_numbers_masked(monke
     assert finances.query(merchant="netflix")["totals"]["EUR"]["spent_or_sent"] == 15.99
     assert finances.query(nature="interne")["matched"] == 1              # own-account moves only when asked
     assert len(finances.query(category="courses", limit=0)["operations"]) == 0
+
+
+def test_a_month_period_reads_the_bank_sums_only_in_its_local_projection():
+    from datetime import datetime, timezone
+    from walter_memory import periods
+    start, end = datetime(2025, 6, 1, tzinfo=timezone.utc), datetime(2025, 7, 1, tzinfo=timezone.utc)
+    base = {"knowledge": [], "observations": [], "episodes": [], "open_commitments": [], "names": {},
+            "finance": [{"id": "f1", "attributes": {"by_currency": {"EUR": {"achat": 812.4, "achats_n": 31,
+                                                                             "categories": {"courses": 300.0, "transport": 90.0}}}}}]}
+    local = periods.render("month", start, end, base, local=True)["details"]
+    cloud = periods.render("month", start, end, base, local=False)["details"]
+    assert "## Argent" in local and "EUR : 812 d'achats (31 paiements) — courses 300, transport 90" in local
+    assert "## Argent" not in cloud

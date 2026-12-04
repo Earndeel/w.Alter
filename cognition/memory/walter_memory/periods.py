@@ -60,7 +60,7 @@ def title_of(kind: str, start: datetime, end: datetime) -> str:
     return f"Mois de {months[start.month - 1]} {start.year}"
 
 
-def inputs(conn, start: datetime, end: datetime, allowed: list[str]) -> dict:
+def inputs(conn, start: datetime, end: datetime, allowed: list[str], *, local: bool = True) -> dict:
     know = conn.execute("""select d.item_id::text id, d.kind, d.content, d.status, d.stage, d.scope, d.epistemic, d.valid_to,
                                   d.privacy_class, coalesce(d.valid_from, d.created_at) at,
                                   d.attributes->>'superseded_by' superseded_by, d.subject_entity_ids,
@@ -93,7 +93,16 @@ def inputs(conn, start: datetime, end: datetime, allowed: list[str]) -> dict:
     if ids:
         names = {r["id"]: r["canonical_name"] for r in conn.execute(
             "select entity_id::text id, canonical_name from core.entities where entity_id = any(%s::uuid[])", (list(ids),))}
-    return {"knowledge": know, "observations": obs, "episodes": eps, "open_commitments": open_c, "names": names}
+    out = {"knowledge": know, "observations": obs, "episodes": eps, "open_commitments": open_c, "names": names}
+    if local and "local_only" in allowed and end - start > timedelta(days=20):
+        # a month also reads its bank statement's sums (finances.py, local_only: never in the cloud projection); the key
+        # exists only when there is one, so no other period's inputs (and version) change
+        fin = conn.execute("""select item_id::text id, attributes from core.derived_items where kind = 'finance_month'
+                              and status = 'derived' and attributes->>'month' = %s order by item_id""",
+                           (f"{(start + (end - start) / 2):%Y-%m}",)).fetchall()
+        if fin:
+            out["finance"] = fin
+    return out
 
 
 EMPTY = "(rien d'enregistré sur cette période)"   # a period with nothing recorded: no view (28/11, Monsieur: no empty day views)
@@ -212,6 +221,20 @@ def render(kind: str, start: datetime, end: datetime, data: dict, *, local: bool
             if people:
                 lines.append("- avec : " + ", ".join(f"{p} ({n})" for p, n in people.most_common(10)))
             lines.append("")
+    if local and data.get("finance"):
+        lines.append("## Argent (relevé bancaire : sommes calculées sur la VM, virements entre ses comptes exclus)")
+        for f in data["finance"]:
+            for cur, v in sorted(((f["attributes"] or {}).get("by_currency") or {}).items()):
+                spent, n = v.get("achat") or 0, v.get("achats_n") or 0
+                if not (spent or v.get("virement_entrant") or v.get("virement_sortant")):
+                    continue
+                cats = sorted((v.get("categories") or {}).items(), key=lambda x: -(x[1] if isinstance(x[1], (int, float))
+                                                                                   else (x[1] or {}).get("amount", 0)))[:4]
+                cat = ", ".join(f"{c} {(a if isinstance(a, (int, float)) else (a or {}).get('amount', 0)):.0f}" for c, a in cats)
+                lines.append(f"- {cur} : {spent:.0f} d'achats ({n} paiements)" + (f" — {cat}" if cat else "") +
+                             (f" ; reçu {v['virement_entrant']:.0f}" if v.get("virement_entrant") else "") +
+                             (f" ; envoyé {v['virement_sortant']:.0f}" if v.get("virement_sortant") else ""))
+        lines.append("")
     if len(lines) <= 2:
         lines.append(EMPTY)
     details = "\n".join(lines)
@@ -260,9 +283,9 @@ def build(kind: str, d: date, *, force: bool = False) -> dict:
         allowed = privacy.allowed_classes("cloud_allowed" if variant == "cloud" else "local_only")
         vkey = key + (":local" if variant == "local" else "")
         with connection() as conn:
-            data = inputs(conn, start, end, allowed)
+            data = inputs(conn, start, end, allowed, local=variant == "local")
             refs = [k["id"] for k in data["knowledge"]] + [o["id"] for o in data["observations"]] + \
-                   [c["id"] for c in data["open_commitments"]]
+                   [c["id"] for c in data["open_commitments"]] + [f["id"] for f in data.get("finance", [])]
             # every input, content included (an observation whose text changed must change the hash)
             h = hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:20]
             last = conn.execute("""select inputs_hash, stale_since from views.version where view_key = %s and depth = 'overview'
