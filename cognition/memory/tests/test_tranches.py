@@ -157,3 +157,15 @@ def test_a_block_answer_is_split_back_into_its_conversations_with_local_numbers(
     assert len(lost) == 1
     assert initial._parse(json.dumps(ans)) and initial._parse(json.dumps({**ans, "fin": None})) is None
     assert initial._parse('{"i": [{"t": "fait"') is None
+
+
+def test_local_only_messages_are_packed_apart_so_the_rest_stays_readable_by_every_reader():
+    from datetime import datetime, timezone
+    from walter_memory import initial
+    t = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    msgs = [{"event_id": str(i), "occurred_at": t, "content": "x" * 50, "privacy_class": c}
+            for i, c in enumerate(["redacted_cloud", "local_only", "redacted_cloud", "cloud_allowed"])]
+    out = initial.blocks([{"source": "beeper", "thread": "a", "chan": "contact", "msgs": msgs}], 10_000)
+    classes = [{m["privacy_class"] for c in b for m in c["msgs"]} for b in out]
+    assert len(out) == 2 and classes[1] == {"local_only"} and "local_only" not in classes[0]
+    assert sum(len(c["msgs"]) for b in out for c in b) == 4
