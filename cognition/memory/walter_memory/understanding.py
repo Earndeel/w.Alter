@@ -771,7 +771,16 @@ def _habits(conn, target: str, readable: list[str]) -> list[dict]:
             where d.derived_by = 'flows.conversations' and d.status = 'derived' and (d.valid_from at time zone %(z)s)::date > (now() at time zone %(z)s)::date - 56
               and coalesce(d.attributes->>'chat_type', 'single') <> 'group' and (d.attributes->>'owner_messages')::int > 0
             group by 1 having count(distinct (d.valid_from at time zone %(z)s)::date) >= 4 order by 2 desc limit 12""",
-         "échanges directs avec {what} : {days} jours distincts sur 8 semaines, {n} messages, le plus souvent vers {h:.0f} h")):
+         "échanges directs avec {what} : {days} jours distincts sur 8 semaines, {n} messages, le plus souvent vers {h:.0f} h"),
+        # 04/12 (Monsieur: his bank data enrich his habits, not only sums): the regular payments still running, counted
+        # on the VM by the finance flow — a local_only reading, shown only to a reader allowed it
+        ("""select d.attributes->>'label' what, (d.attributes->>'count')::int n, d.attributes->>'cadence' cadence,
+                   coalesce(d.attributes->>'category', 'non classé') cat, to_char((d.attributes->>'first')::timestamptz, 'YYYY') since,
+                   array[d.item_id::text] ids, (d.attributes->>'last')::timestamptz at, array[d.privacy_class] cls
+            from core.derived_items d where d.derived_by = 'flows.finances' and d.kind = 'finance_recurring'
+              and d.status = 'derived' and (d.attributes->>'active')::boolean
+            order by (d.attributes->>'count')::int desc limit 12""",
+         "paiement régulier ({cadence}) encore actif chez « {what} » : {n} fois depuis {since}, catégorie {cat} (relevé bancaire)")):
         for r in conn.execute(sql, {"z": z}).fetchall():
             r["cls"] = privacy.strictest(*r["cls"])
             if r["cls"] in readable:
