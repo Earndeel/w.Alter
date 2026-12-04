@@ -95,6 +95,29 @@ def cloud_ceiling() -> str:
     return own if own in ORDER and ORDER.index(own) < ORDER.index(c) else c
 
 
+class stricter_reader:
+    """`with stricter_reader("redacted_cloud"):` everything read and sent to a model in this process is at most that
+    class (WALTER_CLOUD_CEILING, tighten-only, restored on exit): one reader of the history on Gemini while Sol keeps the
+    setting's ceiling (Monsieur, 2026-12-04: « les données local_only ne doivent pas être transmises à Claude ou Gemini »).
+    None = the setting unchanged."""
+
+    def __init__(self, ceiling: str | None):
+        self.ceiling, self.before = ceiling, None
+
+    def __enter__(self):
+        self.before = os.environ.get("WALTER_CLOUD_CEILING")
+        if self.ceiling in ORDER:
+            os.environ["WALTER_CLOUD_CEILING"] = self.ceiling
+        return self
+
+    def __exit__(self, *exc):
+        if self.before is None:
+            os.environ.pop("WALTER_CLOUD_CEILING", None)
+        else:
+            os.environ["WALTER_CLOUD_CEILING"] = self.before
+        return False
+
+
 def raw_local_sources() -> list[str]:
     """organic.toml [privacy] raw_local_sources: sources whose RAW events never reach a cloud reader, whatever the cloud
     ceiling (Monsieur, 2026-12-04, bank statements: « ne transmets pas l'historique bancaire brut à un fournisseur
