@@ -39,7 +39,9 @@ def _name_re(pattern: str) -> re.Pattern:
 
 
 @lru_cache(maxsize=4)
-def _compiled(path: str, instance_root: str) -> dict:
+def _compiled(path: str, instance_root: str, stamp: int = 0) -> dict:
+    # `stamp` = the file's modification time: an edited policy is compiled again (04/12: the cache keyed by path alone
+    # kept the first version for the life of the process, so a reader reloading on mtime still got the old rules)
     p = json.loads(Path(path).read_text())
     sub = lambda g: g.replace("@instance", instance_root.rstrip("/")) if instance_root else g  # noqa: E731
     never = p["never"]
@@ -53,7 +55,11 @@ def _compiled(path: str, instance_root: str) -> dict:
 def load(path: str | Path = POLICY, instance_root: str | None = None) -> dict:
     if instance_root is None:
         instance_root = os.environ.get("WALTER_INSTANCE_ROOT") or _instance_root()
-    return _compiled(str(path), instance_root or "")
+    try:
+        stamp = Path(path).stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    return _compiled(str(path), instance_root or "", stamp)
 
 
 def _instance_root() -> str:
