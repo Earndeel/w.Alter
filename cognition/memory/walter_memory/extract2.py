@@ -923,6 +923,24 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
     latency = int((time.perf_counter() - t0) * 1000)
     c = res["content"] or ""
     data = json.loads(c[c.find("{"):c.rfind("}") + 1])
+    return consolidate(source, thread_id, seg, data, res, known_rows=known_rows, known=known, context=context,
+                       latency=latency, prompt_hash=prompt_hash, budget=budget, backfill=backfill, generation=generation)
+
+
+def consolidate(source: str, thread_id: str, seg: list[dict], data: dict, res: dict, *, known_rows: list[dict],
+                known: dict, context: list[dict], latency: int | None, prompt_hash: str, budget: str = "recurring",
+                backfill: str | None = None, generation: str = "g1", defer: bool = False) -> dict:
+    """What one reading of `seg` (one conversation) gave → validated statements, reconciled with current knowledge and
+    written through the gate with the segment's coverage. Shared by the live/backfill call above and the historical
+    initialisation's block reading (initial.py: one call for many conversations, then this per conversation).
+    defer: the index, view invalidation and understanding marks are left to the caller (done once for a whole block);
+    the result then carries `changed` and `touched`."""
+    from . import knowledge
+    chan = channel(source)
+    staged = generation != "g1"
+    gens = ["g1", generation] if staged else ["g1"]
+    rc = knowledge.settings()
+    seg_class = privacy.strictest(*(m["privacy_class"] for m in seg))
     kept, rejected = [], []
     for raw in data.get("items") or []:
         if not isinstance(raw, dict):
@@ -1087,6 +1105,11 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
     out["segment_id"] = sid
     if staged:
         out["staged"] = gate.staged
+    if defer:
+        out["changed"] = sorted(set(gate.changed))
+        out["touched"] = sorted(named.get("touched") or []) if not staged else []
+        out["named"] = named if not staged else None
+        return out
     try:   # the index follows what changed (a later segment, another thread or the pilot finds it)
         from . import search
         search.reindex_derived(sorted(set(gate.changed)))
