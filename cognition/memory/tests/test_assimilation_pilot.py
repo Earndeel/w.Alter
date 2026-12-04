@@ -137,7 +137,7 @@ def test_the_history_is_read_in_the_background_slice_by_slice(monkeypatch):
                                 mk("message.received", "Un kit de semis de plantes aromatiques est une bonne idée.", old + timedelta(minutes=1))])["event_ids"]
     base = organic.settings()
     conf = {**base, "stages": {**base["stages"], "history": "active"},
-            "history": {**base["history"], "sources": ["chatgpt"], "events": 2, "workers": 1, "readers": []}}   # the one default reader
+            "history": {**base["history"], "order": "sources", "sources": ["chatgpt"], "events": 2, "workers": 1, "readers": []}}   # the one default reader
     monkeypatch.setattr(organic, "settings", lambda: conf)
     monkeypatch.setattr(quota, "background", lambda cfg=None, **k: {"ok": False, "reason": "rythme"})
     assert extract2.history_slice()["stopped"] == "pace"
@@ -250,7 +250,7 @@ def test_a_stricter_reader_of_the_history_never_gets_local_only_which_waits_for_
                                 mk("message.sent", "Mon numéro de dossier médical est le 4471", old + timedelta(minutes=1), "local_only")])["event_ids"]
     base = organic.settings()
     conf = {**base, "privacy": {**base["privacy"], "cloud_context": "local_only"}, "stages": {**base["stages"], "history": "active"},
-            "history": {**base["history"], "sources": ["chatgpt"], "events": 5, "workers": 1,
+            "history": {**base["history"], "order": "sources", "sources": ["chatgpt"], "events": 5, "workers": 1,
                         "readers": [{"name": "neon", "subscription": "google-ai-pro", "model": "gemini-test", "ceiling": "redacted_cloud"},
                                     {"name": "sol", "subscription": "openai-plus"}]}}
     monkeypatch.setattr(organic, "settings", lambda: conf)
