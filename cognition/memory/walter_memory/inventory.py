@@ -54,6 +54,9 @@ def view(q: dict) -> dict:
         hint = ra.get("achat_possible")
         if hint:
             bits.append(f"achat probable le {hint['date']} ({hint['montant']} {hint['devise']})")
+        order = ra.get("commande_possible")
+        if order:
+            bits.append(f"commande e-mail {order['expediteur']} ({', '.join(order['dates'][:2])})")
         line = " · ".join(str(b) for b in bits)
         if "Consommable" in tags and part == "wanted":
             consumables.append(line)
