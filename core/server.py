@@ -423,6 +423,33 @@ def memory_view(key: str = "", query: str = "", depth: str = "overview", max_tok
 
 
 @mcp.tool()
+def finance_query(merchant: str = "", category: str = "", text: str = "", since: str = "", until: str = "",
+                  nature: str = "", currency: str = "", min_amount: float | None = None,
+                  max_amount: float | None = None, group_by: str = "", limit: int = 30) -> str:
+    """Precise questions on the owner's bank transactions (today his Revolut statement 2018→), computed on the VM:
+    the statement itself never leaves it. Answer = totals per currency (spent_or_sent / received), optional groups
+    (group_by = month | year | category | merchant | currency | nature) and, only when a filter narrows the question,
+    the matching operations (date, amount, merchant as written, category, nature; newest first, at most 100).
+    Filters: merchant (words of its name, e.g. "netflix"), category (courses, transport, livraison de repas,
+    restaurants et cafés, abonnements et contenus, IA cloud et outils, achats en ligne, voyages et hébergement,
+    santé et pharmacie, bars et sorties, espèces, frais bancaires, non classé…), text (description or transfer
+    counterparty), since/until (YYYY-MM-DD), nature (achat, retrait, frais, remboursement, revenu, virement_sortant,
+    virement_entrant, cashback; interne/conversion for moves between his own accounts, otherwise excluded), currency
+    (EUR, THB, CAD…), min_amount/max_amount (absolute). Use it for « combien ai-je dépensé en … », « quand ai-je payé
+    … », « mes abonnements » (with memory_view key="finances" for the overview). A transfer between his own accounts
+    is never spending; a purchase does not prove he still owns the object."""
+    args = ["finances", "query", "--limit", str(max(0, min(int(limit), 100))), "--actor", "mcp"]
+    for flag, value in (("--merchant", merchant), ("--category", category), ("--text", text), ("--since", since),
+                        ("--until", until), ("--nature", nature), ("--currency", currency), ("--group-by", group_by)):
+        if value:
+            args += [flag, str(value)]
+    for flag, value in (("--min-amount", min_amount), ("--max-amount", max_amount)):
+        if value is not None:
+            args += [flag, str(value)]
+    return _walter_memory(*args, timeout=90)
+
+
+@mcp.tool()
 def person_lookup(name: str) -> str:
     """Kardex social card for a person (name, alias, handle or phone): their accounts across networks, relationship
     metrics with the owner (volume, who initiates, reply latencies, first/last contact), measured communication changes,
