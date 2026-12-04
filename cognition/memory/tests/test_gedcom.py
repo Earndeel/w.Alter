@@ -72,6 +72,11 @@ def test_kinship_is_named_from_the_owner_with_its_branch_and_generation():
     assert k["@I4@"]["generation"] == 2 and k["@I6@"]["generation"] == 0 and k["@I1@"]["branch"] is None
     assert gedcom.label("UUD", "M", "paternelle") == "oncle paternel"
     assert gedcom.label("UUU", "F", "maternelle") == "arrière-grand-mère maternelle"
+    assert gedcom.label("UUUD", "M", "paternelle") == "grand-oncle paternel"
+    assert gedcom.label("UUUDDD", "F", "maternelle") == "cousine issue de germain maternelle"
+    assert gedcom.label("UUUDD", "M", None) == "cousin germain d'un parent"
+    assert gedcom.label("UUUUDD", "F", None) == "cousine germaine d'un grand-parent"
+    assert gedcom.label("UUDDDD", "F", "maternelle") == "petit-enfant d'un cousin germain maternel"
 
 
 def test_the_family_record_has_one_section_per_person_and_says_kinship_is_not_closeness():
