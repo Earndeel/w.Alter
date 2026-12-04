@@ -185,6 +185,13 @@ def main(argv=None) -> None:
     mg.add_argument("--accept-change", metavar="FILE", help="record the new content of a baseline file (never run here)")
     dc = sub.add_parser("documents", help="the instance's curated records as knowledge (doc_section): sync, list")
     dc.add_argument("action", choices=["sync", "list", "register"]); dc.add_argument("--dry", action="store_true")
+    fi = sub.add_parser("finances", help="the owner's transactions answered on the VM: build (aggregates), query "
+                        "(filters → totals, groups, matching operations; never the whole statement)")
+    fi.add_argument("action", choices=["build", "query"]); fi.add_argument("--dry", action="store_true")
+    for f_ in ("merchant", "category", "text", "since", "until", "nature", "currency", "group-by", "actor"):
+        fi.add_argument("--" + f_, default="")
+    fi.add_argument("--min-amount", type=float); fi.add_argument("--max-amount", type=float)
+    fi.add_argument("--limit", type=int, default=30)
     ep = sub.add_parser("episodes", help="Episodes of runs (P4): build <run_id>, pending (catch-up), show <run_id>")
     ep.add_argument("action", choices=["build", "pending", "show"]); ep.add_argument("run_id", nargs="?", default="")
     ep.add_argument("--no-summary", action="store_true")
@@ -492,6 +499,13 @@ def main(argv=None) -> None:
         from . import documents
         res = (documents.sync(dry_run=a.dry) if a.action == "sync" else documents.register() or {"registered": True}
                if a.action == "register" else documents.listing())
+        print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
+    elif a.cmd == "finances":
+        from . import finances
+        res = (finances.build(dry_run=a.dry) if a.action == "build" else finances.query(
+            merchant=a.merchant, category=a.category, text=a.text, since=a.since, until=a.until, nature=a.nature,
+            currency=a.currency, min_amount=a.min_amount, max_amount=a.max_amount, group_by=a.group_by,
+            limit=a.limit, actor=a.actor or "cli"))
         print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
     elif a.cmd == "observations":
         from . import observations

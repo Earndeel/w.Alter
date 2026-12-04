@@ -18,6 +18,9 @@ write door (library or gateway). Privacy classes: `cloud_allowed`, `redacted_clo
   `next`); `event_id` for one event in full. Messages with files carry `attachments` (voice-note transcript,
   document text…).
 - `person_lookup(name)`: a person's card (identities, relationship, `thread_id` of their conversations).
+- `finance_query(merchant, category, text, since, until, nature, currency, group_by)`: the owner's bank transactions
+  answered on the VM — totals, groups (month, year, category, merchant) and the matching operations when a filter
+  narrows the question; never the whole statement. `memory_view(key="finances")` for the overview.
 - `memory_recall` / `memory_reflect`: synthesised facts / a sourced synthesis.
 - `memory_retain(content)`: record a durable fact, never a secret or a transient log.
 - `tasks_list(status, thread_id)`, `task_create(goal, entity_id | person, due_at, remind_at, draft, source)`,
