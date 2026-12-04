@@ -20,6 +20,24 @@ def strictest(*classes: str | None) -> str:
     return max((c for c in classes if c), key=ORDER.index, default="cloud_allowed")
 
 
+PERSONAL_ATTRIBUTES = ("genealogy", "contact")      # what an address book or a family tree says of someone
+
+
+def entity_class(entity_type: str | None, attributes: dict | None = None) -> str:
+    """The class of a registry entity, from what it is and what it carries (2026-12-04; an entity had none until then):
+    a person or place with a contact card or genealogy, a place, a physical object → local_only (personal life);
+    another person or a group → redacted_cloud (third parties, as their messages); the owner, projects, tools,
+    services, organisations, topics → cloud_allowed. Applied at the gate: a class only ever gets stricter."""
+    a = attributes or {}
+    if a.get("is_self"):
+        return "cloud_allowed"                    # the owner himself: his rules decide what is served
+    if any(k in a for k in PERSONAL_ATTRIBUTES) or entity_type in ("place", "object"):
+        return "local_only"
+    if entity_type in ("person", "group"):
+        return "redacted_cloud"
+    return "cloud_allowed"
+
+
 def tighten_derived_sources(processor='l3.conversation_summary', *, dry_run=True, backup_dir=None):
     """Tighten the class of derived items (and their search chunks) to the strictest class of their sources.
 
