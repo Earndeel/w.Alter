@@ -426,3 +426,12 @@ def test_the_retry_time_of_a_real_limit():
     e = RuntimeError("HTTP 429: usage limit")
     assert quota.until_for(e, now, reset=r) == r + timedelta(minutes=5)          # exhausted: after the reported reset
     assert quota.until_for(e, now, reset=False) == now + timedelta(minutes=15)    # a burst limit: a short retry
+    # a spent short window (Antigravity's QuotaExhausted, 04/12/2026): held until that window resets, not 15 min
+    s = datetime(2026, 11, 20, 2, 6, tzinfo=timezone.utc)
+    assert quota.SUBSCRIPTIONS["antigravity"] == "google-ai-pro"
+    assert quota._spent_until({"used_percent": 27, "resets_at": r.isoformat(),
+                               "session": {"used_percent": 100, "resets_at": s.isoformat()}}, now) == s
+    assert quota._spent_until({"used_percent": 100, "resets_at": r.isoformat(),
+                               "session": {"used_percent": 100, "resets_at": s.isoformat()}}, now) == r
+    assert quota._spent_until({"used_percent": 27, "resets_at": r.isoformat(),
+                               "session": {"used_percent": 40, "resets_at": s.isoformat()}}, now) is None
