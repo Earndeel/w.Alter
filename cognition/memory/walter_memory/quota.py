@@ -48,11 +48,11 @@ def _dt(v) -> datetime | None:
 
 def real_limit(exc: BaseException) -> bool:
     """True when the Router could not answer because of a provider's real limit, not for any other failure.
-    « every route failed » counts only when every attempt was a rate-limit refusal."""
+    « every route failed » counts only when every attempt was a rate-limit or spent-quota refusal."""
     text = str(exc)
     if "every route failed" in text:
         attempts = re.findall(r"[\w.-]+/[\w.:@-]+: (\w+)", text)
-        return bool(attempts) and all(a == "RateLimitError" for a in attempts)
+        return bool(attempts) and all(a in ("RateLimitError", "QuotaExhausted") for a in attempts)   # QuotaExhausted: Antigravity's spent window
     return bool(_LIMIT.search(text))
 
 
