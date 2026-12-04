@@ -820,7 +820,7 @@ def slice_brief(slice_id: str) -> dict:
     readable = privacy.allowed_classes("cloud_allowed")
     with connection() as conn:
         st = tranches.state(conn)
-        sl = next((x for x in st.get("slices") or [] if x["id"] == slice_id), None)
+        sl = tranches.resolve(st, slice_id)
         if not sl:
             raise ValueError(f"unknown slice {slice_id!r} (walter-memory tranches plan)")
         a, b = tranches.window(sl)
@@ -851,7 +851,7 @@ def slice_brief(slice_id: str) -> dict:
             proofs = [f"derived:{x}" for x in (p.get("items") or [])[:4]] + [f"event:{x}" for x in (p.get("events") or [])[:2]]
             plines.append(f"P{len(gmap)} [{p.get('kind')}{', ' + p['period'] if p.get('period') else ''}] {p['text']}"
                           + (f" — {p['detail'][:300]}" if p.get("detail") else "") + (f" (preuves : {', '.join(proofs)})" if proofs else ""))
-    done = [x for x in st.get("slices") or [] if x.get("understood") and x["id"] != slice_id]
+    done = [x for x in st.get("slices") or [] if x.get("understood") and x["id"] not in (sl.get("members") or [slice_id])]
     src = ", ".join(f"{k} {v['messages']} (lus {v['read']}" + (f", dont {v['local_only_left']} strictement locaux non lus" if v["local_only_left"] else "") + ")"
                     for k, v in cov["by_source"].items())
     lines = [f"Objet de l'enquête : la tranche {slice_id} de la vie de Monsieur — {sl['label']} "
