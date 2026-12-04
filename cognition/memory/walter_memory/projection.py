@@ -1117,6 +1117,12 @@ def read(q: dict) -> dict:
     if (q.get("key") or "").strip().lower() in ("questions", "questions:owner", "entretien", "interview", "entretien:owner", "interview:owner"):
         from . import understanding        # the questions to put to him in writing (03/12/2026; « entretien » kept as an alias)
         return understanding.interview_view(q)
+    k = (q.get("key") or "").strip().lower()
+    from . import finances, inventory           # the owner's objects and finances, computed from the registry (04/12)
+    if k in inventory.KEYS:
+        return inventory.view(q)
+    if k in finances.VIEW_KEYS:
+        return finances.view(q)
     if personal.kind_of(q.get("key") or ""):
         return personal.read(q)
     if relation.kind_of(q.get("key") or ""):          # person:<name or id> (lot P3)
