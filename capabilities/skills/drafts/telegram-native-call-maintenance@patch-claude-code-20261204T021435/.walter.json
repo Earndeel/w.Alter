@@ -1,0 +1,11 @@
+{
+ "base_sha": "f88ba2dbec93d07b2d6d754699fe4b615be0629a5a7360760652088881dbead1",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-04T02:14:35.891676+00:00",
+ "domain": "voice",
+ "kind": "patch",
+ "reason": "Le site public https://library.walter-ai.cloud a été supprimé le 2026-12-04 à la demande de Monsieur (Pages walter-library, Access, DNS retirés) : la bibliothèque est désormais l'onglet Modèles du Portal. Le lien dans la procédure pointait vers un site qui ne répond plus.",
+ "runtime": "claude-code",
+ "session_id": null,
+ "target": "telegram-native-call-maintenance"
+}
