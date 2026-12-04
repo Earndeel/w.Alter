@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 POSTE = "memory_extraction"      # the poste of Memory's costly work (extraction, cards, Kardex, plans)
 HOLD_KEY = "provider_hold"
+SESSION_FULL = 98.0             # a background slice never starts in a spent short window (5 h)
 RETRY_S = 900                    # a burst limit (or a limit without a known reset): ask again in 15 min
 RESET_MARGIN_S = 300             # an exhausted subscription: resume 5 min after the reset its provider reports
 SUBSCRIPTIONS = {"codex": "openai-plus"}   # route provider -> Walter Router subscription, for the reset time
@@ -169,4 +170,9 @@ def background(cfg: dict | None = None, now: datetime | None = None, meter: dict
     v = {"subscription": sub, "used_percent": float(used), "allowed_percent": allowed, "resets_at": reset.isoformat()}
     if float(used) >= allowed:
         return {"ok": False, **v, "reason": f"{sub} à {used:g} % (rythme de fond autorisé : {allowed:g} %)"}
+    ses = m.get("session") or {}                 # the short window (5 h): spent = no slice until it resets
+    s_reset = _dt(ses.get("resets_at"))
+    if ses.get("used_percent") is not None and float(ses["used_percent"]) >= SESSION_FULL and s_reset and s_reset > now:
+        return {"ok": False, **v, "session_resets_at": s_reset.isoformat(),
+                "reason": f"{sub} : fenêtre courte épuisée ({float(ses['used_percent']):g} %) jusqu'à {s_reset:%H:%M} UTC"}
     return {"ok": True, **v}
