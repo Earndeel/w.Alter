@@ -331,3 +331,53 @@ if __name__ == "__main__":
     import json
     import sys
     print(json.dumps(build(dry_run="--dry-run" in sys.argv), ensure_ascii=False, indent=1, default=str))
+
+
+VIEW_KEYS = ("finances", "finances:owner", "abonnements", "budget", "depenses", "dépenses")
+
+
+def view(q: dict) -> dict:
+    """memory_view key « finances » (abonnements, budget, dépenses): the financial picture computed above, never the raw
+    rows — coverage, the regular payments still running and those that stopped, the last months, where the money went
+    over the last twelve months, the latest foreign-currency spans."""
+    budget = int(q.get("max_tokens") or 2500) * 4
+    with connection() as conn:
+        items = conn.execute("""select item_id::text id, kind, content, attributes a, valid_from from core.derived_items
+                                where derived_by = %s and status = 'derived' order by valid_from""", (BUILDER,)).fetchall()
+    by = collections.defaultdict(list)
+    for i in items:
+        by[i["kind"]].append(i)
+    out = ["# Finances de Monsieur — ce que disent ses relevés (calculé sur la VM, sans modèle)"]
+    out += [i["content"] for i in by["finance_overview"]] + [""]
+    rec = sorted(by["finance_recurring"], key=lambda i: str(i["a"].get("last")), reverse=True)
+    active = [i for i in rec if i["a"].get("active")]
+    ended = [i for i in rec if not i["a"].get("active")][:12]
+    out.append(f"## Paiements réguliers en cours ({len(active)})")
+    out += [f"- {i['a']['label']} : ~{i['a']['typical']} {i['a']['currency']} ({i['a']['cadence']}), depuis le "
+            f"{str(i['a']['first'])[:10]}" for i in active] or ["- aucun"]
+    out.append("## Arrêtés récemment")
+    out += [f"- {i['a']['label']} : ~{i['a']['typical']} {i['a']['currency']} ({i['a']['cadence']}), "
+            f"{str(i['a']['first'])[:10]} → {str(i['a']['last'])[:10]}" for i in ended] or ["- aucun"]
+    out.append("## Derniers mois")
+    out += [f"- {i['content']}" for i in by["finance_month"][-6:]]
+    if by["finance_month"]:
+        last = by["finance_month"][-1]["valid_from"]
+        cut = last.replace(year=last.year - 1)
+        top = collections.Counter()
+        months = [i for i in by["finance_month"] if i["valid_from"] > cut]
+        for m in months:
+            for cur, d in (m["a"].get("by_currency") or {}).items():
+                for k, v in (d.get("top") or {}).items():
+                    top[(k, cur)] += v
+        out.append("## Où va l'argent (12 derniers mois, achats carte, principaux)")
+        out.append("- " + " ; ".join(f"{k} {round(v)} {cur}" for (k, cur), v in top.most_common(15)))
+    out.append("## Dernières périodes de dépenses en devise étrangère")
+    out += [f"- {i['content'].split(' (')[0]}" for i in by["finance_currency_period"][-6:]] or ["- aucune"]
+    out.append("")
+    out.append("Les lignes bancaires brutes restent sur la VM ; un achat ne prouve ni la possession actuelle ni la "
+               "présence sur place. Détail : memory_search (finance_month, finance_merchant, finance_purchase, "
+               "finance_counterparty).")
+    text = "\n".join(out)
+    return {"key": "finances", "depth": "state", "version": None, "content": text[:budget],
+            "built_at": datetime.now(timezone.utc), "watermark": None, "stale": False,
+            "sources": [i["id"] for i in active + by["finance_overview"]], "deeper": [], "at": None}

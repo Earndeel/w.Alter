@@ -270,6 +270,13 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
             if kin:
                 out += ["### Sa famille (arbre généalogique : parenté déclarée, ne dit rien de la proximité)"] + \
                        [f"- {entities.kin_line(f)}" for f in kin[:12]]
+        for vocab, mod in ((POSSESSION_WORDS, "inventory"), (MONEY_WORDS, "finances")):   # his objects / his money (04/12)
+            if words & vocab:
+                import importlib
+                v = importlib.import_module(f"walter_memory.{mod}").view({"max_tokens": max(budget, 300) // 2})
+                body = [l for l in v["content"].split("\n") if l.strip()]
+                out += ["### " + body[0].lstrip("# ")] + body[1:]
+                shown.append(f"view:{v['key']}")
         if words:                                  # the aspect he asks about, in depth (its own understanding), when there is one
             best, score = None, 0
             for r in conn.execute("""select view_key from views.view where view_key like 'entity:owner/%%' and status = 'active'
@@ -342,6 +349,11 @@ WHO = {"stated_owner": "dit par Monsieur", "stated_third_party": "dit par un tie
        "observed": "observé", "inferred": "déduit (hypothèse)"}
 
 
+POSSESSION_WORDS = {"inventaire", "possède", "possede", "possédé", "objets", "objet", "affaires", "matériel", "materiel",
+                    "consommables", "consommable", "racheter", "vêtements", "vetements", "chaussures", "équipement",
+                    "equipement", "possessions", "commandé", "acheter"}
+MONEY_WORDS = {"abonnements", "abonnement", "dépenses", "depenses", "dépense", "argent", "budget", "finances", "revolut",
+               "banque", "dépensé", "depense", "payé", "paye", "virements", "virement", "revenus", "salaire", "achats"}
 FAMILY_WORDS = {"famille", "familiale", "familial", "parents", "parent", "père", "mère", "frère", "frères", "sœur", "sœurs",
                 "soeur", "grand", "grands", "grand-mère", "grand-père", "oncle", "tante", "cousin", "cousine", "cousins",
                 "généalogie", "généalogique", "arbre", "origines", "ancêtres", "aïeux", "maman", "papa", "fils", "fille"}
