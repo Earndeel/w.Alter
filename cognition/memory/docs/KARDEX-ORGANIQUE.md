@@ -309,3 +309,11 @@ en dit (aucun lien déclaré au 03/12 → questions écrites).
 même mécanisme, elle n'est développée que pour les relations riches. Tables dormantes (aucune écriture depuis ≥ 16/11) :
 `kardex.claims/messages/relationships/contacts/evidence`, `user_model.*`, `legacy.*` — candidates au nettoyage phase 3+
 (go de Monsieur requis).
+
+**Documents officiels (03/12).** 360 candidats Drive (« 📂 Documents » + dossiers Médical/Parents/Perso/Pro/Identité/DTV
+de la sauvegarde du Mac), 254 distincts (md5), 241 fiches masquées dans `@instance/state/memory/officiels/<catégorie>/`
+(texte lu localement : pdftotext, tesseract fra+eng, export Docs ; octets effacés après lecture ; IBAN, MRZ, n° de
+sécurité sociale, téléphones, identifiants, toute suite de ≥ 9 chiffres et mots de passe masqués), source `officiels`
+de `documents.toml` (split file, local_only) : 240 `doc_section` (10 refusées par le détecteur de secrets). L'original
+Drive reste la source, référencé dans chaque fiche. Extraction des faits et réconciliation : par la lecture de fond,
+après ChatGPT, sur décision de Monsieur.
