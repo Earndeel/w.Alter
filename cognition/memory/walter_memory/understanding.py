@@ -24,6 +24,8 @@ a hypothesis is never shown as a fact, a suggestion of Walter never as a decisio
 """
 from __future__ import annotations
 
+import collections
+
 import json
 import logging
 import re
@@ -1504,6 +1506,7 @@ def interview(limit: int = 40) -> dict:
                                      and {OWNER_ABOUT} group by 1"""):
             years.setdefault(r["y"], {"y": r["y"], "wrote": 0, "read": 0})["known"] = r["n"]
         family = _interview_family(conn) if privacy.cloud_readable("local_only") else []
+        chapters = _interview_chapters(conn) if privacy.cloud_readable("local_only") else []
     periods = []
     for y in range(min(years, default=2026), max(years, default=2026) + 1):
         r = years.get(y, {"wrote": 0, "read": 0})
@@ -1514,7 +1517,43 @@ def interview(limit: int = 40) -> dict:
     order = {"tension": 0, "hypothèse": 1, "interprétation": 2}
     check.sort(key=lambda c: (order.get(c["kind"], 3), c["proofs"]))
     questions.sort(key=lambda x: not x["life"])
-    return {"known": known, "check": check[:limit], "questions": questions[:limit], "periods": periods, "family": family}
+    return {"known": known, "check": check[:limit], "questions": questions[:limit], "periods": periods, "family": family,
+            "chapters": chapters}
+
+
+CURRENCY_LAND = {"CAD": "Canada", "AUD": "Australie", "USD": "États-Unis ou zone dollar", "THB": "Thaïlande", "GBP": "Royaume-Uni",
+                 "CHF": "Suisse", "JPY": "Japon", "NZD": "Nouvelle-Zélande", "SGD": "Singapour", "HKD": "Hong Kong",
+                 "IDR": "Indonésie", "VND": "Viêt Nam", "MXN": "Mexique", "BRL": "Brésil", "MAD": "Maroc"}
+
+
+def _interview_chapters(conn) -> list[dict]:
+    """Chapters of his life his bank statement outlines (04/12): the years he lived in another currency than his usual
+    one, merged into spans — counts only, local reading. They say where money moved, not where or why he lived: each is a
+    question for him, never an assumption."""
+    rows = conn.execute("""select extract(year from occurred_at)::int y, payload->>'currency' cur, count(*) n
+                           from core.events where source = 'revolut' and payload->>'currency' is not null
+                           group by 1, 2""").fetchall()
+    if not rows:
+        return []
+    total = collections.Counter()
+    for r in rows:
+        total[r["cur"]] += r["n"]
+    home = total.most_common(1)[0][0]
+    years = collections.defaultdict(dict)
+    for r in rows:
+        if r["cur"] != home and r["n"] >= 30:
+            years[r["cur"]][r["y"]] = r["n"]
+    out = []
+    for cur, ys in years.items():
+        run = []
+        for y in sorted(ys) + [None]:
+            if run and (y is None or y != run[-1] + 1):
+                out.append({"currency": cur, "land": CURRENCY_LAND.get(cur, cur), "from": run[0], "to": run[-1],
+                            "operations": sum(ys[x] for x in run)})
+                run = []
+            if y is not None:
+                run.append(y)
+    return sorted(out, key=lambda c: c["from"])
 
 
 def _interview_family(conn) -> list[dict]:
@@ -1572,9 +1611,6 @@ def interview_view(q: dict) -> dict:
     practice = [x for x in d["questions"] if not x["life"]]
     lines += ["", "## Questions ouvertes sur sa vie (nées de ses données)"]
     lines += [f"- [{x['about']}] {x['question']}" for x in life] or ["- aucune"]
-    if practice:
-        lines += ["", "## En passant seulement (questions pratiques, après celles sur sa vie)"]
-        lines += [f"- [{x['about']}] {x['question']}" for x in practice[:6]]
     if d.get("family"):
         lines += ["", "## Sa famille (arbre généalogique : parenté déclarée, rien sur la proximité — lui demander qui compte et comment)"]
         # grouped (mission 04/12: no question per person): one per kind of unknown, close kin first
@@ -1593,6 +1629,13 @@ def interview_view(q: dict) -> dict:
             lines.append(f"- Homonymes possibles à confirmer ou écarter : {names(homonyms)}")
         if any(x.get("died") for x in d["family"]):
             lines.append("- Proches décédés dans l'arbre : en parler seulement s'il les évoque.")
+    if d.get("chapters"):
+        lines += ["", "## Chapitres que son relevé bancaire esquisse (sommes et devises seulement : où l'argent a circulé, "
+                      "pas où ni pourquoi il vivait — lui demander)"]
+        for c in d["chapters"]:
+            span = f"{c['from']}" if c["from"] == c["to"] else f"{c['from']}–{c['to']}"
+            lines.append(f"- {span} : {c['operations']} opérations en {c['currency']} ({c['land']}) — que se passait-il dans sa vie "
+                         f"alors : où vivait-il, pourquoi ce départ, avec qui, que faisait-il, qu'en retient-il ?")
     lines += ["", "## Années : ce que seules ses paroles peuvent dire"]
     first = min((p["year"] for p in d["periods"] if p["wrote"] or p["known"]), default=None)
     gaps = [p["year"] for p in d["periods"] if p["state"].startswith("aucune")]
@@ -1603,7 +1646,10 @@ def interview_view(q: dict) -> dict:
         lines.append(f"- Années sans aucune source depuis : {', '.join(map(str, gaps))}")
     if unread:
         lines.append(f"- Sources pas encore lues (ne pas demander, le rattrapage les lit) : {_years(unread)}")
+    if practice:      # last (04/12): his history, family and relations come first
+        lines += ["", "## En passant seulement (questions pratiques, après celles sur sa vie)"]
+        lines += [f"- [{x['about']}] {x['question']}" for x in practice[:6]]
     text = "\n".join(lines)
-    budget = int(q.get("max_tokens") or 1500) * 4
+    budget = int(q.get("max_tokens") or 2500) * 4
     return {"key": "questions", "depth": "state", "version": None, "content": text[:budget], "built_at": datetime.now(timezone.utc),
             "watermark": None, "stale": False, "sources": [k["key"] for k in d["known"]], "deeper": [], "at": None}
