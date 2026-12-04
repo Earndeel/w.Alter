@@ -43,7 +43,8 @@ DEFAULTS = {"model": "claude-opus-5-5", "effort": "high", "accounts": ["anthropi
             "grants": {"anthropic-pro": "claude-subscription", "anthropic-pro-2": "claude-subscription-2"},
             "dev_account": "anthropic-pro-2", "dev_quiet_min": 45, "ceiling": 80, "margin": 0, "session_max": 35, "timeout_s": 2700,
             "max_api_value_usd": 40, "first_evidence": 25, "renew_share": 0.25, "renew_min": 10, "max_points": 40,
-            "max_questions": 6, "per_day": 4, "verify": True, "verify_effort": "high"}
+            "max_questions": 6, "per_day": 4, "verify": True, "verify_effort": "high",
+            "cloud_ceiling": "redacted_cloud"}
 
 SYSTEM = """Tu es le Builder de W.Alter, ici en mission d'ENQUÊTE DE COMPRÉHENSION pour Walter Memory — pas de développement :
 tu n'as aucun outil d'écriture, de fichiers, de shell ni de web, et tu ne proposes aucune modification de code.
@@ -136,6 +137,16 @@ SCHEMA = {
 def settings() -> dict:
     from . import organic
     return {**DEFAULTS, **(organic.settings().get("investigation") or {})}
+
+
+def strict_reader() -> str:
+    """Everything an investigation reads (its brief, its tools, the proofs of its verification) leaves for Anthropic or
+    Google: the process and its MCP server read at most `cloud_ceiling` (default redacted_cloud), stricter than the
+    « oui tout » of the other cloud readers (Monsieur, 2026-12-04: « les données local_only ne doivent pas être
+    transmises à Claude ou Gemini »; only what the VM computed from them, e.g. bank balances, may go)."""
+    c = settings()["cloud_ceiling"]
+    os.environ["WALTER_CLOUD_CEILING"] = c
+    return c
 
 
 # ---------------------------------------------------------------- the brief: what the Builder is given to start from
@@ -293,7 +304,8 @@ def session(prompt: str, system: str, *, schema: dict | None, tools: bool, accou
     try:
         core = _core()
         mcp = {"mcpServers": {"walter": {"type": "stdio", "command": str(core / "venv" / "bin" / "python"),
-                                         "args": [str(core / "server.py")], "env": {"WALTER_CLIENT_TAG": CLIENT_TAG}}}}
+                                         "args": [str(core / "server.py")], "env": {"WALTER_CLIENT_TAG": CLIENT_TAG,
+                                                 "WALTER_CLOUD_CEILING": strict_reader()}}}}
         (Path(tmp.name) / "mcp.json").write_text(json.dumps(mcp))
         cmd = [_cli(), "-p", "--model", model, "--effort", effort, "--system-prompt", system, "--output-format", "stream-json",
                "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config",
@@ -357,6 +369,151 @@ def session(prompt: str, system: str, *, schema: dict | None, tools: bool, accou
             answer = None
     if result and result.get("is_error"):
         err = err or str(result.get("result") or result.get("subtype"))[:300]
+    return {"result": result, "trace": trace, "meta": meta, "answer": answer, "error": err}
+
+
+# ---------------------------------------------------------------- the same session on Google AI Pro (Antigravity CLI)
+AGY_FORGET = ("conversation_summaries.db", "conversation_summaries.db-wal", "conversation_summaries.db-shm",
+              "jetbox_summaries_proto.pb", "cache/last_conversations.json")
+
+
+def _agy_paths() -> tuple[str, Path, Path]:
+    """The official Antigravity CLI the Router installed, and the investigations' own home: its MCP config holds only
+    Walter's read-only tools (client builder-understanding, never local_only), its CLI state is the Router's (a link:
+    the CLI reads its own sign-in, Walter never reads or copies the token)."""
+    r = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, timeout=30)
+    inst = Path((r.stdout or "").strip())
+    cli = inst / "state" / "router" / "antigravity" / "bin" / "agy"
+    home = inst / "state" / "memory" / "investigation" / "agy-home"
+    state = home / ".gemini" / "antigravity-cli"
+    if not cli.exists() or not state.exists():
+        raise RuntimeError("Antigravity introuvable (CLI ou connexion du Router)")
+    return str(cli), home, state
+
+
+def _agy_mcp(home: Path) -> None:
+    cfg = home / ".gemini" / "config" / "mcp_config.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    core = _core()
+    cfg.write_text(json.dumps({"mcpServers": {"walter": {
+        "command": str(core / "venv" / "bin" / "python"), "args": [str(core / "server.py")],
+        "env": {"WALTER_CLIENT_TAG": CLIENT_TAG, "WALTER_CLOUD_CEILING": strict_reader(), "HOME": os.environ.get("HOME", "/root"),
+                "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}}}))
+    cfg.chmod(0o600)
+
+
+def _agy_forget(state: Path, conversation: str | None) -> None:
+    """What the CLI kept of the session (its conversation, its notes) is deleted: nothing it read stays on disk."""
+    import fcntl
+    import shutil
+    if conversation and re.fullmatch(r"[0-9a-f-]{36}", conversation):
+        for q in (state / "conversations" / f"{conversation}.db", state / "annotations" / f"{conversation}.pbtxt",
+                  state / "presence" / f"{conversation}.lock"):
+            q.unlink(missing_ok=True)
+        shutil.rmtree(state / "brain" / conversation, ignore_errors=True)
+    lock = open(state / ".walter-calls.lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return
+    try:
+        for name in AGY_FORGET:
+            (state / name).unlink(missing_ok=True)
+        for sub in ("implicit", "conversations", "brain", "annotations", "presence"):
+            for q in (state / sub).glob("*"):
+                shutil.rmtree(q, ignore_errors=True) if q.is_dir() else q.unlink(missing_ok=True)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def agy_usage() -> dict:
+    """The Google AI Pro meter as the CLI prints it: {family: {window: remaining %}}."""
+    cli, home, _ = _agy_paths()
+    out = {}
+    with tempfile.TemporaryDirectory(prefix="walter-agy-") as wd:
+        r = subprocess.run([cli, "usage"], capture_output=True, text=True, timeout=90, cwd=wd,
+                           env={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+    for line in (r.stdout or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[2].rstrip("%").replace(".", "").isdigit():
+            out.setdefault(parts[0], {})[parts[1].replace(" Limit Remaining", "").lower()] = float(parts[2].rstrip("%"))
+    return out
+
+
+def session_agy(prompt: str, system: str, *, schema: dict | None, tools: bool, model: str, timeout: float | None = None) -> dict:
+    """The same session through the official Antigravity CLI (Google AI Pro: Gemini 4, and Claude in its own quota):
+    print mode, sandboxed, every built-in tool family refused, Walter's read-only tools allowed one by one (walter_call
+    refused), the prompt on stdin. → {result, trace, meta, answer, error} like session()."""
+    cfg = settings()
+    cli, home, state = _agy_paths()
+    if tools:
+        _agy_mcp(home)
+    allow = [f"mcp(walter/{t})" for t in READ_TOOLS] if tools else []
+    rules = {"permissions": {"allow": allow, "deny": ["mcp(walter/walter_call)", *([] if tools else ["mcp(*)"]), "read_file(*)",
+                                                      "write_file(*)", "read_url(*)", "execute_url(*)", "command(*)", "unsandboxed(*)"]}}
+    limit = int(timeout or cfg["timeout_s"])
+    cmd = [cli, "--input-format", "stream-json", "--output-format", "stream-json", "--model", model, "--sandbox",
+           "--disable-slash-commands", "--settings", json.dumps(rules), "--print-timeout", f"{limit}s"]
+    if schema:
+        cmd += ["--json-schema", json.dumps(schema, ensure_ascii=False)]
+    cmd += ["-p="]
+    started, trace, result, err, conv = time.monotonic(), [], None, None, None
+    usage = {"input": 0, "cache_read": 0, "output": 0, "thinking": 0}
+    wd = tempfile.mkdtemp(prefix="walter-investigation-")
+    import fcntl
+    import shutil
+    lock = open(state / ".walter-calls.lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    try:
+        proc = subprocess.Popen(cmd, env={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, cwd=wd,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        proc.stdin.write(json.dumps({"event": "user", "message": {"content": f"{system}\n\n{prompt}"}}) + "\n")
+        proc.stdin.close()
+        deadline = time.monotonic() + limit + 60
+        try:
+            for line in proc.stdout:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("investigation trop longue")
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                body = ev.get("step_update") or ev.get("result") or {}
+                conv = body.get("conversation_id") or conv
+                if ev.get("event") == "result":
+                    result = ev["result"]
+                elif body.get("step_type") == "tool" and body.get("state") == "DONE":
+                    trace.append({"tool": str(body.get("tool_name") or body.get("name") or "outil")})
+            proc.wait(timeout=60)
+        except (TimeoutError, subprocess.TimeoutExpired) as e:
+            os.killpg(proc.pid, signal.SIGKILL)
+            err = str(e)
+        if result is None and not err:
+            err = ((proc.stderr.read() if proc.stderr else "") or "aucun résultat")[-300:]
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+        shutil.rmtree(wd, ignore_errors=True)
+        _agy_forget(state, conv)
+    u = (result or {}).get("usage") or {}
+    usage = {"input": int(u.get("input_tokens") or 0), "cache_read": int(u.get("cache_read_tokens") or 0),
+             "output": int(u.get("output_tokens") or 0), "thinking": int(u.get("thinking_tokens") or 0)}
+    meta = {"at": datetime.now(timezone.utc).isoformat(), "model": model, "account": "google-ai-pro", "engine": "antigravity",
+            "mode": "agentic" if tools else "direct", "seconds": round(time.monotonic() - started),
+            "turns": (result or {}).get("num_turns"), "tools_used": len(trace), "tokens": usage, "subscription": True}
+    answer = (result or {}).get("structured_output")
+    if answer is None and result and isinstance(result.get("response"), str):
+        t = result["response"].strip()
+        t = t[t.find("{"):t.rfind("}") + 1] if "{" in t else t
+        try:
+            answer = json.loads(t)
+        except ValueError:
+            answer = None
+    if result and result.get("status") != "SUCCESS":
+        err = err or str(result.get("error") or result.get("status"))[:300]
     return {"result": result, "trace": trace, "meta": meta, "answer": answer, "error": err}
 
 
