@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from . import events, ingestion, objects, purge, types
@@ -114,6 +115,18 @@ def main(argv=None) -> None:
     cs.add_argument("action", choices=["list", "show", "understand", "tick", "expire"]); cs.add_argument("key", nargs="?")
     cs.add_argument("--depth", default="overview"); cs.add_argument("--force", action="store_true")
     cs.add_argument("--dry", action="store_true"); cs.add_argument("--tag", default=None)
+    iv = sub.add_parser("investigate", help="Builder investigations of understanding (investigate.py): brief <key> (what it starts "
+                        "from), run <key> (one now, read-only, Opus on the owner's subscription), consider <key>, due (run the "
+                        "most important queued one if capacity allows), status")
+    iv.add_argument("action", choices=["brief", "run", "verify", "consider", "candidates", "due", "status"]); iv.add_argument("key", nargs="?")
+    iv.add_argument("--answer-file", help="verify: a saved investigation (run --out) to verify against its proofs and store")
+    iv.add_argument("--base-version", type=int, help="verify: the understanding version that investigation started from")
+    iv.add_argument("--account"); iv.add_argument("--model"); iv.add_argument("--effort")
+    iv.add_argument("--direct", choices=["sol", "opus"], help="comparison: the routine understanding's input answered in one "
+                    "call by the routine model (sol) or by Opus on the subscription (opus); not stored")
+    iv.add_argument("--no-store", action="store_true"); iv.add_argument("--probe", action="store_true")
+    iv.add_argument("--out", help="also write the full result (answer, trace, meta) to this JSON file (0600)")
+    iv.add_argument("--dry", action="store_true")
     gn = sub.add_parser("generations", help="memory generations g0 (pre-V1) / g1 (V1): status, preview, switch, rollback")
     gn.add_argument("action", choices=["status", "preview", "switch", "rollback"]); gn.add_argument("--query", action="append")
     gn.add_argument("--to", default="g1"); gn.add_argument("--confirm", action="store_true"); gn.add_argument("--note", default="")
@@ -414,6 +427,33 @@ def main(argv=None) -> None:
         else:
             r = views.read({"depth": a.depth, "key": a.key, "shadow": True, "privacy": "local_only", "max_tokens": 6000})
             print(r.get("content") or r)
+    elif a.cmd == "investigate":
+        from . import investigate
+        if a.action in ("brief", "run", "verify", "consider") and not a.key:
+            p.error(f"investigate {a.action} needs a key")
+        if a.action == "brief":
+            print(investigate.brief(a.key)["text"])
+        elif a.action == "run":
+            r = investigate.direct(a.key, engine=a.direct, account=a.account, model=a.model, effort=a.effort, probe=a.probe) \
+                if a.direct else investigate.run(a.key, account=a.account, model=a.model, effort=a.effort, store=not a.no_store,
+                                                 probe=a.probe)
+            if a.out:
+                fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    json.dump(r, f, ensure_ascii=False, indent=1, default=str)
+            _print({k: v for k, v in r.items() if k not in ("answer", "trace")})
+        elif a.action == "verify":
+            if not (a.answer_file and a.base_version):
+                p.error("investigate verify needs --answer-file and --base-version")
+            _print(investigate.reverify(a.key, a.answer_file, base_version=a.base_version, account=a.account))
+        elif a.action == "consider":
+            _print(investigate.consider(a.key, reason="requested"))
+        elif a.action == "candidates":
+            _print(investigate.candidates())
+        elif a.action == "due":
+            _print(investigate.run_due(dry=a.dry))
+        else:
+            _print(investigate.status())
     elif a.cmd == "generations":
         from . import generations
         if a.action == "status":

@@ -456,6 +456,11 @@ OWNER_OLDER = ("identity", "life_pattern", "location_pattern", "stable_preferenc
                "relationship_pattern", "communication_style", "goal", "boundary")
 REWRITE_MIN = 12                        # new pieces of evidence at least, for a full rewriting
 POINT_KINDS = ("fait", "régularité", "évolution", "interprétation", "tension", "hypothèse")
+# A connection a point makes (Builder investigations, owner 04/12/2026: « distingue les relations factuelles, les associations,
+# les régularités, les interprétations et les hypothèses causales » ; a link says why it exists, what it explains, how well
+# founded it is, and rests on its own proofs — « une connexion ne doit pas être créée parce qu'elle paraît séduisante »).
+NATURES = ("relation factuelle", "association", "régularité", "interprétation", "hypothèse causale")
+BASES = ("solide", "partielle", "fragile")
 DURATIONS = ("durable", "récurrent", "tendance", "état", "ponctuel", "contextuel")
 STALE_PROPOSAL = timedelta(days=14)     # a proposal of Walter left without a word of Monsieur for so long is not pending any more
 MIN_DECIDED = 0.5
@@ -920,18 +925,19 @@ def split(key: str) -> tuple[str, str]:
     return use, target
 
 
-def current(conn, key: str) -> dict | None:
-    """The understanding in force of a key: {version, points, open_questions, at, watermark, stale, title, epistemic…}."""
+def current(conn, key: str, version: int | None = None) -> dict | None:
+    """The understanding in force of a key: {version, points, open_questions, at, watermark, stale, title, epistemic…};
+    `version`: the latest one up to that version (what an answer written against an earlier state was written against)."""
     r = conn.execute("""select v.version, v.source_refs, v.built_at, v.watermark, v.stale_since, v.inputs_hash, w.title, w.privacy_class,
                                w.attributes, w.status
                         from views.view w join lateral (select * from views.version x where x.view_key = w.view_key
-                          and x.depth = 'overview' order by version desc limit 1) v on true
-                        where w.view_key = %s and w.generation = 'g1'""", (key,)).fetchone()
+                          and x.depth = 'overview' and (%s::int is null or x.version <= %s::int) order by version desc limit 1) v on true
+                        where w.view_key = %s and w.generation = 'g1'""", (version, version, key)).fetchone()
     if not r or r["status"] == "retired":
         return None
     s = r["source_refs"] or {}
     return {"version": r["version"], "points": s.get("points") or [], "open_questions": s.get("open_questions") or [],
-            "asked": s.get("asked") or {}, "question_refs": s.get("question_refs") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
+            "asked": s.get("asked") or {}, "question_refs": s.get("question_refs") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "by": s.get("by"), "investigated": s.get("investigated"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
             "hash": r["inputs_hash"], "title": r["title"], "cls": r["privacy_class"], "attributes": r["attributes"] or {}}
 
 
@@ -1138,6 +1144,9 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
     if not (s["due"] or force or s.get("ask")) or solid < min(use.first, 3):
         return {"status": "not_due", **s}
     rewrite = _rewrite(prev, ev)
+    investigated = bool(prev and prev.get("investigated"))
+    if rewrite and investigated:    # a Builder investigation is never rewritten by a routine call: revised point by point,
+        rewrite = False             # and whether it deserves a new investigation is weighed (investigate.consider)
     refs, text = _render(use, title, ev, prev, ents, rewrite)
     cls = privacy.strictest("cloud_allowed", *(r["cls"] for r in ev))
     if dry_run:
@@ -1189,6 +1198,12 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
     points, given_up, dropped = _checked(use, data, refs, prev, rewrite)
     if not points:
         return {"status": "no_points", "dropped": dropped, **s}
+    if investigated:
+        try:
+            from . import investigate
+            investigate.consider(key, reason="revised")
+        except Exception:  # noqa: BLE001 — weighing a later investigation never blocks the routine revision
+            pass
     return _store(key, use, title, target, points, given_up, data, refs, ev, cls, got.get("model"), prev, seen, tag,
                   _entity_links(data, refs, ents) if use.links else [], rewrite) | {"rewrite": rewrite, "dropped": dropped, "reused": reused,
                                                                                     "asked_more": len(extra), **s}
@@ -1286,7 +1301,7 @@ def _worth(key, use, title, prev, ev, gone, cls, budget, decide, *, only_questio
     return got["choice"] if (got.get("confidence") or 0) >= MIN_DECIDED else "none" if only_questions else "deepen"
 
 
-def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool = False) -> tuple[list[dict], list[dict], int]:
+def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool = False, *, max_points: int = MAX_POINTS) -> tuple[list[dict], list[dict], int]:
     """The points whose proofs are real; a previous point neither revised nor given up stays while its proofs hold."""
     points, dropped, used = [], 0, set()
     for p in data.get("points") or []:
@@ -1322,6 +1337,9 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
         extra = {**({"detail": " ".join(p["detail"].split())[:1200]} if isinstance(p.get("detail"), str) and p["detail"].strip() else {}),
                  **({"duration": p["duration"]} if p.get("duration") in DURATIONS else {}),
                  **({"aspect": " ".join(p["aspect"].split())[:40].lower()} if isinstance(p.get("aspect"), str) and p["aspect"].strip() else {})}
+        conns = _connections(p.get("connects"), refs) or ((old or {}).get("connects") if old else None)
+        if conns:
+            extra["connects"] = conns
         points.append({"text": " ".join(p["text"].split())[:300], "kind": kind if solid else "hypothèse", **({} if solid else {"clues_only": True}), **extra,
                        "items": sorted(items), "events": sorted(events_)[:20], "latest": max(dates) if dates else None,
                        "since": (old or {}).get("since") or datetime.now(timezone.utc).date().isoformat(),
@@ -1335,7 +1353,7 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
             used.add(g["id"])
             given_up.append({"text": refs[g["id"]]["point"]["text"], "why": str(g.get("why") or "")[:200], **({} if proven else {"minor": True})})
     for k, r in refs.items():
-        if "point" in r and k not in used and r["point"].get("items") and len(points) < MAX_POINTS:
+        if "point" in r and k not in used and r["point"].get("items") and len(points) < max_points:
             points.append({**r["point"], "change": "kept"})
     if rewrite and points:          # a point's ancestor: the former point it shares most proofs with
         proofs = lambda p: {*(p.get("items") or []), *(p.get("events") or [])}
@@ -1346,7 +1364,35 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
         for o in prev["points"]:
             if not any(proofs(o) & proofs(p) for p in points):
                 given_up.append({"text": o["text"], "why": "non repris à la réécriture", "minor": True})
-    return points[:MAX_POINTS], given_up, dropped
+    return points[:max_points], given_up, dropped
+
+
+def _connections(raw, refs: dict) -> list[dict]:
+    """A point's connections whose own proofs are real: {to, label, nature, why, explains, basis, items, events}. `to` was
+    resolved by the caller into a readable label (refs["@to"]); a connection without a proof, a nature or a reason is dropped."""
+    out = []
+    for c in raw if isinstance(raw, list) else []:
+        if not isinstance(c, dict) or c.get("nature") not in NATURES or not str(c.get("why") or "").strip():
+            continue
+        target = (refs.get("@to") or {}).get(str(c.get("to") or ""))
+        if not target:
+            continue
+        items, events_ = set(), set()
+        for x in c.get("refs") or []:
+            r = refs.get(x) if isinstance(x, str) else None
+            if not r or "point" in r or "question" in r or r.get("clue"):
+                continue
+            if r["ref"] == "derived":
+                items.add(r["id"])
+            events_ |= set(r["events"][:3])
+        if not items and not events_:
+            continue
+        out.append({"to": target["to"], "label": target["label"][:160], "nature": c["nature"],
+                    "why": " ".join(str(c["why"]).split())[:400],
+                    **({"explains": " ".join(str(c["explains"]).split())[:300]} if str(c.get("explains") or "").strip() else {}),
+                    "basis": c.get("basis") if c.get("basis") in BASES else "fragile",
+                    "items": sorted(items), "events": sorted(events_)[:10]})
+    return out[:6]
 
 
 def _entity_links(data: dict, refs: dict, ents: list[dict]) -> list[dict]:
@@ -1366,11 +1412,12 @@ def _entity_links(data: dict, refs: dict, ents: list[dict]) -> list[dict]:
     return out
 
 
-def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model, prev, seen, tag, links, rewrite=False) -> dict:
+def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model, prev, seen, tag, links, rewrite=False, *,
+           decided_by: str = "model:memory_extraction", by: str | None = None, extra: dict | None = None, max_questions: int = 3) -> dict:
     """The new version of the understanding, through the write gate: recorded, its former version kept, undone by
     knowledge.revert. Its evidence is indexed, so a proof that falls makes it stale."""
     from . import entities, privacy
-    items = sorted({i for p in points for i in p["items"]})
+    items = sorted({i for p in points for i in [*p["items"], *(x for c in p.get("connects") or [] for x in c["items"])]})
     now = datetime.now(timezone.utc)
     base, aspect = facet(target)
     ids = [] if base == "owner" else base.split("+")
@@ -1378,7 +1425,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     for q in data.get("open_questions") or []:     # a question rests on evidence, like a point: without any, none
         on = [refs[x]["id"] for x in (q.get("refs") or [] if isinstance(q, dict) else []) if isinstance(x, str) and refs.get(x, {}).get("id")]
         if on and isinstance(q.get("text"), str) and q["text"].strip():
-            qs.append(q["text"].strip()[:200])
+            qs.append(q["text"].strip()[:300])
             qrefs[qs[-1]] = sorted(set(on))[:6]
     answered, today = [], now.date().isoformat()
     for a in data.get("answered") or []:           # an answer needs a proof, like a point
@@ -1387,7 +1434,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
         if x and "question" in x and proofs:
             answered.append({"question": x["question"], "answer": str(a.get("answer") or "")[:300], "items": proofs[:6], "at": today})
     done = {a["question"] for a in answered}
-    qs = [q for q in dict.fromkeys(qs) if q not in done][:3]
+    qs = [q for q in dict.fromkeys(qs) if q not in done][:max_questions]
     before = list((prev or {}).get("open_questions") or [])
     dropped_q = [q for q in before if q not in qs and q not in done]
     asked = {q: ((prev or {}).get("asked") or {}).get(q) or (prev["at"].date().isoformat() if prev and q in before else today) for q in qs}
@@ -1396,11 +1443,16 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     index = f"{title} — {head[:160]}"
     overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {len(ev)} preuves lues)\n" + "\n".join(
         f"- " + (f"({p['aspect']}) " if p.get("aspect") else "") + f"{p['text']} [{p['kind']}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
-        + (f", jusqu'au {p['latest']}" if p["latest"] else "") + "]" for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "")
+        + (f", jusqu'au {p['latest']}" if p["latest"] else "") + "]"
+        + "".join(f"\n    ↔ {c['label']} ({c['nature']}, fondement {c['basis']}) : {c['why']}" + (f" — éclaire : {c['explains']}" if c.get("explains") else "")
+                  for c in p.get("connects") or []) for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "") + (
+        "\nEncore à assimiler : " + " ; ".join(g["text"] for g in (extra or {}).get("gaps") or []) if (extra or {}).get("gaps") else "")
     by_id = {r["id"]: r for r in ev}
     details = f"# {title} : preuves\n" + "\n".join(
         f"- {p['text']}\n" + (f"    {p['detail']}\n" if p.get("detail") else "") + "\n".join(f"    · derived:{i}" + (f" [{by_id[i]['at']:%d/%m/%Y} · {by_id[i]['who']}] {by_id[i]['text'][:200]}"
-                                                               if i in by_id else "") for i in p["items"][:6]) for p in points)
+                                                               if i in by_id else "") for i in p["items"][:6])
+        + "".join(f"\n    ↔ {c['label']} [{c['nature']}, {c['basis']}] {c['why']}" + "".join(f"\n      · derived:{i}" for i in c["items"][:4])
+                  for c in p.get("connects") or []) for p in points)
     synthesis = f"# {title} : ce qui a changé ({now:%d/%m/%Y})\n" + ("\n".join(
         [f"- {'nouveau' if p['change'] == 'new' else 'révisé'} : {p['text']}" for p in points if p["change"] != "kept"]
         + [f"- abandonné : {g['text']} ({g['why']})" for g in given_up]
@@ -1420,9 +1472,12 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
                                {"index": index, "overview": overview, "synthesis": synthesis, "details": details},
                                refs={"points": points, "open_questions": qs, "asked": asked, "question_refs": qrefs, "answered": answered, "questions_dropped": dropped_q,
                                      "given_up": given_up, "evidence": len(ev), "items": items, "rules": VERSION if rewrite or not prev else prev["rules"],
-                                     "written": now.isoformat() if rewrite or not prev else prev["written"] or prev["at"].isoformat()},
+                                     "written": now.isoformat() if rewrite or not prev else prev["written"] or prev["at"].isoformat(),
+                                     **({"by": by} if by else {}),
+                                     **({"investigated": prev["investigated"]} if prev and prev.get("investigated") else {}),
+                                     **(extra or {})},
                                watermark=seen, model=model, builder=BUILDER,
-                               evidence=[("derived", i) for i in items], decided_by="model:memory_extraction",
+                               evidence=[("derived", i) for i in items], decided_by=decided_by,
                                reason=f"{sum(p['change'] == 'new' for p in points)} nouveaux, "
                                       f"{sum(p['change'] == 'revised' for p in points)} révisés, {len(given_up)} abandonnés")
         n = 0
