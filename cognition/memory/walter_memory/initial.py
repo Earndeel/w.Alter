@@ -466,21 +466,27 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
         fill()
         return dict(stats)
 
+    done_blocks = Counter()
+    attempts = Counter()
+    reserved = [0]
+
     def take(reader):
+        """The next block this reader may see, reserved under the lock so max_blocks is never overrun."""
         allowed = set(privacy.allowed_classes(reader["ceiling"])) if reader.get("ceiling") in privacy.ORDER else None
         with qlock:
+            if max_blocks and reserved[0] >= max_blocks:
+                return None
             while True:
                 for i, (s, b) in enumerate(queue):
                     if allowed is None or all(m["privacy_class"] in allowed for c in b for m in c["msgs"]):
+                        reserved[0] += 1
                         return queue.pop(i)
                 if not fill():
                     return None
 
-    done_blocks = Counter()
-
     def work(reader):
         name = reader["name"]
-        while not max_blocks or sum(done_blocks.values()) < max_blocks:
+        while True:
             ok, why, lasting = _reader_ok(reader)
             if not ok:
                 _note({"readers": {name: f"en pause : {why}"}})
@@ -500,8 +506,15 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
             if r.get("error"):
                 stats["errors"] += 1
                 _note({"errors": 1, "last_error": {"reader": name, "slice": s["id"], "error": r["error"]}})
+                key = (s["id"], str(b[0]["msgs"][0]["event_id"]))
+                attempts[key] += 1
                 with qlock:
-                    queue.insert(0, (s, b))      # never lost: the next reader with room takes it again
+                    reserved[0] -= 1
+                    if attempts[key] < 3:
+                        queue.insert(0, (s, b))  # never lost: the next reader with room takes it again
+                    else:                        # left unread (never marked covered), named in the state
+                        stats["blocks_left_unread"] += 1
+                        _note({"unread_blocks": 1})
                 if "QuotaExhausted" in r["error"] or "every route failed" in r["error"] or "Waiting" in r["error"] \
                         or "limite" in r["error"]:
                     time.sleep(60)
