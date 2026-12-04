@@ -327,6 +327,14 @@ def state(key_or_id: str, *, at: datetime | str | None = None, max_privacy: str 
                                  (e["kardex_contact_id"],)).fetchall()
         else:
             dates = []
+        # the owner's address book (connectors/contacts.py → attributes.contact): what his card on this person says
+        book = (conn.execute("select attributes->'contact' c from core.entities where entity_id = %s", (eid,)).fetchone()
+                or {}).get("c") or {}
+        bd = book.get("birthday")
+        if bd and not any(d["kind"] == "birthday" for d in dates):
+            from datetime import date as _date
+            dates = [*dates, {"kind": "birthday", "text": None, "is_recurring": True,
+                              "event_date": _date(bd.get("year") or 2000, bd["month"], bd["day"])}]
         claims = _claims(conn, e["kardex_contact_id"], audience, at, cloud)
         items = _items(conn, eid, at, allowed, cloud)
     # Kardex loops/actions/dates have no privacy class: screened like claims for a cloud reader
@@ -345,7 +353,7 @@ def state(key_or_id: str, *, at: datetime | str | None = None, max_privacy: str 
                 "episodes_withheld": sum(x["privacy_class"] not in allowed for x in eps)}
     follow = _follow_up(loops, items["plans"], dates, convs, now)
     out = {"key": f"person:{eid}", "name": e["canonical_name"], "entity_id": eid, "at": at, "now": now,
-           "allowed": allowed, "identity": {"networks": sorted(e["networks"] or []), "card": card,
+           "allowed": allowed, "identity": {"networks": sorted(e["networks"] or []), "card": card, "book": book,
                                             "kardex": e["kardex_contact_id"] is not None},
            "claims": claims, "items": items, "loops": loops, "dates": dates, "baselines": base,
            "deviations": [dict(d) for d in devs], "recent": recent, "contexts": contexts, "follow_up": follow,
@@ -426,6 +434,15 @@ def blocks(s: dict) -> dict:
               if card.get(k)]
     if fields:
         il.append((f"- fiche Kardex : {P._short(' ; '.join(str(f) for f in fields), 200)}", None))
+    book = idt.get("book") or {}
+    bits = [f"anniversaire {book['birthday']['day']:02d}/{book['birthday']['month']:02d}"
+            + (f" {book['birthday']['year']}" if book["birthday"].get("year") else "")] if book.get("birthday") else []
+    bits += [f"surnom {book['nickname']}"] if book.get("nickname") else []
+    bits += [", ".join(x for x in (book.get("job"), book.get("organization")) if x)] if book.get("job") or book.get("organization") else []
+    bits += [", ".join(x for x in (book.get("city"), book.get("country")) if x)] if book.get("city") or book.get("country") else []
+    bits += [f"{r['name']} ({r['label']})" if r.get("label") else r["name"] for r in book.get("relations") or []]
+    if bits:
+        il.append((f"- carnet d'adresses de Monsieur : {P._short(' ; '.join(bits), 200)}", None))
     # the relation by who says it: confirmed, his own word, data, the person's word, hypotheses
     rank = {"confirmé par Monsieur": 0, "dit par Monsieur": 1, "vérifié par les données": 2, "source publique": 3,
             "observé dans les échanges": 4, "dit par la personne": 5, "rapporté par W.Alter": 6,
