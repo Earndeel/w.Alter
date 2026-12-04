@@ -420,6 +420,13 @@ def test_only_a_real_provider_refusal_counts_as_a_limit():
                                              "['codex/gpt-6-1-terra: RateLimitError', 'kie/gpt-6-1-terra: Timeout']}"))
     assert quota.real_limit(RuntimeError("HTTP 502: {'message': 'every route failed', 'attempts': "
                                          "['antigravity/gemini-4-neon: QuotaExhausted']}"))   # his Google window spent
+    now = datetime(2026, 12, 4, 18, 0, tzinfo=timezone.utc)
+    m = {"used_percent": 20, "resets_at": "2026-12-11T01:00:00+00:00", "age_s": 10,
+         "session": {"used_percent": 100, "resets_at": "2026-12-04T20:06:00+00:00"}}
+    held = quota.background({"subscription": "google-ai-pro", "ceiling": 90, "margin": -20}, now=now, meter=m)
+    assert not held["ok"] and "fenêtre courte" in held["reason"]                       # no slice in a spent 5 h window
+    assert quota.background({"subscription": "google-ai-pro", "ceiling": 90, "margin": -20}, now=now,
+                            meter={**m, "session": {"used_percent": 40, "resets_at": "2026-12-04T20:06:00+00:00"}})["ok"]
     assert not quota.real_limit(RuntimeError("HTTP 500: internal error")) and not quota.real_limit(ValueError("json"))
 
 
