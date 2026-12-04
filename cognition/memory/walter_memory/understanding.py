@@ -264,7 +264,8 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
             shown += [f"item:{i}" for i in (p.get("items") or [])[:2]]
         if len(lines) > 1:
             out += lines
-        if words & FAMILY_WORDS:                   # his family as his tree declares it (kinship, not closeness)
+        # his family as his tree declares it (kinship, not closeness); the tree is local_only whatever the portrait's class
+        if words & FAMILY_WORDS and privacy.cloud_readable("local_only"):
             from . import entities
             kin = entities.family(conn, portrait.get("entity_id") or _owner_id(conn))
             if kin:
