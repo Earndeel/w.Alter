@@ -43,3 +43,18 @@ def test_the_record_keeps_native_properties_one_section_per_row_with_a_unique_id
 
 def test_tags_merge_every_tag_property():
     assert notion.tags({"Étiquettes": ["Outils"], "Tags Outils": ["Tech", "Outils"], "Nom": "x"}) == ["Outils", "Tech"]
+
+
+def test_credentials_never_leave_notion():
+    assert all(notion.secret_prop(k) for k in ("Mdp", "Mot de passe", "IP adress", "Clé API", "password", "Code PIN"))
+    assert not any(notion.secret_prop(k) for k in ("Nom", "Personal Notes", "Monthly Cost", "Passage", "Prix d'achat"))
+    schema = {"Nom": "title", "Mdp": "rich_text", "Notes": "rich_text"}
+    db = {"title": "Comptes", "schema": schema, "items": [dict(item(1, "Serveur"), props={"Mdp": "hunter2",
+                                                                                          "Notes": "sur 10.0.0.12"})]}
+    md = notion.record(db, "comptes")
+    assert "hunter2" not in md and "10.0.0.12" not in md and "jamais copiées : Mdp" in md
+
+
+def test_relations_show_the_related_rows_title():
+    line = notion.fmt("Auteur", ["a", "b"], {"Auteur": "relation"}, {"a": "Camus"})
+    assert line == "- Auteur : Camus (+1 autre(s))"

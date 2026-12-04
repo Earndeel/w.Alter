@@ -101,9 +101,19 @@ def day(iso: str | None) -> str:
     return f"{d.day} {MOIS[d.month]} {d.year}"
 
 
-def fmt(k: str, v, schema: dict) -> str | None:
+SECRET_PROP = re.compile(r"(?i)\b(mdp|mots? ?de ?passe|password|passwd|pass|pin|code|token|secret|cl[ée]s?|key|api|login|"
+                         r"identifiants?|2fa|otp|seed|iban|rib)\b|ip ?ad+ress")
+IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+
+def secret_prop(k: str) -> bool:
+    """A property that holds credentials or account numbers is never copied (credentials live in Bitwarden only)."""
+    return bool(SECRET_PROP.search(k.strip()))
+
+
+def fmt(k: str, v, schema: dict, titles: dict | None = None) -> str | None:
     t = schema.get(k)
-    if v in (None, "", []) or (t == "checkbox" and v is False and k not in ("Possédé",)):
+    if secret_prop(k) or v in (None, "", []) or (t == "checkbox" and v is False and k not in ("Possédé",)):
         return None
     if t == "checkbox":
         return f"- {k} : {'oui' if v else 'non'}"
@@ -112,7 +122,12 @@ def fmt(k: str, v, schema: dict) -> str | None:
     if t == "multi_select":
         return f"- {k} : {', '.join(v)}"
     if t == "relation":
-        return f"- {k} : {len(v)} lien(s) vers d'autres pages Notion"
+        named = [titles[x] for x in v if titles and x in titles]
+        return f"- {k} : " + (", ".join(named) + (f" (+{len(v) - len(named)} autre(s))" if len(named) < len(v) else "")
+                              if named else f"{len(v)} lien(s) vers d'autres pages Notion")
+    if t in ("rich_text", "title"):
+        from walter_memory import privacy
+        v = IP.sub("[adresse IP]", privacy.mask_secrets(privacy.scrub_credentials(v)) or "")
     if t == "date":
         return f"- {k} : {day(v) if 'T' in v else v}"
     if t == "number":
@@ -124,15 +139,17 @@ def short(i: str) -> str:
     return i.replace("-", "")
 
 
-def record(db: dict, label: str) -> str:
+def record(db: dict, label: str, titles: dict | None = None) -> str:
     items = [i for i in db["items"] if not i["archived"]]
+    hidden = [k for k in db["schema"] if secret_prop(k)]
     out = [f"# Notion — base « {db['title']} » ({label})", "",
            f"Copie en lecture seule de la base Notion de Monsieur « {db['title']} » ({len(items)} lignes), lue le "
            f"{day(datetime.now(timezone.utc).isoformat())}. Chaque section = une ligne avec ses propriétés telles que "
-           "saisies dans Notion ; Notion fait foi. Une case non cochée ne prouve rien : la base peut ne pas être à jour.", ""]
+           "saisies dans Notion ; Notion fait foi. Une case non cochée ne prouve rien : la base peut ne pas être à jour."
+           + (f" Propriétés secrètes jamais copiées : {', '.join(hidden)}." if hidden else ""), ""]
     for i in sorted(items, key=lambda i: i["name"].lower()):
         out.append(f"## {i['name']} (notion {short(i['id'])})")
-        out += [x for x in (fmt(k, v, db["schema"]) for k, v in i["props"].items()) if x]
+        out += [x for x in (fmt(k, v, db["schema"], titles) for k, v in i["props"].items()) if x]
         out.append(f"- Ligne créée le {day(i['created'])}, modifiée le {day(i['edited'])}")
         out.append("")
     return "\n".join(out)
@@ -290,14 +307,47 @@ def run(db_id: str, label: str, as_objects: bool, dry_run: bool) -> dict:
     return out
 
 
+SKIP_DATABASES = re.compile(r"(?i)^(junk)$")   # a list of accounts and their passwords: nothing to learn, all to leak
+
+
+def run_batch(specs: list[dict], dry_run: bool) -> dict:
+    """Several databases at once (records only): relations between them are shown by the related row's title."""
+    from walter_memory import documents, ingestion
+    dbs = [(s, read_database(s["id"])) for s in specs]
+    dbs = [(s, d) for s, d in dbs if not SKIP_DATABASES.match(d["title"].strip()) and d["items"]]
+    titles = {i["id"]: i["name"] for _, d in dbs for i in d["items"]}
+    summary = {d["title"]: {"rows": len(d["items"]), "secret_properties_dropped": [k for k in d["schema"] if secret_prop(k)]}
+               for _, d in dbs}
+    if dry_run:
+        return {"databases": summary, "dry_run": True}
+    state = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, check=True).stdout.strip()
+    out_dir = Path(state) / "state" / "memory" / "notion"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_dir, 0o700)
+    for s, d in dbs:
+        md = out_dir / f"{s['name']}.md"
+        md.write_text(record(d, s["name"], titles), encoding="utf-8")
+        os.chmod(md, 0o600)
+    synced = documents.sync()
+    with __import__("walter_memory.db", fromlist=["connection"]).connection() as conn:
+        for s, d in dbs:
+            ingestion.set_checkpoint(CONNECTOR, s["id"], {"rows": len(d["items"]), "edited": d["edited"]}, conn=conn)
+    ingestion.mark_success(CONNECTOR)
+    return {"databases": summary, "documents": {k: v for k, v in synced.items() if isinstance(v, (int, str))}}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("database")
-    ap.add_argument("--name", required=True, help="label of the record (file name), e.g. inventaire")
+    ap.add_argument("database", help="a database id, or a JSON file [{id, name}] for several (records only)")
+    ap.add_argument("--name", help="label of the record (file name), e.g. inventaire")
     ap.add_argument("--objects", action="store_true", help="rows are physical objects (an inventory)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    print(json.dumps(run(a.database, a.name, a.objects, a.dry_run), ensure_ascii=False, indent=1, default=str))
+    if a.database.endswith(".json"):
+        res = run_batch(json.loads(Path(a.database).read_text()), a.dry_run)
+    else:
+        res = run(a.database, a.name, a.objects, a.dry_run)
+    print(json.dumps(res, ensure_ascii=False, indent=1, default=str))
 
 
 if __name__ == "__main__":
