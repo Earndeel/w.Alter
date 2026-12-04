@@ -76,11 +76,20 @@ assistant_replies = "adaptive"
 reply_chars = 800
 segment_chars = 8000     # per call in that reading (pilot 04/12: bigger calls drew less knowledge from the same messages)
 
-# Readers (mission « initialisation cognitive », 04/12/2026; Monsieur : « reste sur Neon »): each reader with slack on
-# its own subscription reads one slice per catch-up run, in this order. Blind pilot on the same 349 messages through
-# this extraction: Gemini 4 Neon High = Sol (fidelity 19 vs 17 of 30, recall 0.85 vs 0.88). Gemini reads on Google AI
-# Pro (the Router's Antigravity route, 0 €) and NEVER local_only (ceiling): those messages wait for Sol, whom « oui
-# tout » allows. A reader may set its own events / workers / margin / pace_ceiling (%).
+# Order (mission « Construction de ma base cognitive personnelle par tranches », 04/12/2026): "tranches" = period after
+# period from his origins, every source of the period at once (his e-mails, 1:1 conversations, ChatGPT, agents), slices
+# sized by the data (walter_memory/tranches.py; plan in extraction.state['tranches']); "sources" = the order above.
+order = "tranches"
+
+# Readers: each reader with slack on its own subscription reads one slice per catch-up run, in this order. Monsieur
+# (04/12/2026): « GPT-6.2 Sol Low : extraction organique » (the poste memory_extraction), « Gemini 4 Neon : ressource
+# complémentaire … pour exploiter un quota autrement inutilisé » — Neon reads while Sol is held by its own pace. Gemini
+# reads on Google AI Pro (the Router's Antigravity route, 0 €) and NEVER local_only (ceiling): those messages wait for
+# Sol, whom « oui tout » allows. A reader may set its own events / workers / margin / pace_ceiling (%).
+[[history.readers]]
+name = "sol"
+subscription = "openai-plus"
+
 [[history.readers]]
 name = "neon"
 subscription = "google-ai-pro"
@@ -89,9 +98,11 @@ ceiling = "redacted_cloud"
 pace_ceiling = 90
 margin = -20            # Google AI Pro serves neither development nor daily use: up to 20 points ahead of the week's linear pace
 
-[[history.readers]]
-name = "sol"
-subscription = "openai-plus"
+[tranches]
+# The Builder (Opus 5.5 High, his Claude subscription) understands a slice once its shareable messages are read, from the
+# catch-up run, within investigate.capacity (account under its week's pace, five-hour window ≤ session_max, development
+# quiet on the shared account). "manual" = only `walter-memory tranches understand T..`.
+understand = "auto"
 
 [investigation]
 # Deep understanding by the Builder (owner, 04/12/2026, « Évolution de la stratégie de compréhension cognitive »):
