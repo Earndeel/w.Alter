@@ -313,8 +313,11 @@ def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0) -> 
 
     def one(ci):
         c = block[ci]
-        if not _lease(c["source"], c["thread"]):
-            return {"busy": 1}
+        waited = 0
+        while not _lease(c["source"], c["thread"]):
+            if waited >= 900:                 # another part of this conversation is being written: wait for it
+                return {"busy": 1}
+            time.sleep(5); waited += 5
         try:
             return _one(ci, c)
         except Exception as e:      # this conversation stays uncovered and is read again later; the others are kept
@@ -337,18 +340,19 @@ def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0) -> 
             return r
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for r in pool.map(one, range(len(block))):
+        for ci, r in enumerate(pool.map(one, range(len(block)))):
             if r.get("busy") or r.get("failed"):
                 out["busy_convs" if r.get("busy") else "failed_convs"] += 1
+                out["msgs_not_written"] += len(block[ci]["msgs"])
                 continue
+            out["msgs_done"] += len(block[ci]["msgs"])
             changed.update(r.get("changed") or []); touched.update(r.get("touched") or [])
             if r.get("named"):
                 named.append(r["named"])
             for k in ("items", "reused", "superseded", "advanced", "contested", "ignored", "decisions", "rejected"):
                 out[k] += r.get(k, 0)
             out["convs"] += 1
-            out["msgs_read"] += 0
-    out["msgs_read"] = sum(len(block[ci]["msgs"]) for ci in range(len(block)))
+    out["msgs_read"] = out.pop("msgs_done", 0)
     out["lost"] = len(lost)
     out["input_tokens"] = usage.get("prompt_tokens") or 0
     out["output_tokens"] = usage.get("completion_tokens") or 0
