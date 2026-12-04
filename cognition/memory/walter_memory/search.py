@@ -215,8 +215,9 @@ def index_pending(limit: int = 20000) -> dict:
         rows = conn.execute("""select o.id as ref_id, o.captured_at as occurred_at, o.source, o.kind as label,
                                       coalesce(o.original_name,'') || E'\\n' || o.derived_text as text, o.privacy_class
                                from core.objects o where o.derived_text is not null and o.purged_at is null
+                                 and o.source <> all(%s)
                                  and not exists (select 1 from search.chunks c where c.kind = 'object' and c.ref_id = o.id)
-                               limit %s""", (limit,)).fetchall()
+                               limit %s""", (privacy.raw_local_sources(), limit)).fetchall()
         out["objects"] = _index_rows(conn, rows, "object")
     ingestion.mark_success("search_indexer")
     return out

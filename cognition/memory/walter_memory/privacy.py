@@ -84,6 +84,13 @@ def raw_local_sources() -> list[str]:
     return [str(x) for x in v] if isinstance(v, list) else []
 
 
+def raw_hidden(max_privacy: str) -> list[str]:
+    """Sources a reader at `max_privacy` must not see raw: the raw_local_sources for a cloud reader ("cloud_allowed"),
+    nothing for a local one. Events, vault objects (the statement file itself) and the search index all apply it
+    (2026-12-04: the Revolut CSV in the vault was readable by cloud agents through vault_search and its index chunks)."""
+    return raw_local_sources() if max_privacy == "cloud_allowed" else []
+
+
 def pseudonymise() -> bool:
     """organic.toml [privacy] pseudonymise: redacted_cloud content is pseudonymised before a cloud model sees it
     (default true; Monsieur, 2026-11-03: not needed for now)."""

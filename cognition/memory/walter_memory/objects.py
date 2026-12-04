@@ -187,7 +187,7 @@ def get_object(ref: str, dest: str | Path | None = None, *, max_privacy: str = "
     row = find(ref)
     if not row:
         raise FileNotFoundError(f"no vault object {ref}")
-    if row.get("privacy_class") not in privacy.allowed_classes(max_privacy):
+    if row.get("privacy_class") not in privacy.allowed_classes(max_privacy) or row.get("source") in privacy.raw_hidden(max_privacy):
         raise PermissionError("vault object is not permitted for this privacy scope")
     if dest_dir is not None:
         if dest is not None:
@@ -231,6 +231,8 @@ def search(text: str = "", kind: str | None = None, source: str | None = None, l
     call with kind="audio", oldest first); since/until on captured_at; derived: only objects with (True) / without
     (False) a derived text."""
     where, args = ["purged_at is null", "privacy_class = any(%s)"], [privacy.allowed_classes(max_privacy)]
+    if privacy.raw_hidden(max_privacy):            # raw bank statements stay on the VM (organic.toml raw_local_sources)
+        where.append("source <> all(%s)"); args.append(privacy.raw_hidden(max_privacy))
     if text:
         where.append("(to_tsvector('french', coalesce(derived_text,'') || ' ' || coalesce(original_name,''))"
                      " @@ websearch_to_tsquery('french', %s) or original_name ilike %s)")
