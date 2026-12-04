@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-04T04:16:41.796630+00:00",
+ "description": "Use when auditing or fixing whether a raw-local source in W.Alter Memory stays on Monsieur's VM across vault reads, search indexing, and cloud-facing retrieval.",
+ "domain": "memory-privacy",
+ "kind": "new",
+ "reason": "The session uncovered a reusable privacy failure that vault-lookup does not cover: a raw-local vault object still surfaced through metadata and search because the cloud ceiling could also be local_only. The fix covered vault reads and future indexing, reversibly hid 13 existing chunks, and verified cloud exclusion while retaining VM-local vault access. The audit also found that psql was unavailable and that the MCP test failure reproduced on the baseline. [session claude_code/vm/160ffe94-d6b7-427c-9109-a88440bbc6d1]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/160ffe94-d6b7-427c-9109-a88440bbc6d1",
+ "target": "memory-raw-local-privacy-audit"
+}
