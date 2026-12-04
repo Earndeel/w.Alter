@@ -94,3 +94,32 @@ def test_a_kin_line_says_kinship_and_birth():
                               "died": None}) == "père : Paul Durand (né 1960)"
     assert entities.kin_line({"kin": "grand-mère maternelle", "name": "Rose Martin", "sex": "F", "born": "vers 1930",
                               "birth_place": "Oran", "died": "2001"}) == "grand-mère maternelle : Rose Martin (née vers 1930, Oran, décès 2001)"
+
+
+def test_birthdays_come_from_cards_and_the_tree_living_only():
+    from datetime import date
+    from walter_memory import entities
+    assert entities.day_month("12 mars 1962") == (12, 3, 1962)
+    assert entities.day_month({"day": 4, "month": 4}) == (4, 4, None)
+    assert entities.day_month("1919") is None
+    assert entities.kin_rank("mère") < entities.kin_rank("cousin germain d'un parent") < entities.kin_rank(
+        "apparenté par alliance (3 génération(s) en amont, 1 en aval)")
+
+    class Conn:
+        def execute(self, *a):
+            class R:
+                def fetchall(self):
+                    return [{"id": "1", "name": "A", "cb": {"day": 10, "month": 12}, "g": None},
+                            {"id": "2", "name": "B", "cb": None, "g": {"born": "6 décembre 1960", "kin_to_owner": "tante"}},
+                            {"id": "3", "name": "C", "cb": None, "g": {"born": "5 décembre 1900", "died": "1980"}},
+                            {"id": "4", "name": "D", "cb": None, "g": {"born": "1950"}}]
+            return R()
+    got = entities.upcoming_birthdays(Conn(), 60, today=date(2026, 12, 4))
+    assert [(g["name"], g["in_days"], g["age"]) for g in got] == [("B", 2, 66), ("A", 6, None)]
+
+
+def test_family_and_dates_hints():
+    from walter_memory import context
+    assert context.FAMILY_HINT.search("Parle-moi de ma famille du côté de ma mère")
+    assert context.DATES_HINT.search("C'est bientôt l'anniversaire d'un proche")
+    assert not context.FAMILY_HINT.search("Où en est le projet Walter ?")

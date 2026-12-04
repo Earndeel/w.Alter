@@ -1126,6 +1126,68 @@ def family(conn, entity_id: str, limit: int = 30) -> list[dict]:
              **{k: (r["g"] or {}).get(k) for k in ("sex", "born", "birth_place", "died")}} for r in rows]
 
 
+KIN_RANK = ["mère", "père", "sœur", "frère", "fille", "fils", "grand-mère", "grand-père", "tante", "oncle", "cousine germaine",
+            "cousin germain", "nièce", "neveu", "arrière-grand", "grand-tante", "grand-oncle", "cousin"]
+MOIS_NUM = {m: i for i, m in enumerate(["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
+                                         "octobre", "novembre", "décembre"], 1)}
+
+
+def kin_rank(kin: str | None) -> int:
+    """Closer kin first (parents, siblings, grandparents, aunts and uncles, first cousins…), in-laws and distant last."""
+    k = (kin or "").lower()
+    if "alliance" in k or "conjoint" in k:
+        return 90
+    return next((i for i, w in enumerate(KIN_RANK) if k.startswith(w)), 50)
+
+
+def day_month(s) -> tuple[int, int, int | None] | None:
+    """(day, month, year) of « 12 mars 1962 », « 1962-03-12 » or a contact card {day, month, year}; None when only a
+    year (or nothing) is known."""
+    import re as _re
+    if isinstance(s, dict):
+        return (int(s["day"]), int(s["month"]), s.get("year")) if s.get("day") and s.get("month") else None
+    s = str(s or "")
+    m = _re.search(r"(\d{4})-(\d\d)-(\d\d)", s)
+    if m:
+        return int(m[3]), int(m[2]), int(m[1])
+    m = _re.search(r"(\d{1,2})(?:er)?\s+([a-zéû]+)(?:\s+(\d{4}))?", s.lower())
+    if m and m[2] in MOIS_NUM:
+        return int(m[1]), MOIS_NUM[m[2]], int(m[3]) if m[3] else None
+    return None
+
+
+def upcoming_birthdays(conn, days: int = 60, today=None) -> list[dict]:
+    """Birthdays in the next `days` days of living people Monsieur knows: his address books (attributes.contact) and
+    his family tree (attributes.genealogy, deceased left out). {id, name, day, month, age, in_days, kin, source}."""
+    from datetime import date as _date
+    today = today or _date.today()
+    out = []
+    for r in conn.execute("""select e.entity_id::text id, e.canonical_name name, e.attributes->'contact'->'birthday' cb,
+                                    e.attributes->'genealogy' g
+                             from core.entities e where e.status <> 'merged' and e.entity_type = 'person'
+                               and not coalesce((e.attributes->>'is_self')::boolean, false)
+                               and (e.attributes->'contact' ? 'birthday' or e.attributes->'genealogy' ? 'born')""").fetchall():
+        g = r["g"] or {}
+        if g.get("died"):
+            continue
+        dm = day_month(r["cb"]) or day_month(g.get("born"))
+        if not dm:
+            continue
+        d, m, y = dm
+        try:
+            nxt = _date(today.year, m, d)
+            if nxt < today:
+                nxt = _date(today.year + 1, m, d)
+        except ValueError:                                     # 29 February
+            continue
+        n = (nxt - today).days
+        if n <= days and not (y and today.year - y > 105):
+            out.append({"id": r["id"], "name": r["name"], "day": d, "month": m, "in_days": n,
+                        "age": nxt.year - y if y else None, "kin": g.get("kin_to_owner"),
+                        "source": "carnet d'adresses" if r["cb"] else "arbre généalogique"})
+    return sorted(out, key=lambda x: x["in_days"])
+
+
 def kin_line(f: dict) -> str:
     """« mère : Anne Martin (née 12 mars 1962, Lyon) »."""
     life = ", ".join(x for x in (f"{'née' if f.get('sex') == 'F' else 'né'} {f['born']}" if f.get("born") else None,
