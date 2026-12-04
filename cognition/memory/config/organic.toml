@@ -93,7 +93,7 @@ subscription = "openai-plus"
 [[history.readers]]
 name = "neon"
 subscription = "google-ai-pro"
-model = "gemini-4-neon-high"
+model = "gemini-4-neon-high@antigravity"   # his Google AI Pro only: never a paid route (Kie read 29 segments for 0.48 $ on 04/12 18 h)
 ceiling = "redacted_cloud"
 pace_ceiling = 90
 margin = -20            # Google AI Pro serves neither development nor daily use: up to 20 points ahead of the week's linear pace
