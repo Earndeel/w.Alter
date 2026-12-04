@@ -115,6 +115,10 @@ def read_derived(item_id: str, *, privacy: str = "cloud_allowed") -> dict:
 def read(q: dict) -> dict:
     from .db import connection
     depth = q.get("depth")
+    from . import finances, inventory
+    k = (q.get("key") or "").strip().lower()
+    if k in (*finances.VIEW_KEYS, *inventory.KEYS, "questions", "questions:owner", "entretien", "interview"):
+        depth = "state"                       # computed on read whatever the depth asked (04/12: the engine asked overview)
     if depth == "state":                      # current-state projection (PROJECTIONS.md, P1): a read, nothing stored
         from . import projection
         return projection.read(q) if q.get("key") else {"error": "depth state needs a key (project:…, owner, now, me or person:…)"}
