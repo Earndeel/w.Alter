@@ -570,6 +570,10 @@ def view(q: dict) -> dict:
     """memory_view key « finances » (abonnements, budget, dépenses): the financial picture computed above, never the raw
     rows — coverage, the regular payments still running and those that stopped, the last months, where the money went
     over the last twelve months, the latest foreign-currency spans."""
+    from . import privacy
+    if not privacy.cloud_readable("local_only"):   # local_only figures: shown only to a reader allowed them (04/12)
+        return {"key": "finances", "depth": "state", "version": None, "error": "Finances : données local_only, lecteur non autorisé",
+                "content": "", "built_at": None}
     budget = int(q.get("max_tokens") or 2500) * 4
     with connection() as conn:
         items = conn.execute("""select item_id::text id, kind, content, attributes a, valid_from from core.derived_items
