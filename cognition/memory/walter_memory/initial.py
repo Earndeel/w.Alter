@@ -106,6 +106,10 @@ def _size(m: dict) -> int:
     return min(len(m["content"] or ""), x.MSG_CHARS) + 40
 
 
+def _local(m: dict) -> bool:
+    return m["privacy_class"] == "local_only"
+
+
 def blocks(convs: list[dict], limit: int = BLOCK_CHARS) -> list[list[dict]]:
     """Chronological blocks of several conversations, one prompt family each (contact / agent); a conversation larger
     than a block is cut at a pause into consecutive parts."""
@@ -113,15 +117,18 @@ def blocks(convs: list[dict], limit: int = BLOCK_CHARS) -> list[list[dict]]:
     for c in convs:
         cur, size = [], 0
         for m in c["msgs"]:
-            if cur and size + _size(m) > limit * 0.9:
+            # a run of local_only messages is its own part: the rest of the conversation stays readable by every
+            # reader instead of following its strictest message to the one reader allowed local_only
+            if cur and (size + _size(m) > limit * 0.9 or _local(m) != _local(cur[-1])):
                 parts.append({**c, "msgs": cur}); cur, size = [], 0
             cur.append(m); size += _size(m)
         if cur:
             parts.append({**c, "msgs": cur})
     out = []
-    for chan in ("contact", "agent"):
+    for chan, local in (("contact", False), ("agent", False), ("contact", True), ("agent", True)):
         cur, size = [], 0
-        for p in sorted((p for p in parts if p["chan"] == chan), key=lambda p: p["msgs"][0]["occurred_at"]):
+        for p in sorted((p for p in parts if p["chan"] == chan and _local(p["msgs"][0]) == local),
+                        key=lambda p: p["msgs"][0]["occurred_at"]):
             s = sum(_size(m) for m in p["msgs"]) + 80
             if cur and size + s > limit:
                 out.append(cur); cur, size = [], 0
