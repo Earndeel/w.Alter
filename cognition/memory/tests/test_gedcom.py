@@ -123,3 +123,12 @@ def test_family_and_dates_hints():
     assert context.FAMILY_HINT.search("Parle-moi de ma famille du côté de ma mère")
     assert context.DATES_HINT.search("C'est bientôt l'anniversaire d'un proche")
     assert not context.FAMILY_HINT.search("Où en est le projet Walter ?")
+
+
+def test_same_birthday_needs_day_and_month_and_the_year_when_both_give_one():
+    assert gedcom.same_birthday("28 septembre 1967", {"day": 28, "month": 9})
+    assert not gedcom.same_birthday("28 septembre 1967", {"day": 29, "month": 9})
+    assert gedcom.same_birthday("21 janvier 1999", {"day": 21, "month": 1, "year": 1999})
+    assert not gedcom.same_birthday("21 janvier 1999", {"day": 21, "month": 1, "year": 2000})
+    assert not gedcom.same_birthday("1919", {"day": 1, "month": 1})          # a year alone names no day
+    assert not gedcom.same_birthday("12 mars 1962", None)

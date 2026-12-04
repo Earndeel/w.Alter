@@ -338,6 +338,64 @@ def match(conn, p: dict, owner: dict, tree_name: str | None = None) -> tuple[str
     return None, sorted(hits)
 
 
+def same_birthday(tree_born, card) -> bool:
+    """A tree date (« 28 septembre 1967 ») and a contact card's birthday ({day, month, year?}) name the same day: day
+    and month equal, and the year too when both give one."""
+    from walter_memory import entities
+    a, b = entities.day_month(tree_born), entities.day_month(card)
+    return bool(a and b and a[:2] == b[:2] and (a[2] is None or b[2] is None or int(a[2]) == int(b[2])))
+
+
+def reconcile_by_birthday(conn, tree_name: str, tag: str, *, dry_run: bool = False) -> dict:
+    """A living person of the tree and a person already known from his address books and conversations are one person
+    when BOTH their full name and their birth date agree, and exactly one known person does (2026-12-04). Then the tree
+    person is merged into the known one (`entities.merge`, undone by `entities.unmerge(group)`) and its genealogy goes
+    with it. A name without the same date, two candidates with that date, or a deceased person: nothing is merged —
+    the candidates stay in `genealogy.possible_matches` for Monsieur's answer."""
+    from walter_memory import entities, resolve
+    rows = conn.execute("""select entity_id::text id, canonical_name n, aliases a, attributes at from core.entities
+                           where status <> 'merged' and attributes->'genealogy'->>'tree' = %s""", (tree_name,)).fetchall()
+    out = {"checked": 0, "merged": [], "held": 0}
+    for t in rows:
+        gen = (t["at"] or {}).get("genealogy") or {}
+        if gen.get("died") or not entities.day_month(gen.get("born")) or (t["at"] or {}).get("is_self"):
+            continue
+        names = {resolve.fold(x) for x in [t["n"], *(t["a"] or [])] if x and len(resolve.fold(x).split()) >= 2}
+        cands = {}
+        for n in names:
+            for r in resolve.find(n, ("person",), first=False):
+                if r["id"] != t["id"]:
+                    cands[r["id"]] = r
+        if not cands:
+            continue
+        out["checked"] += 1
+        same = []
+        for cid in cands:
+            c = conn.execute("""select attributes->'contact'->'birthday' b, attributes->'genealogy' g, status
+                                from core.entities where entity_id = %s""", (cid,)).fetchone()
+            if c and c["status"] != "merged" and not (c["g"] or {}).get("xref") and same_birthday(gen.get("born"), c["b"]):
+                same.append(cid)
+        if len(same) != 1:
+            out["held"] += 1
+            continue
+        keep = same[0]
+        out["merged"].append({"kin": gen.get("kin_to_owner"), "keep": keep, "drop": t["id"]})
+        if dry_run:
+            continue
+        res = entities.merge(conn, keep, t["id"], by=f"deterministic:{BUILDER}", tag=tag,
+                             reason="même nom complet et même date de naissance (arbre ↔ carnet d'adresses), un seul candidat")
+        if res.get("group"):
+            k = conn.execute("select attributes from core.entities where entity_id = %s", (keep,)).fetchone()
+            g = entities.gate(conn, tag, res["group"])
+            g.alter("entities", keep, {"attributes": {**(k["attributes"] or {}), "genealogy": {
+                        **gen, "possible_matches": [x for x in gen.get("possible_matches") or [] if x != keep],
+                        "merged_by": "même nom et même date de naissance"}}},
+                    op="qualify", key=f"{res['group']}:genealogy", decided_by=f"deterministic:{BUILDER}",
+                    reason="la généalogie suit la personne")
+            out["merged"][-1]["group"] = res["group"]
+    return out
+
+
 def run(path: str, tree_name: str | None = None, *, dry_run: bool = False) -> dict:
     from walter_memory import documents, entities, ingestion, knowledge
     from walter_memory.db import connection
@@ -441,8 +499,10 @@ def run(path: str, tree_name: str | None = None, *, dry_run: bool = False) -> di
             for x, k in kin.items():
                 relations += tie(ego, x, k["kin"], when((P[x].get("birt") or {}).get("date")),
                                  {"generation": k["generation"], **({"branch": k["branch"]} if k.get("branch") else {})})
+        births = reconcile_by_birthday(conn, name, tag)
         ingestion.set_checkpoint(CONNECTOR, str(Path(path).resolve()), {"summary": summary}, conn=conn)
     ingestion.mark_success(CONNECTOR)
+    summary["merged_by_birthday"] = len(births["merged"])
     entities.relevance(list(ids.values()), tag=tag)
     return {**summary, "record": str(md), "sections": len(ev), "entities_created": created, "entities_linked": linked,
             "relations_created": relations, "undo": f"knowledge.revert({tag!r}, confirm=True)"}

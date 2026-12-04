@@ -97,7 +97,7 @@ def mac_cards() -> list[dict]:
     for r in json.loads(raw or "[]"):
         bday = None
         if r["bday"] is not None:
-            d = (CORE_DATA_EPOCH + timedelta(seconds=r["bday"]) + timedelta(hours=12)).date()
+            d = (CORE_DATA_EPOCH + timedelta(seconds=r["bday"])).date()      # stored at noon UTC: its date is the day
             bday = _birthday(r["byear"] if r["byear"] and r["byear"] != 1604 else None, d.month, d.day)
         name = " ".join(x for x in (r["first"], r["last"]) if x) or r["org"]
         cards.append({
