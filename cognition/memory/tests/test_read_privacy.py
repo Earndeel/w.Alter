@@ -83,3 +83,35 @@ def test_mcp_cloud_facades_enforce_flags_without_materializing_vault_directory(m
     assert len(calls)==3 and all('--cloud-safe' in args for args in calls)
     assert '--dest-dir' in calls[-1]
     assert not dest.exists()
+
+
+def test_raw_local_sources_stay_on_the_vm_even_when_the_cloud_ceiling_is_local_only(monkeypatch, tmp_path):
+    """2026-12-04: the raw bank statement file is local_only like every row, but the cloud ceiling reads local_only
+    (« oui tout », 03/11): raw_local_sources must still keep its bytes and snippets from cloud readers."""
+    from walter_memory import privacy
+    monkeypatch.setattr(privacy, 'raw_local_sources', lambda: ['revolut'])
+    monkeypatch.setattr(privacy, 'cloud_ceiling', lambda: 'local_only')
+    assert privacy.raw_hidden('cloud_allowed') == ['revolut'] and privacy.raw_hidden('local_only') == []
+    monkeypatch.setattr(objects, 'find', lambda _: {'privacy_class': 'local_only', 'source': 'revolut',
+                                                     'original_name': 'releve.csv'})
+    monkeypatch.setattr(objects, 's3', lambda: pytest.fail('S3 must not be reached'))
+    with pytest.raises(PermissionError):
+        objects.get_object('fixture', dest_dir=tmp_path / 'no', max_privacy='cloud_allowed')
+    seen = []
+
+    class Conn:
+        def execute(self, sql, args):
+            seen.append((sql, args))
+
+            class R:
+                def fetchall(self): return []
+            return R()
+
+    @contextmanager
+    def fake():
+        yield Conn()
+    monkeypatch.setattr(objects, 'connection', fake)
+    objects.search('releve', max_privacy='cloud_allowed')
+    assert 'source <> all' in seen[-1][0] and ['revolut'] in seen[-1][1]
+    objects.search('releve', max_privacy='local_only')
+    assert 'source <> all' not in seen[-1][0]
