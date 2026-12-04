@@ -276,7 +276,7 @@ subscription = "google-ai-pro"
 ceiling = "redacted_cloud"
 ceiling_pct = 95
 margin = -100
-workers = 3
+workers = 4
 
 [[initial.readers]]
 name = "sol"
