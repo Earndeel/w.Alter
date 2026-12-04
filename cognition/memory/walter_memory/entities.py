@@ -1137,6 +1137,8 @@ def kin_rank(kin: str | None) -> int:
     k = (kin or "").lower()
     if "alliance" in k or "conjoint" in k:
         return 90
+    if " d'un " in k or k.count("arrière-") > 1:            # a cousin of an ancestor, a great-great-… ancestor
+        return 45
     return next((i for i, w in enumerate(KIN_RANK) if k.startswith(w)), 50)
 
 
