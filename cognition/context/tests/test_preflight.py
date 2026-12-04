@@ -550,3 +550,30 @@ def test_continuing_the_conversation_keeps_its_thread_even_when_the_pick_says_ne
     _full(answers, act={"choice": "continue"}, thread={"choice": "new", "confidence": 0.96})
     p = run(Request("t", "et la deuxième partie de ce que je t'ai demandé ?", previous=prev(age=86400), candidates=cands))
     assert p.thread.new                                                     # yesterday is not « the previous »
+
+
+def test_slow_subjects_do_not_starve_the_decision(fake_llm, monkeypatch, tmp_path):
+    """04/12: under swap and I/O pressure the candidate subjects took 3.7 s of a 4.5 s wait, the decision got 0.8 s and
+    the plan was degraded. The subjects are bounded: late, the plan is still decided (without them) and the journal
+    says they were late."""
+    import time
+    from walter_context.preflight import __main__ as cli
+    from walter_context import retrieval
+    monkeypatch.setattr(cli, "_STATE", [tmp_path])
+    _full(fake_llm[1])
+    monkeypatch.setattr(cli, "SUBJECTS_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(cli, "subjects", lambda d: (time.sleep(3), ([{"id": "subject:a"}], None, None))[1])
+    monkeypatch.setattr(cli, "last_exchange", lambda key, message: None)
+    monkeypatch.setattr(cli, "_signal_degraded", lambda d, plan: None)
+    monkeypatch.setattr(retrieval, "gather", lambda plan, msg, **kw: ([retrieval.Block("now", 5, "Maintenant : x")], []))
+    seen = {}
+    real = sys.modules["walter_memory.llm"].decide
+    monkeypatch.setattr(sys.modules["walter_memory.llm"], "decide",
+                        lambda *a, **k: (seen.setdefault("decided", True), time.sleep(1.5), real(*a, **k))[2])
+    d = {"message": "une vraie question qui demande une décision", "runtime": "dsh", "session_id": "dsh/vm/s10",
+         "turn_id": "dsh/vm/s10:1", "answer_within_ms": 4500}
+    t0 = time.monotonic()
+    plan, row = cli.handle(d, shadow=False, want_pack=True)
+    assert time.monotonic() - t0 < 3.5
+    assert seen.get("decided") and not plan["decision"].get("degraded"), plan["decision"]
+    assert row["subjects"]["late"] is True and row["subjects"]["candidates"] == []

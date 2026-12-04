@@ -65,6 +65,12 @@ def session_key(d: dict) -> str | None:
     return sid if "/" in sid else f"{runtime}/vm/{sid}"
 
 
+# The candidate subjects are read before the decision, which has only what they leave of the caller's wait. Bounded
+# (04/12: under swap and I/O pressure they took 3.7 s and 2.6 s of a 4.5 s budget, the decision then had 0.8 s and
+# 1.9 s and two plans were degraded); late, the plan is decided without them — the message and the visible exchange.
+SUBJECTS_TIMEOUT_S = 1.5
+
+
 def subjects(d: dict) -> tuple[list[dict], str | None, float | None]:
     """Candidate subjects from Walter Memory's views (local embeddings, warm in the service): (cards, waiting, age)."""
     try:
@@ -259,7 +265,7 @@ def handle(d: dict, shadow: bool, want_pack: bool = False, warm: bool = False) -
     due = m0 + (3600 if warm else answer_within(d.get("answer_within_ms")))     # the warm-up loads, unhurried
     try:
         prev = dict(d.get("previous") or {}) or None
-        prev_note = None
+        prev_note, row_subjects = None, None
         key = session_key(d)
         pre = None                          # the sources that need only the message start now, under the decision
         if (shadow or want_pack) and (d.get("privacy_class") or "cloud_allowed") != "local_only":
@@ -275,8 +281,11 @@ def handle(d: dict, shadow: bool, want_pack: bool = False, warm: bool = False) -
             except Exception as exc:  # noqa: BLE001 — the plan is made without it, noted in the journal
                 prev_note = f"failed: {type(exc).__name__}"
         cands, waiting, waiting_age = (list(d.get("candidates") or []), None, None)
-        if not cands:
-            cands, waiting, waiting_age = subjects(d)
+        if not cands:                       # bounded like the previous exchange: the decision keeps its time
+            try:
+                cands, waiting, waiting_age = _bounded(lambda: subjects(d), 3600 if warm else SUBJECTS_TIMEOUT_S)
+            except FutureTimeout:           # the warm-up waits: it loads the embeddings the next messages need
+                row_subjects = "late"
             if waiting and prev and not prev.get("explicit"):     # a native reply names its own exchange's thread
                 prev["thread_id"] = waiting
         if prev and prev.get("explicit") and prev.get("thread_id") and \
@@ -313,6 +322,8 @@ def handle(d: dict, shadow: bool, want_pack: bool = False, warm: bool = False) -
                             "waiting_age_s": waiting_age}, "plan_ms": round((time.time() - t0) * 1000)}
         if prev_note:
             row["previous"] = prev_note
+        if row_subjects:
+            row["subjects"]["late"] = True
         if degraded:
             row["degraded"] = True
             if not shadow and not warm:  # an observation never reaches the production bus
