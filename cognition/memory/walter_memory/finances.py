@@ -43,6 +43,10 @@ LARGE = {"EUR": 200, "USD": 200, "CAD": 250, "AUD": 300, "GBP": 200, "CHF": 200,
 SPENDING = ("achat", "retrait", "frais")
 MOIS = ["", "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
         "novembre", "décembre"]
+# where a currency is spent (04/12): named in the texts so a question about a country finds its spending spans
+CURRENCY_LAND = {"CAD": "Canada", "AUD": "Australie", "USD": "États-Unis ou zone dollar", "THB": "Thaïlande", "GBP": "Royaume-Uni",
+                 "CHF": "Suisse", "JPY": "Japon", "NZD": "Nouvelle-Zélande", "SGD": "Singapour", "HKD": "Hong Kong",
+                 "IDR": "Indonésie", "VND": "Viêt Nam", "MXN": "Mexique", "BRL": "Brésil", "MAD": "Maroc", "TRY": "Turquie"}
 CADENCES = (("hebdomadaire", 7, 2), ("mensuel", 30.4, 5), ("trimestriel", 91, 10), ("annuel", 365, 20))
 
 
@@ -60,6 +64,11 @@ def merchant_key(desc: str) -> str:
 def money(x: float, cur: str) -> str:
     v = f"{abs(x):,.2f}".replace(",", " ").replace(".", ",")
     return f"{'-' if x < 0 else ''}{v} {cur}"
+
+
+def land(cur: str) -> str:
+    """« AUD (Australie) » — the currency with the country it points to, when known."""
+    return f"{cur} ({CURRENCY_LAND[cur]})" if cur in CURRENCY_LAND else cur
 
 
 def day(d: datetime) -> str:
@@ -221,6 +230,7 @@ def build(dry_run: bool = False) -> dict:
                  "first": rs[0]["at"], "last": rs[-1]["at"], "provenance": "sample of the latest events"},
                 _ids(rs), at0)
 
+            home = curs.most_common(1)[0][0]
             # ── months ──
             months = collections.defaultdict(list)
             for r in rs:
@@ -256,7 +266,7 @@ def build(dry_run: bool = False) -> dict:
                         if tot.get(nat_):
                             bits.append(f"{label} {money(sign * tot[nat_], cur)}")
                     if bits:
-                        parts.append(f"en {cur} : " + " ; ".join(bits))
+                        parts.append(f"en {cur if cur == home else land(cur)} : " + " ; ".join(bits))
                 inside = sum(1 for r in ms if r["internal"])
                 content = (f"{inst}, {MOIS[mo]} {y} — " + (" | ".join(parts) or "aucune dépense ni entrée externe")
                            + (f". {inside} mouvements internes non comptés." if inside else ".")
@@ -290,12 +300,14 @@ def build(dry_run: bool = False) -> dict:
                     recurring_found.append((rref, dict(rattrs, _content=rtext, _ev=_ids(rr))))
                 if len(ms) >= 4 or tot >= LARGE.get(cur, 200):
                     yrs = collections.Counter(r["at"].year for r in ms)
+                    cat = category_of(ms[-1])
                     put("finance_merchant", f"{slug}:merchant:{mk}:{cur}",
                         f"Dépenses chez « {label} » ({inst}) : {money(tot, cur)} en {len(ms)} paiements du "
                         f"{day(ms[0]['at'])} au {day(ms[-1]['at'])} ; par an : "
-                        + ", ".join(f"{y} {n}" for y, n in sorted(yrs.items())) + ".",
+                        + ", ".join(f"{y} {n}" for y, n in sorted(yrs.items())) + f". Catégorie : {cat}"
+                        + (f" ; payé en {land(cur)}" if cur != home else "") + ".",
                         {"institution": inst, "merchant": mk, "label": label, "currency": cur, "total": round(tot, 2),
-                         "count": len(ms), "first": ms[0]["at"], "last": ms[-1]["at"],
+                         "count": len(ms), "first": ms[0]["at"], "last": ms[-1]["at"], "category": cat,
                          "by_year": {str(k): v for k, v in sorted(yrs.items())}},
                         _ids(ms), ms[0]["at"].replace(hour=0, minute=0, second=0, microsecond=0))
 
@@ -304,9 +316,10 @@ def build(dry_run: bool = False) -> dict:
                 if r["nature"] == "achat" and -r["amount"] >= LARGE.get(r["cur"], 200):
                     put("finance_purchase", f"{slug}:purchase:{r['id']}",
                         f"Achat important le {day(r['at'])} : {money(-r['amount'], r['cur'])} chez « {r['desc']} » "
-                        f"({inst}). Un achat ne prouve ni la possession actuelle ni ce qui a été acheté exactement.",
+                        f"({inst} ; catégorie : {category_of(r)}"
+                        + (f" ; payé en {land(r['cur'])}" if r["cur"] != home else "") + "). Un achat ne prouve ni la possession actuelle ni ce qui a été acheté exactement.",
                         {"institution": inst, "merchant": merchant_key(r["desc"]), "label": r["desc"],
-                         "amount": -r["amount"], "currency": r["cur"], "state": r["state"]},
+                         "amount": -r["amount"], "currency": r["cur"], "state": r["state"], "category": category_of(r)},
                         [r["id"]], r["at"])
 
             # ── counterparties (transfers) ──
@@ -338,7 +351,6 @@ def build(dry_run: bool = False) -> dict:
                     _ids(ms), ms[0]["at"].replace(hour=0, minute=0, second=0, microsecond=0), ents)
 
             # ── foreign-currency spending spans ──
-            home = curs.most_common(1)[0][0]
             spans = []
             for r in (x for x in rs if x["nature"] in ("achat", "retrait") and x["cur"] != home):
                 if spans and spans[-1]["cur"] == r["cur"] and r["at"] - spans[-1]["rows"][-1]["at"] <= timedelta(days=10):
@@ -352,7 +364,7 @@ def build(dry_run: bool = False) -> dict:
                 atm = sum(1 for r in ms if r["nature"] == "retrait")
                 tot = -sum(r["amount"] for r in ms)
                 put("finance_currency_period", f"{slug}:currency:{s['cur']}:{ms[0]['at']:%Y-%m-%d}",
-                    f"Dépenses en {s['cur']} du {day(ms[0]['at'])} au {day(ms[-1]['at'])} : {len(ms)} opérations, "
+                    f"Dépenses en {land(s['cur'])} du {day(ms[0]['at'])} au {day(ms[-1]['at'])} : {len(ms)} opérations, "
                     f"{money(tot, s['cur'])}" + (f", dont {atm} retraits d'espèces" if atm else "")
                     + f" ({inst}). Indice d'un séjour dans un pays de cette devise (des retraits le rendent probable), "
                       "pas une preuve de présence : un paiement peut se faire en ligne.",
