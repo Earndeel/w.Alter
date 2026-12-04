@@ -317,3 +317,63 @@ sécurité sociale, téléphones, identifiants, toute suite de ≥ 9 chiffres et
 de `documents.toml` (split file, local_only) : 240 `doc_section` (10 refusées par le détecteur de secrets). L'original
 Drive reste la source, référencé dans chaque fiche. Extraction des faits et réconciliation : par la lecture de fond,
 après ChatGPT, sur décision de Monsieur.
+
+## 9. Enquêtes de compréhension du Builder (04/12/2026, mission « Évolution de la stratégie de compréhension cognitive »)
+
+**Ce qui ne change pas.** Extraction organique (GPT-6.2 Sol bas), typage, réconciliation (D1.2 Ultra), résolution des
+entités, vectorisation, traitements déterministes, assimilation historique.
+
+**Ce qui s'ajoute.** `walter_memory/investigate.py` : une **enquête** sur une compréhension (Monsieur, ses aspects, une
+personne, une relation, un projet) menée par le Builder = Claude Code sans interface (`claude -p`, CLI épinglé du Router),
+**Claude Opus 5.5, effort high, sur l'abonnement Claude Pro de Monsieur** (jeton OAuth lu dans la carte Walter Secrets
+`claude-subscription[-2]`, consommateur déclaré). Pas d'OpenRouter, pas d'API facturée. Vérifié par une sonde locale
+(`--probe`) : chaque requête porte `model claude-opus-5-5`, `effort high`, `thinking adaptive`.
+- **Lecture seule, bornée comme un lecteur cloud** : outils MCP du jeu `understanding` (`/walter/core/config/toolsets.toml`,
+  client `builder-understanding`) : memory_search, memory_events, memory_view, memory_context, memory_recall, person_lookup,
+  vault_search — tous `--cloud-safe`. Aucun outil d'écriture, de tâche, d'octets du coffre, de navigation, de délégation ;
+  `finance_query` exclu (lignes bancaires brutes). Les lignes brutes de `raw_local_sources` (Revolut) restent invisibles et
+  refusées comme preuve. Aucun outil intégré (fichiers, shell) : une enquête ne peut pas modifier le code de W.Alter.
+- **Point de départ** (`brief`) : la compréhension en vigueur (P…, Q…, preuves en références typées), le paysage chiffré de
+  ce que Memory sait (par année, nature, source ; conversations par personne), toutes les sources et où elles vivent.
+- **Deux étapes** : (1) l'enquête explore librement (recherche, lecture des originaux, histoire, croisements, contradictions,
+  connexions, manques, questions) ; (2) la **vérification** relit chaque point et chaque connexion contre le texte de ses
+  propres preuves (même borne de lecture) et garde / reformule / affaiblit / retire. Rien de non vérifié n'est stocké.
+- **Stockage = porte existante** : `understanding._checked/_store` (preuves existantes et lisibles, versions `views.version`,
+  preuves `views.evidence`, annulation par le tag du gate, `decided_by=model:builder`, `by=builder`, trace de l'enquête dans
+  `investigated` : modèle, effort, compte, tours, outils, jetons, méthode, ce qui a été lu, verdicts de vérification).
+- **Connexions** (seule limite réelle trouvée : une compréhension ne savait pas dire *pourquoi* deux choses sont liées) :
+  dans le point lui-même, `connects = [{to (point/entité/vue/connaissance), label, nature (relation factuelle | association |
+  régularité | interprétation | hypothèse causale), why, explains, basis (solide | partielle | fragile), items, events}]`,
+  chacune avec ses propres preuves, sinon refusée. Aucune table nouvelle. Rendu dans la vue (« ↔ … (nature, fondement) »).
+- **Manques** (`gaps`) et jusqu'à 6 questions personnelles (au lieu de 3) ; la vue « questions » les reprend.
+- **La routine ne réécrit jamais une enquête** : un appel Sol révise point par point (jamais de réécriture d'ensemble) et
+  pose la question d'une nouvelle enquête.
+- **Quand** : code d'abord (≥ 25 connaissances pour une première enquête ; ensuite ≥ max(10, 25 % de ce qu'elle citait) de
+  nouveau), puis **Walter Decision** (signal `investigation_due`, état grossier, décidé une fois par état), file
+  `processing` `memory.investigation`. Candidats : Monsieur d'abord, puis personnes par durée de relation, ce que Monsieur en
+  dit et la famille — **jamais par le seul volume d'échanges** ; projets seulement si Monsieur en est propriétaire/client.
+- **Capacité** : semaine de l'abonnement sous son rythme linéaire (plafond 80 %), fenêtre de 5 h ≤ 35 % (une enquête en prend
+  ~57 %), compte de développement seulement si aucune session Claude Code n'a écrit depuis 45 min ; au plus 4 par jour.
+  Réglages : `organic.toml [investigation]`. CLI : `walter-memory investigate brief|run|verify|consider|candidates|due|status`.
+  Réveil `walter-memory-investigate.timer` (horaire) **installé, non activé** : attend la validation de Monsieur.
+
+**Comparaison sur le portrait de Monsieur (mêmes données ; 04/12).** Sol bas en appel direct, Opus 5.5 high en appel
+direct (même entrée de 239 connaissances, 54 k caractères), enquête agentique du Builder (Opus 5.5 high).
+
+| | Sol direct | Opus direct | Builder brut | Builder vérifié |
+|---|---|---|---|---|
+| Points / aspects | 25 / 12 | 30 / 12 | 39 / 20 | 39 / 20 |
+| Années couvertes | 5 (2022→) | 5 (2022→) | 7 (2019→) | 7 |
+| Producteurs de connaissances cités | 1 | 2 | 5 (+ documents, finances) | 5 |
+| Sources originales lues directement | — | — | 8 (ChatGPT, Gmail, documents…) | 8 |
+| Connexions typées | 0 | 0 | 12 | 2 |
+| Questions / manques | 2 / 0 | 3 / 0 | 6 / 7 | 6 / 7 |
+| Juge Sol : soutenus / surinterprétés | 8/10 · 2 | 4/10 · 6 | 2/12 · 10 | 5/8 · 3 |
+| Juge Opus : soutenus / surinterprétés | 6/10 · 3 | 7/10 · 3 | 3/12 · 5 | 5/8 · 1 |
+| Coût | ~18 k jetons, 84 s, ChatGPT | 0,45 $ équiv., +2 % fenêtre 5 h | 3,56 $ équiv., 59 tours, 13 min, **~57 % fenêtre 5 h, +3 % semaine** | + 60 k jetons, 2 min |
+
+Lecture : l'enquête apporte l'ampleur (temps long, sources croisées, manques, questions) ; **brute, elle extrapole** et ses
+connexions sont surtout séduisantes (aucune jugée « fondée » par les deux juges) ; **vérifiée**, elle rejoint la fidélité
+des appels directs mais ne garde que 2 connexions sur 12. Les réponses de W.Alter (3 questions sur Monsieur, juge aveugle)
+sont meilleures après sur 2 sur 3 (profondeur, connexions, temps long), moins bonnes sur « ce que tu ne comprends pas de
+moi » — échantillon trop petit pour conclure. Ces essais ont coûté ~40 appels Opus du compte n°1 (le moteur répond en Opus).
