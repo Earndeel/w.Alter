@@ -1524,7 +1524,8 @@ def _interview_family(conn) -> list[dict]:
     if not owner:
         return []
     out = []
-    for f in entities.family(conn, owner):
+    kin = [f for f in entities.family(conn, owner, limit=400) if entities.kin_rank(f["kin"]) < 50]
+    for f in sorted(kin, key=lambda f: entities.kin_rank(f["kin"]))[:40]:   # close kin first (04/12: the full tree
         g = conn.execute("select attributes->'genealogy' g from core.entities where entity_id = %s", (f["id"],)).fetchone()["g"] or {}
         msgs = conn.execute("select coalesce(max(messages), 0) n from kardex.relationship_baselines where entity_id = %s",
                             (f["id"],)).fetchone()["n"]
@@ -1533,8 +1534,9 @@ def _interview_family(conn) -> list[dict]:
              if not msgs else f"{f['kin']} : {msgs} messages mesurés — que représente cette relation pour lui (la fréquence ne le dit pas) ?")
         if possible:
             q += f" {possible} homonyme(s) possible(s) à confirmer ou écarter."
+        linked = bool(conn.execute("select 1 from core.identity_links where entity_id = %s limit 1", (f["id"],)).fetchone())
         out.append({"kin": f["kin"], "name": f["name"], "messages": msgs, "possible_matches": possible, "question": q,
-                    "died": f.get("died")})
+                    "died": f.get("died"), "linked": linked})
     return out
 
 
@@ -1574,7 +1576,20 @@ def interview_view(q: dict) -> dict:
         lines += [f"- [{x['about']}] {x['question']}" for x in practice[:6]]
     if d.get("family"):
         lines += ["", "## Sa famille (arbre généalogique : parenté déclarée, rien sur la proximité — lui demander qui compte et comment)"]
-        lines += [f"- {x['question']}" for x in d["family"] if not x.get("died")]
+        # grouped (mission 04/12: no question per person): one per kind of unknown, close kin first
+        alive = [x for x in d["family"] if not x.get("died")]
+        silent = [x for x in alive if not x["messages"] and not x.get("linked")]
+        measured = [x for x in alive if x["messages"] or x.get("linked")]
+        homonyms = [x for x in alive if x["possible_matches"]]
+        names = lambda xs: " ; ".join(f"{x['kin']} : {x['name']}" for x in xs[:12]) + (f" (+{len(xs) - 12})" if len(xs) > 12 else "")
+        if silent:
+            lines.append(f"- Ces proches n'ont aucune conversation reliée — par quel canal et sous quel nom échangez-vous, ou "
+                         f"pas du tout, et quelle place ont-ils ? {names(silent)}")
+        if measured:
+            lines.append(f"- Avec ceux-ci, des échanges existent — que représentent ces relations pour lui (la fréquence ne le "
+                         f"dit pas) ? {names(measured)}")
+        if homonyms:
+            lines.append(f"- Homonymes possibles à confirmer ou écarter : {names(homonyms)}")
         if any(x.get("died") for x in d["family"]):
             lines.append("- Proches décédés dans l'arbre : en parler seulement s'il les évoque.")
     lines += ["", "## Années : ce que seules ses paroles peuvent dire"]
