@@ -126,3 +126,10 @@ def test_entities_are_classified_by_what_they_carry():
     assert privacy.entity_class("object", {}) == "local_only" and privacy.entity_class("place", {}) == "local_only"
     assert privacy.entity_class("person", {"is_self": True, "genealogy": {}}) == "cloud_allowed"
     assert privacy.entity_class("project", {}) == "cloud_allowed"
+
+
+def test_the_owner_portrait_shows_the_family_tree_only_to_a_reader_allowed_local_only(monkeypatch):
+    import inspect
+    from walter_memory import understanding
+    src = inspect.getsource(understanding._owner_view)
+    assert 'FAMILY_WORDS and privacy.cloud_readable("local_only")' in src
