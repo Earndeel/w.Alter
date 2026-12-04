@@ -270,6 +270,55 @@ def reconcile_purchases(conn, tag: str) -> dict:
     return out
 
 
+STOP = set("de du des la le les un une et en pour avec au aux sur the of and for with".split())
+
+
+def reconcile_orders(conn, tag: str) -> dict:
+    """Inventory ↔ order and shipping e-mails (gmail_commerce sections), deterministic: every significant word of the
+    object's name (up to four; a single word only when it has seven letters or more) appears in the subject of an
+    order or shipping e-mail, all from one sender → recorded on the owner's relation as `commande_possible` (sender,
+    dates, section). A hint, never a change of status: an order is not current ownership."""
+    from walter_memory import entities, finances
+    secs = conn.execute("""select item_id::text id, content from core.derived_items
+                           where kind = 'doc_section' and status = 'derived' and attributes->>'source' = 'achats'
+                             and (content like '%%(commandes %%' or content like '%%(livraisons %%')""").fetchall()
+    lines = []
+    for sct in secs:
+        head = sct["content"].split("\n", 1)[0].lstrip("# ")
+        sender = head.split(" — ")[0]
+        year = re.search(r"(\d{4}) \(", head)
+        for ln in sct["content"].split("\n")[1:]:
+            if ln.startswith("- "):
+                lines.append((sct["id"], sender, (ln[2:7] + "/" + year.group(1)) if year else ln[2:7],
+                              " " + re.sub(r"[^a-z0-9 ]", " ", finances.fold(ln)) + " "))
+    rows = conn.execute("""select r.relationship_id::text rid, r.attributes ra, e.canonical_name name
+                           from core.relationships r join core.entities e on e.entity_id = r.object_id
+                           where r.derived_by = %s and r.status = 'derived' and r.valid_to is null
+                             and e.entity_type = 'object'""", (BUILDER,)).fetchall()
+    g = entities.gate(conn, tag)
+    out = {"checked": 0, "matched": 0, "several_senders": 0}
+    for r in rows:
+        words = [w for w in re.sub(r"[^a-z0-9 ]", " ", finances.fold(r["name"])).split() if w not in STOP and len(w) >= 3][:4]
+        if not words or (len(words) == 1 and len(words[0]) < 7):
+            continue
+        out["checked"] += 1
+        m = [ln for ln in lines if all(f" {w} " in ln[3] for w in words)]
+        if not m:
+            continue
+        if len({ln[1] for ln in m}) > 1:
+            out["several_senders"] += 1
+            continue
+        hint = {"expediteur": m[0][1], "dates": sorted({ln[2] for ln in m})[:6], "sections": sorted({ln[0] for ln in m})[:6],
+                "regle": "tous les mots du nom de l'objet dans l'objet d'un e-mail de commande ou d'expédition, un seul expéditeur",
+                "portee": "indice de commande, pas une preuve de possession actuelle"}
+        if (r["ra"] or {}).get("commande_possible") != hint:
+            g.alter("relationships", r["rid"], {"attributes": {**(r["ra"] or {}), "commande_possible": hint}}, op="relate",
+                    decided_by=f"deterministic:{BUILDER}", key=f"{tag}:order:{r['rid']}",
+                    reason="rapprochement inventaire ↔ e-mails de commande")
+        out["matched"] += 1
+    return out
+
+
 def run(db_id: str, label: str, as_objects: bool, dry_run: bool) -> dict:
     from walter_memory import documents, entities, ingestion
     from walter_memory.db import connection
@@ -300,6 +349,7 @@ def run(db_id: str, label: str, as_objects: bool, dry_run: bool) -> dict:
         with connection() as conn:
             res = objects(conn, db, md, tag)
             res["purchases"] = reconcile_purchases(conn, tag)
+            res["orders"] = reconcile_orders(conn, tag)
             ingestion.set_checkpoint(CONNECTOR, db_id, {"summary": summary, "edited": db["edited"]}, conn=conn)
         entities.relevance(res.pop("ids"), tag=tag)
         out |= res | {"tag": tag, "undo": f"knowledge.revert({tag!r}, confirm=True)"}
