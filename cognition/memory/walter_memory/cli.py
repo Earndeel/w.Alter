@@ -115,6 +115,10 @@ def main(argv=None) -> None:
     cs.add_argument("action", choices=["list", "show", "understand", "tick", "expire"]); cs.add_argument("key", nargs="?")
     cs.add_argument("--depth", default="overview"); cs.add_argument("--force", action="store_true")
     cs.add_argument("--dry", action="store_true"); cs.add_argument("--tag", default=None)
+    tr = sub.add_parser("tranches", help="his history period after period (tranches.py): plan [--apply] (adaptive slices), "
+                        "status, brief <T..> (what the Builder starts from), understand <T..> (the Builder on one slice now)")
+    tr.add_argument("action", choices=["plan", "status", "brief", "understand"]); tr.add_argument("slice", nargs="?")
+    tr.add_argument("--apply", action="store_true"); tr.add_argument("--account"); tr.add_argument("--brief-only", action="store_true")
     iv = sub.add_parser("investigate", help="Builder investigations of understanding (investigate.py): brief <key> (what it starts "
                         "from), run <key> (one now, read-only, Opus on the owner's subscription), consider <key>, due (run the "
                         "most important queued one if capacity allows), status")
@@ -427,6 +431,22 @@ def main(argv=None) -> None:
         else:
             r = views.read({"depth": a.depth, "key": a.key, "shadow": True, "privacy": "local_only", "max_tokens": 6000})
             print(r.get("content") or r)
+    elif a.cmd == "tranches":
+        from . import investigate, tranches
+        if a.action == "plan":
+            r = tranches.plan(apply=a.apply)
+            _print({"applied": a.apply, "slices": [{k: x.get(k) for k in ("id", "label", "messages")} | {"understood": bool(x.get("understood"))}
+                                                    for x in r["slices"]]})
+        elif a.action == "status":
+            _print(tranches.status())
+        elif not a.slice:
+            p.error(f"tranches {a.action} needs a slice id (T01…)")
+        elif a.action == "brief":
+            investigate.strict_reader()
+            print(investigate.slice_brief(a.slice)["text"])
+        else:
+            r = investigate.run_slice(a.slice, account=a.account)
+            _print({k: v for k, v in r.items() if k not in ("answer", "trace")})
     elif a.cmd == "investigate":
         from . import investigate
         investigate.strict_reader()          # what this process reads goes to Claude or Gemini: never local_only

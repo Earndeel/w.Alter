@@ -53,7 +53,20 @@ CONTACT_SOURCES = ("beeper",)
 # W.Alter: read like an agent conversation (Monsieur ↔ assistant), by backfill only (an export, no live stream), with the
 # assistant named; what it says is its own word (« rapporté par ChatGPT »), never W.Alter's nor a fact of his life.
 EXTERNAL_ASSISTANTS = {"chatgpt": "ChatGPT"}
-SOURCES = RUNTIMES + CONTACT_SOURCES + tuple(EXTERNAL_ASSISTANTS)
+# 04/12/2026 (mission « construction de ma base cognitive par tranches »): his e-mails are the only trace of his oldest
+# years (2013→), and nothing read them. They go through the same reading as a contact conversation (received = a third
+# party), by history backfill only, each read as a message: email.sent ≈ message.sent (READ_AS), the subject and the
+# sender named, the quoted earlier mails cut (they are read in their own place), promotions set aside as noise.
+MAIL_SOURCES = ("gmail",)
+MAIL_TYPES = ("email.sent", "email.received")
+READ_TYPES = MESSAGE_TYPES + MAIL_TYPES
+EVENT_TYPE = "replace(e.event_type, 'email.', 'message.')"      # an e-mail read as a message (sent = Monsieur)
+SOURCES = RUNTIMES + CONTACT_SOURCES + tuple(EXTERNAL_ASSISTANTS) + MAIL_SOURCES
+MAIL_NOTE = ("Ici ce sont des e-mails (objet et expéditeur indiqués), pas une messagerie ; chaque e-mail reçu a son propre "
+             "expéditeur, personne ou organisation. Un e-mail d'une école, d'un employeur, d'une administration, d'une banque ou "
+             "d'un commerçant renseigne sur la situation de Monsieur (inscription, emploi, démarche, contrat, commande, logement) "
+             "seulement par ce qu'il établit ; une offre, une publicité ou une lettre d'information n'est ni un intérêt ni un "
+             "choix de Monsieur. Date de l'événement ≠ date de l'e-mail quand le texte le dit.")
 EXTERNAL_NOTE = ("Ici l'assistant n'est pas W.Alter mais {name}, un assistant externe que Monsieur consulte. Ses réponses sont "
                  "des informations générales et des suggestions : jamais un fait sur la vie de Monsieur, une action de W.Alter "
                  "ni une décision de Monsieur. Ce qui compte : ce que Monsieur dit de lui, de sa vie, de ses proches, de ses "
@@ -322,7 +335,7 @@ def set_live_start(at: datetime | None = None) -> str:
 
 
 def channel(source: str) -> str:
-    return "contact" if source in CONTACT_SOURCES else "agent"
+    return "contact" if source in CONTACT_SOURCES + MAIL_SOURCES else "agent"
 
 
 def contacts_start(conn) -> datetime | None:
@@ -430,23 +443,27 @@ def _noise(m: dict) -> str | None:
         return "automated_review"
     if is_test_session(m["thread_id"] or "", m.get("cwd") or ""):
         return "test_session"
+    if m.get("source") in MAIL_SOURCES and m["event_type"] == "message.received" and \
+            any(x in (m.get("labels") or []) for x in PROMOTION):
+        return "promotion"
     return None
 
 
 def pending_events(conn, source: str, thread_id: str, start: datetime | None) -> list[dict]:
     return conn.execute("""
-        select e.event_id, e.event_type, e.occurred_at, e.ingested_at, e.content, e.privacy_class, e.thread_id,
+        select e.event_id, {EVENT_TYPE} as event_type, e.occurred_at, e.ingested_at, e.content, e.privacy_class, e.thread_id,
                e.payload->>'model' as model, e.payload->>'cwd' as cwd, e.source, e.source_id, e.object_refs,
                e.actor_identity_id::text as actor, e.payload->'chat'->>'type' as chat_type,
-               e.payload->'attachments' as files
+               e.payload->'attachments' as files, e.payload->>'subject' as subject, e.payload->>'from' as mail_from,
+               e.payload->'labels' as labels
         from core.events e
         where e.source = %s and e.thread_id = %s and e.event_type = any(%s)
           and (%s::timestamptz is null or e.ingested_at >= %s::timestamptz)
           and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)
           and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
                           and r.payload->>'target_event_id' = e.event_id::text)
-        order by e.occurred_at, e.event_id""",
-                        (source, thread_id, list(MESSAGE_TYPES), start, start, PROCESSOR)).fetchall()
+        order by e.occurred_at, e.event_id""".replace("{EVENT_TYPE}", EVENT_TYPE),
+                        (source, thread_id, list(READ_TYPES), start, start, PROCESSOR)).fetchall()
 
 
 def contact_messages(conn, rows: list[dict], now: datetime | None = None) -> list[dict]:
@@ -455,7 +472,8 @@ def contact_messages(conn, rows: list[dict], now: datetime | None = None) -> lis
     words of its files (a voice note's transcript, a document's text), so quotes are checked against them. A file whose
     text is not derived yet and arrived less than AWAIT_TEXT ago sets `awaiting` (the reader holds from there)."""
     from . import events as ev_mod
-    rows = [dict(r) for r in rows if r.get("chat_type") == "single"]
+    rows = [mail_message(dict(r)) if r.get("source") in MAIL_SOURCES else dict(r) for r in rows
+            if r.get("chat_type") == "single" or r.get("source") in MAIL_SOURCES]
     if not rows:
         return []
     now = now or datetime.now(timezone.utc)
@@ -473,7 +491,7 @@ def contact_messages(conn, rows: list[dict], now: datetime | None = None) -> lis
             r["speaker"], r["speaker_id"] = "Monsieur", None
         else:
             w = who.get(r.get("actor") or "") or {}
-            r["speaker"], r["speaker_id"] = w.get("name") or "Contact", w.get("entity_id")
+            r["speaker"], r["speaker_id"] = w.get("name") or r.get("sender_name") or "Contact", w.get("entity_id")
         files = readable.get(str(r["event_id"]), [])
         said = [ev_mod.attachment_line(a) for a in files if a.get("text")]
         if said:
@@ -488,16 +506,35 @@ def contact_messages(conn, rows: list[dict], now: datetime | None = None) -> lis
     return rows
 
 
+QUOTED = re.compile(r"(?ms)^(?:-{2,}\s*(?:Original Message|Message d'origine|Forwarded message|Message transféré)\s*-{2,}"
+                    r"|(?:Le|On)\b[^\n]{0,200}?(?:a écrit|wrote)\s*:).*\Z")
+PROMOTION = ("CATEGORY_PROMOTIONS",)
+
+
+def mail_message(r: dict) -> dict:
+    """An e-mail as the extraction reads it: who wrote it (the From display name), its subject, its own words only (the
+    earlier mails it quotes are read in their own place)."""
+    body = QUOTED.sub("", r.get("content") or "")
+    body = "\n".join(x for x in body.splitlines() if not x.lstrip().startswith(">")).strip()
+    subject = (r.get("subject") or "").strip()
+    r["content"] = (f"[e-mail · objet : {subject}] " if subject else "[e-mail] ") + body
+    frm = (r.get("mail_from") or "").strip()
+    m = re.match(r'\s*"?([^"<]+?)"?\s*<', frm)
+    r["sender_name"] = (m[1].strip() if m else frm.split("@")[0]) or None
+    return r
+
+
 def _context(conn, source: str, thread_id: str, before) -> list[dict]:
-    rows = conn.execute("""select e.event_id, e.event_type, e.occurred_at, e.ingested_at, e.content,
+    rows = conn.execute(f"""select e.event_id, {EVENT_TYPE} as event_type, e.occurred_at, e.ingested_at, e.content,
                                   e.payload->>'model' as model, e.thread_id, e.privacy_class,
                                   e.payload->>'cwd' as cwd, e.source, e.source_id, e.object_refs,
                                   e.actor_identity_id::text as actor, e.payload->'chat'->>'type' as chat_type,
-                                  e.payload->'attachments' as files from core.events e
+                                  e.payload->'attachments' as files, e.payload->>'subject' as subject,
+                                  e.payload->>'from' as mail_from, e.payload->'labels' as labels from core.events e
                            where e.source = %s and e.thread_id = %s and e.event_type = any(%s)
                              and e.occurred_at < %s and e.privacy_class = 'cloud_allowed'
                            order by e.occurred_at desc limit 20""",
-                        (source, thread_id, list(MESSAGE_TYPES), before)).fetchall()
+                        (source, thread_id, list(READ_TYPES), before)).fetchall()
     if channel(source) == "contact":
         rows = contact_messages(conn, rows)
     return [r for r in rows if not _noise(r)][:CONTEXT_MSGS][::-1]
@@ -866,6 +903,9 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         name = next((m["speaker"] for m in seg + context if m["event_type"] == "message.received"
                      and m.get("speaker")), "le contact")
         tpl, prompt_hash = prompt_for("contact")
+        if source in MAIL_SOURCES:
+            tpl = tpl.replace("{context}", MAIL_NOTE + "\n\n{context}", 1)
+            prompt_hash = f"{prompt_hash}+{source}"
         prompt = tpl.format(contact=name, **fields)
     else:
         tpl, prompt_hash = prompt_for("agent")
@@ -1392,7 +1432,7 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
         seeds = conn.execute("""select source, thread_id, occurred_at, event_id from core.events
                                 where event_id = any(%s::uuid[]) and source = any(%s) and event_type = any(%s)
                                   and thread_id is not null""",
-                             ([str(e) for e in event_ids], list(SOURCES), list(MESSAGE_TYPES))).fetchall()
+                             ([str(e) for e in event_ids], list(SOURCES), list(READ_TYPES))).fetchall()
     by_thread = defaultdict(set)
     for r in seeds:
         by_thread[(r["source"], r["thread_id"])].add(str(r["event_id"]))
@@ -1438,7 +1478,7 @@ def backfill(event_ids: list[str], *, tag: str, chat=None, budget: str = "backfi
                 msgs = contact_messages(conn, msgs)
             allm = conn.execute("""select event_id::text from core.events where source = %s and thread_id = %s
                                    and event_type = any(%s) order by occurred_at, event_id""",
-                                (source, thread_id, list(MESSAGE_TYPES))).fetchall()
+                                (source, thread_id, list(READ_TYPES))).fetchall()
         order = [r["event_id"] for r in allm]
         want = set()
         for e in by_thread[key]:
@@ -1594,7 +1634,15 @@ def catchup_messages(events: int = 120, *, workers: int = 2, dry: bool = False, 
         ids = [str(r["event_id"]) for r in conn.execute(
             f"select e.event_id {sql} order by e.occurred_at, e.event_id limit %s", (*args, events)).fetchall()]
         if not ids:      # the runtimes' window is read: the rest of the owner's history, in the background
-            return {"done": True, "remaining": 0, "history": history_slice(dry=dry, chat=chat)}
+            out = {"done": True, "remaining": 0, "history": history_slice(dry=dry, chat=chat)}
+            if not dry:  # then the Builder on the first slice fully read, when its capacity allows (tranches.tick)
+                try:
+                    from . import tranches
+                    out["tranches"] = tranches.tick()
+                except Exception as e:  # noqa: BLE001 — understanding a slice never blocks the reading
+                    log.warning("tranches tick: %s", e)
+                    out["tranches"] = {"error": str(e)[:200]}
+            return out
     tag = f"rattrapage-{datetime.now(timezone.utc):%Y-%m-%d}"
     out = backfill(ids, tag=tag, chat=chat, window=0, workers=workers, dry=dry, generation="g1")
     with connection() as conn:
@@ -1680,17 +1728,26 @@ def history_slice(*, dry: bool = False, chat=None) -> dict:
             held.append({"reader": reader.get("name"), **pace})
             continue
         classes = privacy.allowed_classes(reader["ceiling"]) if reader.get("ceiling") in privacy.ORDER else None
-        with connection() as conn:
-            for source in cfg.get("sources") or []:
-                if source not in SOURCES:
-                    continue
-                ids = _history_ids(conn, source, int(reader["events"]), int(reader["workers"]), classes)
-                if ids:
-                    break
-            else:
-                continue
         name = reader.get("name") or "sol"
-        tag = f"historique-{source}-{datetime.now(timezone.utc):%Y-%m-%d}" + ("" if name == "sol" else f"-{name}")
+        if cfg.get("order") == "tranches":       # 04/12/2026: period after period, every source of the period at once
+            from . import tranches
+            with connection() as conn:
+                sl, ids = tranches.next_ids(conn, classes=classes, events=int(reader["events"]))
+            if not ids:
+                continue
+            source = f"tranche {sl['id']}"
+            tag = f"tranche-{sl['id']}-{datetime.now(timezone.utc):%Y-%m-%d}" + ("" if name == "sol" else f"-{name}")
+        else:
+            with connection() as conn:
+                for source in cfg.get("sources") or []:
+                    if source not in SOURCES:
+                        continue
+                    ids = _history_ids(conn, source, int(reader["events"]), int(reader["workers"]), classes)
+                    if ids:
+                        break
+                else:
+                    continue
+            tag = f"historique-{source}-{datetime.now(timezone.utc):%Y-%m-%d}" + ("" if name == "sol" else f"-{name}")
         with privacy.stricter_reader(reader.get("ceiling")):
             out = backfill(ids, tag=tag, chat=_reader_chat(reader.get("model"), chat), window=0,
                            workers=int(reader["workers"]), dry=dry, generation="g1")

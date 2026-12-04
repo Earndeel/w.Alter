@@ -688,6 +688,12 @@ def _targets(conn, answer: dict, rows: dict) -> dict[str, dict]:
                                     where entity_id::text = %s and status <> 'merged'""", (to[7:],)).fetchone()
                 if r and privacy.cloud_readable(r["privacy_class"]):
                     out[to] = {"to": f"entity:{r['id']}", "label": r["name"]}
+            elif re.fullmatch(r"view:.+#P\d+", to):      # a point of another understanding (a slice's link to an earlier one)
+                from .understanding import current
+                vk, _, n = to[5:].rpartition("#P")
+                u = current(conn, vk)
+                if u and int(n) <= len(u["points"]) and privacy.cloud_readable(u.get("cls") or "cloud_allowed"):
+                    out[to] = {"to": f"view:{vk}", "label": " ".join(u["points"][int(n) - 1]["text"].split())[:160]}
             elif to.startswith("view:"):
                 r = conn.execute("select view_key, title, privacy_class from views.view where view_key = %s", (to[5:],)).fetchone()
                 if r and privacy.cloud_readable(r["privacy_class"]):
@@ -697,7 +703,7 @@ def _targets(conn, answer: dict, rows: dict) -> dict[str, dict]:
     return out
 
 
-def store_answer(key: str, answer: dict, b: dict, meta: dict, trace: list[dict]) -> dict:
+def store_answer(key: str, answer: dict, b: dict, meta: dict, trace: list[dict], *, max_points: int | None = None) -> dict:
     """The Builder's answer through Memory's understanding gate: proofs checked (a cited ref must exist and be readable),
     earlier points kept or revised by P…, versions kept (knowledge.revert), relations by the same rules as any understanding."""
     from . import privacy
@@ -729,7 +735,7 @@ def store_answer(key: str, answer: dict, b: dict, meta: dict, trace: list[dict])
             a, z = back.get(str(l.get("from"))), back.get(str(l.get("to")))
             if a and z:
                 links_in.append({**l, "from": a, "to": z})
-    points, given_up, dropped = _checked(use, answer, refs, prev, False, max_points=int(settings()["max_points"]))
+    points, given_up, dropped = _checked(use, answer, refs, prev, False, max_points=int(max_points or settings()["max_points"]))
     if not points:
         return {"status": "no_points", "dropped": dropped}
     gaps = []
@@ -752,6 +758,254 @@ def store_answer(key: str, answer: dict, b: dict, meta: dict, trace: list[dict])
         conn.execute("""update views.view set attributes = attributes || jsonb_build_object('investigated_at', %s::text) where view_key = %s""",
                      (meta["at"], key))
     return {**res, "dropped": dropped, "gaps": len(gaps)}
+
+
+# ---------------------------------------------------------------- a period of his life (04/12/2026, « par tranches »)
+# Monsieur: « Confie la compréhension approfondie de la période au Builder avec Opus 5.5 High » — one investigation per
+# slice (tranches.py), once the slice's messages are read by the extraction. Not a report and not a portrait of the
+# period: what the slice adds to or changes in the ONE cumulative understanding of him, i.e. the facets of his portrait
+# (entity:owner/<dimension>), each point with the period it is about. Same tools, rules, verification and gate as any
+# investigation; earlier points are kept unless revised or given up (understanding._checked), with no ceiling.
+SLICE_TASK = """
+
+=== Cette enquête porte sur UNE TRANCHE de sa vie (elle remplace la consigne « Réponse finale » ci-dessus) ===
+Monsieur fait assimiler son histoire période après période, de la plus ancienne à aujourd'hui, pour que Memory construise UNE
+compréhension cumulative de lui (pas un rapport, pas un portrait de la période). La compréhension cumulée ci-dessus est organisée
+en dimensions (entity:owner/<dimension>), points P… numérotés globalement.
+
+Ce qu'il faut comprendre de la tranche, d'après les données et à la profondeur qu'elles permettent (ces pistes ne sont pas une
+grille) : ce qu'il vivait ; sa situation personnelle, familiale, scolaire, professionnelle, matérielle ; ses activités et
+expériences ; ses intentions, ambitions et préoccupations ; ses décisions et leurs conséquences observables ; ses relations et leur
+évolution (qui est la personne / ce qu'est la relation / ce que montrent les mesures / l'histoire de la relation — la fréquence
+n'est pas l'importance) ; ses habitudes, goûts et préférences ; ses ressources et contraintes ; les changements ; et surtout ce qui
+relie cette période aux précédentes (ce qui perdure, évolue, disparaît, apparaît).
+
+Méthode :
+- pars des connaissances extraites de la tranche (listées) : ce sont des énoncés individuels, à explorer, pas à résumer ;
+- retourne aux messages d'origine (memory_events avec since/until, thread_id) quand un sujet compte ou qu'un énoncé est ambigu ;
+- une source ULTÉRIEURE (ou intemporelle : arbre familial, CV, documents) peut éclairer la tranche : lis-la, mais distingue la
+  date de l'événement (period), la date où l'information a été exprimée (celle de sa preuve) — Memory date elle-même son
+  apprentissage ;
+- connexions : intentions ↔ actions, expériences ↔ décisions, relations ↔ choix, et avec les points des périodes précédentes.
+
+Réponse (le schéma est imposé) :
+- points = UNIQUEMENT ce que la tranche ajoute ou change : points nouveaux, et P… révisés (from = le P, même dimension) ; un P
+  que tu ne touches pas reste tel quel — ne le recopie pas ;
+- aspect = la dimension : reprends le nom exact d'une dimension existante quand elle convient ; sinon une dimension large et
+  durable, nommée en quelques mots (pas le nom de la tranche) ;
+- period = la période dont parle le point (« 2014 », « 09/2015 → 06/2017 », « depuis 2016 », « intemporel ») ;
+- connects.to peut viser un point de cette réponse (point:<n>) ou un point existant (P<n>) ;
+- given_up = les P que la tranche dément (avec la preuve) ;
+- open_questions = ce que les données ne peuvent pas t'apprendre et que Monsieur seul sait (il répondra par note vocale, en
+  racontant librement) : rattache chacune à sa dimension (aspect) et à sa période ; jamais ce qu'une source disponible dit ;
+- gaps = ce qui manque dans les données de cette tranche (sources absentes, messages illisibles pour toi, périodes vides)."""
+
+SLICE_SCHEMA = json.loads(json.dumps(SCHEMA))
+SLICE_SCHEMA["properties"]["points"]["items"]["properties"]["period"] = {"type": "string"}
+SLICE_SCHEMA["properties"]["points"]["items"]["required"] = ["aspect", "text", "kind", "refs", "period"]
+SLICE_SCHEMA["properties"]["open_questions"]["items"]["properties"].update(aspect={"type": "string"}, period={"type": "string"})
+SLICE_LIST, SLICE_THREADS = 700, 40       # knowledge items listed in the brief (the Builder searches the rest), conversations
+
+
+def _aspect_key(aspect: str | None) -> str:
+    a = " ".join(str(aspect or "").split())[:40].lower().replace("/", "-").strip() or "parcours"
+    return f"entity:owner/{a}"
+
+
+def slice_brief(slice_id: str) -> dict:
+    """What the Builder starts from for a slice: the cumulative understanding (every facet of the owner, points numbered
+    globally), the slice's coverage, its conversations and the knowledge extracted from it, the slices understood before."""
+    from . import privacy, tranches
+    from .understanding import current
+    readable = privacy.allowed_classes("cloud_allowed")
+    with connection() as conn:
+        st = tranches.state(conn)
+        sl = next((x for x in st.get("slices") or [] if x["id"] == slice_id), None)
+        if not sl:
+            raise ValueError(f"unknown slice {slice_id!r} (walter-memory tranches plan)")
+        a, b = tranches.window(sl)
+        cov = tranches.coverage(conn, sl)
+        keys = [r["view_key"] for r in conn.execute("""select view_key from views.view where generation = 'g1' and view_key like 'entity:owner/%%'
+                                                       and coalesce(status, '') <> 'retired' order by view_key""")]
+        facets = [(k, u) for k in keys if (u := current(conn, k)) and u["points"]]
+        threads = conn.execute(f"""
+            select e.source, e.thread_id, count(*) n, min(e.occurred_at)::date a, max(e.occurred_at)::date z,
+                   max(coalesce(e.payload->'chat'->>'title', e.payload->>'subject', '')) title,
+                   count(*) filter (where e.event_type in ('message.sent', 'email.sent')) sent
+            from core.events e where {tranches._readable_sql()} and e.occurred_at >= %(a)s
+              and (%(b)s::timestamptz is null or e.occurred_at < %(b)s) and e.privacy_class = any(%(cls)s)
+            group by 1, 2 order by count(*) desc limit %(k)s""", {"a": a, "b": b, "cls": readable, "k": SLICE_THREADS}).fetchall()
+        items = conn.execute("""
+            select d.item_id::text id, d.kind, d.epistemic, d.content, coalesce(d.valid_from, d.created_at)::date at
+            from core.derived_items d
+            where d.derived_by = 'l3.extract' and d.generation = 'g1' and d.status in ('derived', 'verified', 'contested')
+              and (d.valid_to is null or d.valid_to > now()) and d.privacy_class = any(%(cls)s)
+              and exists (select 1 from core.events e where e.event_id = any(d.source_event_ids) and e.occurred_at >= %(a)s
+                          and (%(b)s::timestamptz is null or e.occurred_at < %(b)s))
+            order by coalesce(d.valid_from, d.created_at), d.item_id limit %(k)s""", {"a": a, "b": b, "cls": readable, "k": SLICE_LIST}).fetchall()
+    gmap, plines = [], []
+    for k, u in facets:
+        plines.append(f"\n## Dimension « {k.split('/', 1)[1]} » ({k}, version {u['version']} du {u['at']:%d/%m/%Y})")
+        for i, p in enumerate(u["points"], 1):
+            gmap.append((k, i, p))
+            proofs = [f"derived:{x}" for x in (p.get("items") or [])[:4]] + [f"event:{x}" for x in (p.get("events") or [])[:2]]
+            plines.append(f"P{len(gmap)} [{p.get('kind')}{', ' + p['period'] if p.get('period') else ''}] {p['text']}"
+                          + (f" — {p['detail'][:300]}" if p.get("detail") else "") + (f" (preuves : {', '.join(proofs)})" if proofs else ""))
+    done = [x for x in st.get("slices") or [] if x.get("understood") and x["id"] != slice_id]
+    src = ", ".join(f"{k} {v['messages']} (lus {v['read']}" + (f", dont {v['local_only_left']} strictement locaux non lus" if v["local_only_left"] else "") + ")"
+                    for k, v in cov["by_source"].items())
+    lines = [f"Objet de l'enquête : la tranche {slice_id} de la vie de Monsieur — {sl['label']} "
+             f"(du {a:%d/%m/%Y} au {(b or datetime.now(timezone.utc)):%d/%m/%Y}, exclu).",
+             f"Messages de la tranche : {cov['messages']} ({src}) ; {cov['knowledge']} connaissances extraites. Les messages strictement "
+             f"locaux (local_only) ne te sont jamais lisibles : seul ce que la VM en a calculé l'est.",
+             "Autres traces de la période (traitements déterministes ; lis les bilans par memory_view, jamais un relevé brut) : "
+             + (", ".join(f"{k} {v}" for k, v in cov["deterministic"].items()) or "aucune"),
+             "Sources intemporelles ou rétrospectives à consulter : documents (CV, arbre MyHeritage, documents officiels masqués, Notion) "
+             "par memory_search / memory_events source=documents ; les tranches suivantes par memory_events.",
+             "Tranches déjà comprises : " + ("; ".join(f"{x['id']} {x['label']}" for x in done) or "aucune (c'est la première)"),
+             f"\nConversations de la tranche (les plus fournies ; memory_events thread_id=… pour les lire) :"]
+    for t in threads:
+        lines.append(f"- {t['source']} thread_id={t['thread_id']} « {(t['title'] or '?')[:80]} » : {t['n']} messages dont {t['sent']} de "
+                     f"Monsieur, {t['a']:%d/%m/%Y} → {t['z']:%d/%m/%Y}")
+    lines.append(f"\nConnaissances extraites de la tranche ({len(items)}{' premières' if len(items) >= SLICE_LIST else ''}, dans l'ordre du temps) :")
+    for r in items:
+        lines.append(f"derived:{r['id']} [{r['kind']}{'/' + r['epistemic'] if r['epistemic'] else ''} · {r['at']:%d/%m/%Y}] "
+                     f"{' '.join((r['content'] or '').split())[:400]}")
+    lines.append("\nCompréhension cumulée de Monsieur, par dimension (P… = points existants) :")
+    lines += plines or ["(aucune dimension encore)"]
+    cls = privacy.strictest("cloud_allowed", *(["local_only"] if privacy.cloud_ceiling() == "local_only" else []))
+    return {"key": f"tranche:{slice_id}", "title": f"Tranche {slice_id} — {sl['label']}", "text": "\n".join(lines) + SLICE_TASK,
+            "prev": {"points": [p for _, _, p in gmap], "open_questions": []}, "cls": cls, "map": gmap, "slice": sl,
+            "facets": {k: u for k, u in facets}}
+
+
+def _split(answer: dict, b: dict) -> dict[str, dict]:
+    """A verified slice answer → one answer per facet, in each facet's own numbering (P…), proofs kept: a reference to a
+    point of another facet becomes that point's own proofs; a link to it, a link to that facet's view."""
+    gmap = b["map"]
+    glob = {f"P{g}": (k, i, p) for g, (k, i, p) in enumerate(gmap, 1)}
+    pts = [p for p in answer.get("points") or [] if isinstance(p, dict)]
+    home = {}
+    for n, p in enumerate(pts, 1):
+        src = glob.get(str(p.get("from") or ""))
+        home[n] = src[0] if src else _aspect_key(p.get("aspect"))
+    out: dict[str, dict] = {}
+    local = {}
+    for n in range(1, len(pts) + 1):
+        f = out.setdefault(home[n], {"points": [], "given_up": [], "open_questions": [], "gaps": [], "method": answer.get("method") or ""})
+        local[n] = len(f["points"]) + 1
+        f["points"].append(None)
+
+    def refs_in(key: str, refs) -> list[str]:
+        r = []
+        for x in refs or []:
+            x = str(x)
+            g = glob.get(x)
+            if not g:
+                r.append(x)
+            elif g[0] == key:
+                r.append(f"P{g[1]}")
+            else:
+                r += [f"derived:{i}" for i in g[2].get("items") or []] + [f"event:{e}" for e in (g[2].get("events") or [])[:3]]
+        return r
+
+    for n, p in enumerate(pts, 1):
+        key = home[n]
+        q = dict(p)
+        src = glob.get(str(p.get("from") or ""))
+        q["from"] = f"P{src[1]}" if src and src[0] == key else None
+        q["refs"] = refs_in(key, p.get("refs"))
+        if p.get("period") and "period" not in str(p.get("detail") or ""):
+            q["detail"] = (f"Période : {p['period']}. " + str(p.get("detail") or "")).strip()
+        conns = []
+        for c in p.get("connects") or []:
+            if not isinstance(c, dict):
+                continue
+            to = str(c.get("to") or "")
+            m = re.fullmatch(r"point:(\d+)", to)
+            if m and int(m[1]) in home:
+                to = f"point:{local[int(m[1])]}" if home[int(m[1])] == key else f"view:{home[int(m[1])]}"
+            elif to in glob:
+                to = f"view:{glob[to][0]}#P{glob[to][1]}"
+            conns.append({**c, "to": to, "refs": refs_in(key, c.get("refs"))})
+        q["connects"] = conns
+        out[key]["points"][local[n] - 1] = q
+    for g in answer.get("given_up") or []:
+        src = glob.get(str((g or {}).get("id") or "")) if isinstance(g, dict) else None
+        if src:
+            f = out.setdefault(src[0], {"points": [], "given_up": [], "open_questions": [], "gaps": [], "method": answer.get("method") or ""})
+            f["given_up"].append({**g, "id": f"P{src[1]}", "refs": refs_in(src[0], g.get("refs"))})
+    biggest = max(out, key=lambda k: len(out[k]["points"])) if out else _aspect_key("parcours")
+    for q in answer.get("open_questions") or []:
+        if not isinstance(q, dict) or not str(q.get("text") or "").strip():
+            continue
+        key = _aspect_key(q["aspect"]) if q.get("aspect") else biggest
+        key = key if key in out or key in b.get("facets", {}) else biggest
+        f = out.setdefault(key, {"points": [], "given_up": [], "open_questions": [], "gaps": [], "method": answer.get("method") or ""})
+        text = q["text"] if not q.get("period") or q["period"] in q["text"] else f"{q['text']} (période : {q['period']})"
+        f["open_questions"].append({**q, "text": text, "refs": refs_in(key, q.get("refs"))})
+    return out
+
+
+def _slice_dir() -> Path:
+    from .purge import _instance
+    base = _instance("state", "memory") or Path(os.environ.get("WALTER_MEMORY_STATE", "/tmp"))
+    d = base / "tranches"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+def run_slice(slice_id: str, *, account: str | None = None, model: str | None = None, effort: str | None = None,
+              store: bool = True) -> dict:
+    """The Builder's investigation of one slice, verified against its proofs, then written into the owner's facets through
+    the understanding gate (each facet its own new version, earlier points kept). Never local_only (strict reader)."""
+    from . import privacy, tranches
+    cfg = settings()
+    model, effort, account = model or cfg["model"], effort or cfg["effort"], account or cfg["dev_account"]
+    with privacy.stricter_reader(cfg["cloud_ceiling"]):
+        b = slice_brief(slice_id)
+        s = session(b["text"], SYSTEM, schema=SLICE_SCHEMA, tools=True, account=account, model=model, effort=effort)
+        _ledger(b["key"], s["meta"], b["cls"], s["error"])
+        saved = _slice_dir() / f"{slice_id}-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.json"
+        fd = os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"slice": b["slice"], "meta": s["meta"], "answer": s["answer"], "trace": s["trace"], "error": s["error"],
+                       "map": [[k, i] for k, i, _ in b["map"]]}, f, ensure_ascii=False, default=str)
+        out = {"slice": slice_id, "meta": s["meta"], "saved": str(saved), "error": s["error"]}
+        if s["error"] or not isinstance(s["answer"], dict):
+            return {**out, "status": "failed", "error": s["error"] or "réponse illisible"}
+        if not store:
+            return {**out, "status": "not_stored"}
+        return {**out, **store_slice(slice_id, s["answer"], b, s["meta"], s["trace"], account=account, model=model, effort=effort)}
+
+
+def store_slice(slice_id: str, answer: dict, b: dict, meta: dict, trace: list[dict], *, account: str, model: str, effort: str) -> dict:
+    from . import tranches
+    cfg = settings()
+    checked, stats = verify(answer, b, account=account, model=model, effort=cfg.get("verify_effort") or effort)
+    zero = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0}
+    _ledger(b["key"], {**meta, "account": account, "model": model, "effort": stats["effort"], "mode": "verify",
+                       "seconds": stats.get("seconds") or 0, "tokens": {**zero, **(stats.get("tokens") or {})}}, b["cls"], stats.get("error"))
+    if stats.get("failed"):
+        return {"status": "not_verified", "verification": stats}
+    parts = _split(checked, b)
+    stored = {}
+    for key, part in parts.items():
+        if not part["points"] and not part["given_up"] and not part["open_questions"]:
+            continue
+        bf = brief(key)
+        prev = (bf.get("prev") or {}).get("points") or []
+        res = store_answer(key, part, bf, {**meta, "verified": stats}, trace, max_points=len(prev) + len(part["points"]) + 5)
+        stored[key] = {k: res.get(k) for k in ("status", "version", "points", "new", "revised", "kept", "dropped") if k in res}
+    news = sum(1 for p in checked.get("points") or [] if not p.get("from"))
+    info = {"facets": sorted(stored), "new": news, "revised": len(checked.get("points") or []) - news,
+            "given_up": len(checked.get("given_up") or []), "questions": len(checked.get("open_questions") or []),
+            "gaps": [" ".join(str(g.get("text") or "").split())[:300] for g in checked.get("gaps") or [] if isinstance(g, dict)][:12],
+            "verification": {k: stats.get(k) for k in ("points", "connects")},
+            "model": model, "effort": effort, "account": account,
+            "seconds": meta.get("seconds"), "turns": meta.get("turns"), "tokens": meta.get("tokens")}
+    tranches.mark_understood(slice_id, info)
+    return {"status": "stored", "facets": stored, **info}
 
 
 # ---------------------------------------------------------------- verification against the proofs (measured need, 04/12)
