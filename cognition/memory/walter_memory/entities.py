@@ -550,6 +550,9 @@ related as (select object_id id from core.relationships where status in ('derive
 spoke as (       -- the groups the owner writes in
     select distinct e.entity_id id from core.entities e join core.events ev on ev.thread_id = e.attributes->>'thread_id'
       and ev.source = 'beeper' and ev.event_type = 'message.sent' where e.entity_type = 'group'),
+held as (        -- the objects he owns, ordered or wants (inventory, 2026-12-04)
+    select object_id id from core.relationships where predicate in ('owns', 'wants') and status in ('derived', 'confirmed')
+      and valid_to is null),
 stays as (       -- the places he comes back to, or stays at
     select (attributes->>'place_id')::uuid id, count(distinct valid_from::date) days,
            sum(extract(epoch from (attributes->>'end')::timestamptz - (attributes->>'start')::timestamptz)) / 3600 hours
@@ -569,6 +572,7 @@ select e.entity_id::text id, e.status, e.entity_type, case
          when e.entity_id in (select id from known) then 'connaissances' end
     when e.entity_type = 'topic' then case when e.attributes->>'origin' = 'entities.cited@1'      -- a subject followed over time
          and e.entity_id in (select id from known where n >= 4 and days >= 2) then 'sujet suivi' end
+    when e.entity_type = 'object' and e.entity_id in (select id from held) then 'possédé, commandé ou envisagé'
     when e.attributes ? 'path' or e.attributes ? 'module' then 'connaissances'
     when e.entity_id in (select id from known where n >= 3 or not e.attributes ? 'candidate') then 'connaissances'
     when e.entity_id in (select id from related) then 'relation'
