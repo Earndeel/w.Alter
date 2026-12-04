@@ -1602,12 +1602,14 @@ def catchup_messages(events: int = 120, *, workers: int = 2, dry: bool = False, 
     return out
 
 
-def _history_ids(conn, source: str, events: int, threads: int) -> list[str]:
+def _history_ids(conn, source: str, events: int, threads: int, classes: list[str] | None = None) -> list[str]:
     """The next uncovered messages of a history source. A contact source: its 1:1 conversations ingested before
     contacts_start (live reads the rest), the richest conversations first (the owner's closest people first), oldest
-    first within each, `threads` conversations at once. Another source (an external assistant's export): oldest first."""
+    first within each, `threads` conversations at once. Another source (an external assistant's export): oldest first.
+    classes: only messages of these privacy classes (a stricter reader: the rest waits for a reader allowed to read it)."""
     base = """from core.events e where e.source = %(src)s and e.event_type = any(%(types)s) and e.thread_id is not null
               and (not %(contact)s or (e.payload->'chat'->>'type' = 'single' and e.ingested_at < %(start)s))
+              and (%(classes)s::text[] is null or e.privacy_class = any(%(classes)s::text[]))
               and not exists (select 1 from extraction.covered cv where cv.processor = %(proc)s and cv.event_id = e.event_id)
               and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
                               and r.payload->>'target_event_id' = e.event_id::text)"""
@@ -1615,7 +1617,7 @@ def _history_ids(conn, source: str, events: int, threads: int) -> list[str]:
     start = contacts_start(conn) if contact else None
     if contact and start is None:
         return []
-    args = {"src": source, "types": list(MESSAGE_TYPES), "contact": contact, "start": start, "proc": PROCESSOR}
+    args = {"src": source, "types": list(MESSAGE_TYPES), "contact": contact, "start": start, "proc": PROCESSOR, "classes": classes}
     if not contact:
         return [str(r["event_id"]) for r in conn.execute(
             f"select e.event_id {base} order by e.occurred_at, e.event_id limit %(n)s", {**args, "n": events}).fetchall()]
@@ -1628,6 +1630,32 @@ def _history_ids(conn, source: str, events: int, threads: int) -> list[str]:
         {**args, "t": t, "n": each}).fetchall()]
 
 
+def history_readers(cfg: dict | None = None) -> list[dict]:
+    """organic.toml [history] readers: who reads the history, in order, each on its own subscription's slack.
+    A reader = {name, subscription, model (an exact Router model; none = the extraction poste), ceiling (the strictest
+    privacy class it may read; none = the setting's), and optionally its own events / workers / margin / pace ceiling
+    (key pace_ceiling)}. Without readers: the one reader of [history] (subscription, poste) as before."""
+    cfg = cfg or {}
+    base = {"events": int(cfg.get("events", 160)), "workers": int(cfg.get("workers", 3)),
+            "margin": cfg.get("margin", 10), "ceiling_pct": cfg.get("ceiling", 75)}
+    out = []
+    for r in cfg.get("readers") or [{"name": "sol", "subscription": cfg.get("subscription") or "openai-plus"}]:
+        r = {**base, **r}
+        if "pace_ceiling" in r:
+            r["ceiling_pct"] = r["pace_ceiling"]
+        out.append(r)
+    return out
+
+
+def _reader_chat(model: str | None, chat=None):
+    if chat or not model:
+        return chat
+
+    def exact(messages, poste=None, **kw):       # the extraction's call, sent to the reader's own model
+        return llm.chat(messages, model=model, **kw)
+    return exact
+
+
 def history_slice(*, dry: bool = False, chat=None) -> dict:
     """The owner's whole history (03/12/2026, mission « Assimilation globale et compréhension cognitive personnelle »):
     once the runtimes' window is read, each catch-up run reads one slice of the history sources, in the order of
@@ -1636,28 +1664,44 @@ def history_slice(*, dry: bool = False, chat=None) -> dict:
     relations, events and entities at once. Background load: a slice starts only within the subscription's slack
     (quota.background: below the week's linear pace minus a margin, below a ceiling), so development and daily use keep
     their share; switch [stages] history (\"paused\" suspends, \"active\" resumes where it stopped: coverage is
-    idempotent). Ledger per source and day: tag historique-<source>-YYYY-MM-DD (backfill_revert undoes it)."""
+    idempotent). Ledger per source and day: tag historique-<source>-YYYY-MM-DD (backfill_revert undoes it).
+    Readers (04/12/2026, mission « initialisation cognitive »; blind pilot: Gemini 4 Neon = Sol on the same messages):
+    each reader with slack on its own subscription reads one slice per run, in order; a reader with a stricter
+    privacy ceiling (Gemini: never local_only) only takes the messages it may read, the others wait for Sol."""
     from . import organic, quota
     if organic.stage("history")["mode"] != "active":
         return {"stopped": "paused"}
     cfg = organic.settings().get("history") or {}
-    pace = quota.background(cfg)
-    if not pace["ok"]:
-        return {"stopped": "pace", **pace}
-    events, workers = int(cfg.get("events", 160)), int(cfg.get("workers", 3))
-    with connection() as conn:
-        for source in cfg.get("sources") or []:
-            if source not in SOURCES:
+    runs, held = [], []
+    for reader in history_readers(cfg):
+        pace = quota.background({"subscription": reader["subscription"], "ceiling": reader["ceiling_pct"],
+                                 "margin": reader["margin"]})
+        if not pace["ok"]:
+            held.append({"reader": reader.get("name"), **pace})
+            continue
+        classes = privacy.allowed_classes(reader["ceiling"]) if reader.get("ceiling") in privacy.ORDER else None
+        with connection() as conn:
+            for source in cfg.get("sources") or []:
+                if source not in SOURCES:
+                    continue
+                ids = _history_ids(conn, source, int(reader["events"]), int(reader["workers"]), classes)
+                if ids:
+                    break
+            else:
                 continue
-            ids = _history_ids(conn, source, events, workers)
-            if ids:
-                break
-        else:
-            return {"done": True}
-    tag = f"historique-{source}-{datetime.now(timezone.utc):%Y-%m-%d}"
-    out = backfill(ids, tag=tag, chat=chat, window=0, workers=workers, dry=dry, generation="g1")
-    out.update(source=source, pace={k: pace.get(k) for k in ("subscription", "used_percent", "allowed_percent")})
-    return out
+        name = reader.get("name") or "sol"
+        tag = f"historique-{source}-{datetime.now(timezone.utc):%Y-%m-%d}" + ("" if name == "sol" else f"-{name}")
+        with privacy.stricter_reader(reader.get("ceiling")):
+            out = backfill(ids, tag=tag, chat=_reader_chat(reader.get("model"), chat), window=0,
+                           workers=int(reader["workers"]), dry=dry, generation="g1")
+        out.update(source=source, reader=name, model=reader.get("model"),
+                   pace={k: pace.get(k) for k in ("subscription", "used_percent", "allowed_percent")})
+        runs.append(out)
+    if runs:
+        return runs[0] if len(runs) == 1 else {"runs": runs, "held": held}
+    if held and len(held) == len(history_readers(cfg)):
+        return {"stopped": "pace", **held[0], "held": held}
+    return {"done": True, "held": held} if held else {"done": True}
 
 
 _LEFT: dict = {}
@@ -1679,7 +1723,10 @@ def history_status() -> dict:
     """What is left of each history source (messages not yet read), and the gate's verdict now."""
     from . import organic, quota
     cfg = organic.settings().get("history") or {}
-    return {"stage": organic.stage("history")["mode"], "pace": quota.background(cfg), "sources": _history_counts()}
+    readers = {r.get("name") or "sol": {"model": r.get("model") or f"poste {POSTE}", "ceiling": r.get("ceiling"),
+                                        "pace": quota.background({"subscription": r["subscription"], "ceiling": r["ceiling_pct"],
+                                                                  "margin": r["margin"]})} for r in history_readers(cfg)}
+    return {"stage": organic.stage("history")["mode"], "readers": readers, "sources": _history_counts()}
 
 
 def _history_counts() -> dict:

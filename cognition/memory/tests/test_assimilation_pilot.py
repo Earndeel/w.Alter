@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from test_contact_extraction import NOW, Model as ContactModel, contact, say, isolated  # noqa: F401 — fixture
 from test_understanding import Model, point
-from walter_memory import extract2, understanding
+from walter_memory import extract2, privacy, understanding
 from walter_memory.db import connection
 
 
@@ -229,3 +229,53 @@ def test_the_interview_guide_is_read_from_the_understandings_and_served_as_a_vie
     with connection() as c:                       # Context tells what it does not know yet, and who said what
         text, _ = understanding._owner_view(c, "qu'est-ce que tu ne sais pas de mon passé à Lyon", 1500)
     assert "Ce que Walter ne sait pas encore" in text and f"quitté Lyon {tag}" in text and "dit par lui" in text
+
+
+def test_a_stricter_reader_of_the_history_never_gets_local_only_which_waits_for_sol(monkeypatch):
+    """04/12/2026 (« les données local_only ne doivent pas être transmises à Claude ou Gemini »): the Gemini reader reads
+    the shareable messages on its own subscription's slack; a local_only message is left uncovered for Sol, and every
+    call made while Gemini reads sees the stricter ceiling, whatever « oui tout » allows."""
+    from walter_memory import events, organic, quota
+    chat, old = f"chatgpt-{uuid.uuid4().hex[:8]}", NOW.replace(year=2000)
+    mk = lambda et, text, at, cls: {"event_type": et, "source": "chatgpt", "source_account": "pytest", "source_id": uuid.uuid4().hex,
+                                    "thread_id": chat, "occurred_at": at, "content": text, "privacy_class": cls, "payload": {}}
+    retract = lambda evs: evs and events.record_events([{"event_type": "event.retracted", "source": "walter", "source_id": f"retract:{e}",
+                                                         "occurred_at": NOW, "payload": {"target_event_id": str(e)}, "privacy_class": "cloud_allowed"}
+                                                        for e in evs])
+    with connection() as conn:
+        retract([r["event_id"] for r in conn.execute("""select event_id from core.events e where source = 'chatgpt'
+                   and occurred_at < '2002-01-01' and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                   and r.payload->>'target_event_id' = e.event_id::text)""")])
+    ids = events.record_events([mk("message.sent", "Je cherche un vélo de route pour mes sorties du dimanche", old, "cloud_allowed"),
+                                mk("message.sent", "Mon numéro de dossier médical est le 4471", old + timedelta(minutes=1), "local_only")])["event_ids"]
+    base = organic.settings()
+    conf = {**base, "privacy": {**base["privacy"], "cloud_context": "local_only"}, "stages": {**base["stages"], "history": "active"},
+            "history": {**base["history"], "sources": ["chatgpt"], "events": 5, "workers": 1,
+                        "readers": [{"name": "neon", "subscription": "google-ai-pro", "model": "gemini-test", "ceiling": "redacted_cloud"},
+                                    {"name": "sol", "subscription": "openai-plus"}]}}
+    monkeypatch.setattr(organic, "settings", lambda: conf)
+    monkeypatch.setattr(quota, "background", lambda cfg=None, **k: {"ok": (cfg or {}).get("subscription") == "google-ai-pro",
+                                                                     "subscription": (cfg or {}).get("subscription"), "reason": "rythme"})
+    seen = []
+
+    def gemini(messages, *, model, **kw):
+        seen.append((model, privacy.cloud_ceiling(), messages[0]["content"]))
+        return {"content": json.dumps({"items": [{"type": "fait", "author": "monsieur", "domain": "personnel",
+                                                  "text": "Monsieur cherche un vélo de route pour ses sorties du dimanche.",
+                                                  "msgs": [1], "quote": "un vélo de route pour mes sorties du dimanche"}]}),
+                "cost_usd": 0.0, "model": model, "usage": {}}
+    monkeypatch.setattr(extract2.llm, "chat", gemini)
+    r = extract2.history_slice()
+    try:
+        assert r["reader"] == "neon" and r["items"] == 1 and r["tag"].endswith("-neon")
+        assert seen and all(m == "gemini-test" and c == "redacted_cloud" and "4471" not in t for m, c, t in seen)
+        assert privacy.cloud_ceiling() == "local_only"                       # the setting is back once Gemini has read
+        with connection() as conn:
+            covered = {str(x["event_id"]) for x in conn.execute(
+                "select event_id from extraction.covered where event_id = any(%s::uuid[])", (ids,))}
+        assert covered == {str(ids[0])}                                       # the local_only message waits for Sol
+        assert extract2.history_slice() == {"done": True, "held": [{"reader": "sol", "ok": False, "subscription": "openai-plus",
+                                                                    "reason": "rythme"}]}
+    finally:
+        extract2.backfill_revert(r["tag"], confirm=True)
+        retract(ids)
