@@ -71,6 +71,19 @@ def cloud_ceiling() -> str:
     return c if c in ORDER else "cloud_allowed"
 
 
+def raw_local_sources() -> list[str]:
+    """organic.toml [privacy] raw_local_sources: sources whose RAW events never reach a cloud reader, whatever the cloud
+    ceiling (Monsieur, 2026-12-04, bank statements: « ne transmets pas l'historique bancaire brut à un fournisseur
+    externe »). Their rows stay local_only; what cloud readers get is the knowledge computed from them on the VM
+    (aggregates, recurring payments…), whose provenance stays checkable."""
+    try:
+        from . import organic
+        v = (organic.settings().get("privacy") or {}).get("raw_local_sources", [])
+    except Exception:
+        v = []
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
 def pseudonymise() -> bool:
     """organic.toml [privacy] pseudonymise: redacted_cloud content is pseudonymised before a cloud model sees it
     (default true; Monsieur, 2026-11-03: not needed for now)."""
