@@ -44,7 +44,7 @@ _lock = threading.Lock()
 
 
 # ───────────────────────────── preparation (no model) ─────────────────────────────
-def _rows(conn, since: str, until: str | None, classes: list[str] | None) -> list[dict]:
+def _rows(conn, since: str, until: str | None, classes: list[str] | None, sources: list[str] | None = None) -> list[dict]:
     from .tranches import _readable_sql
     return conn.execute(f"""
         select e.event_id, {x.EVENT_TYPE} as event_type, e.occurred_at, e.ingested_at, e.content, e.privacy_class,
@@ -55,20 +55,21 @@ def _rows(conn, since: str, until: str | None, classes: list[str] | None) -> lis
         from core.events e
         where {_readable_sql('e')} and e.occurred_at >= %s and (%s::timestamptz is null or e.occurred_at < %s::timestamptz)
           and (%s::text[] is null or e.privacy_class = any(%s::text[]))
+          and (%s::text[] is null or e.source = any(%s::text[]))
           and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)
         order by e.source, e.thread_id, e.occurred_at, e.event_id""",
-                        (since, until, until, classes, classes, x.PROCESSOR)).fetchall()
+                        (since, until, until, classes, classes, sources, sources, x.PROCESSOR)).fetchall()
 
 
 def _fold(t: str) -> str:
     return re.sub(r"\s+", " ", (t or "").strip().lower())
 
 
-def prepare(conn, since: str, until: str | None, classes: list[str] | None) -> dict:
+def prepare(conn, since: str, until: str | None, classes: list[str] | None, sources: list[str] | None = None) -> dict:
     """The period's uncovered readable messages as conversations ready to read, and what deterministic rules set aside
     (each with its reason: covered as filtered, never as read by a model)."""
     by = defaultdict(list)
-    for r in _rows(conn, since, until, classes):
+    for r in _rows(conn, since, until, classes, sources):
         by[(r["source"], r["thread_id"])].append(dict(r))
     convs, aside = [], []
     for (source, thread), msgs in by.items():
@@ -410,18 +411,20 @@ def _note(update: dict) -> None:
                         on conflict (key) do update set value = excluded.value""", (KEY, json.dumps(st, default=str)))
 
 
-def _reader_ok(reader: dict) -> tuple[bool, str]:
+def _reader_ok(reader: dict) -> tuple[bool, str, bool]:
+    """(may read now, why not, lasting: the week's share for this operation is used up)."""
     from . import quota
     q = quota.background({"subscription": reader["subscription"], "ceiling": reader.get("ceiling_pct", 90),
                           "margin": reader.get("margin", -100)})
     hold = quota.gate(f"exact:{reader['model']}")
     if not hold["ok"]:
-        return False, hold.get("reason", "limite")
-    return q["ok"], q.get("reason", "")
+        return False, hold.get("reason", "limite"), False
+    lasting = not q["ok"] and float(q.get("used_percent") or 0) >= float(reader.get("ceiling_pct", 90))
+    return q["ok"], q.get("reason", ""), lasting
 
 
 def run(*, slices: list[str] | None = None, max_blocks: int | None = None, readers: list[str] | None = None,
-        dry: bool = False) -> dict:
+        sources: list[str] | None = None, dry: bool = False) -> dict:
     """Every reader with room takes the next block in chronological order (slices oldest first), in parallel; a reader
     never takes a block holding a privacy class above its ceiling. Stops when nothing is left or every reader is held."""
     from . import tranches
@@ -442,7 +445,7 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
         while todo:
             s = todo.pop(0)
             with connection() as conn:
-                prep = prepare(conn, s["since"], s.get("until"), None)
+                prep = prepare(conn, s["since"], s.get("until"), None, sources)
             if not prep["convs"] and not prep["aside"]:
                 continue
             tag = f"init-{s['id']}-{tag_day}"
@@ -478,10 +481,14 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
     def work(reader):
         name = reader["name"]
         while not max_blocks or sum(done_blocks.values()) < max_blocks:
-            ok, why = _reader_ok(reader)
+            ok, why, lasting = _reader_ok(reader)
             if not ok:
                 _note({"readers": {name: f"en pause : {why}"}})
-                return
+                if lasting or (not queue and not todo):
+                    return
+                time.sleep(300)          # a spent short window or a hold: it comes back within hours
+                continue
+            _note({"readers": {name: "lit"}})
             job = take(reader)
             if not job:
                 return
@@ -493,8 +500,11 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
             if r.get("error"):
                 stats["errors"] += 1
                 _note({"errors": 1, "last_error": {"reader": name, "slice": s["id"], "error": r["error"]}})
-                if "QuotaExhausted" in r["error"] or "every route failed" in r["error"] or "Waiting" in r["error"]:
-                    return
+                with qlock:
+                    queue.insert(0, (s, b))      # never lost: the next reader with room takes it again
+                if "QuotaExhausted" in r["error"] or "every route failed" in r["error"] or "Waiting" in r["error"] \
+                        or "limite" in r["error"]:
+                    time.sleep(60)
                 continue
             num = {k: v for k, v in r.items() if isinstance(v, (int, float))}
             stats.update(num)
