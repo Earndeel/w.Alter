@@ -418,6 +418,8 @@ def test_only_a_real_provider_refusal_counts_as_a_limit():
                                          "['codex/gpt-6-1-terra: RateLimitError', 'kie/gpt-6-1-terra: RateLimitError']}"))
     assert not quota.real_limit(RuntimeError("HTTP 502: {'message': 'every route failed', 'attempts': "
                                              "['codex/gpt-6-1-terra: RateLimitError', 'kie/gpt-6-1-terra: Timeout']}"))
+    assert quota.real_limit(RuntimeError("HTTP 502: {'message': 'every route failed', 'attempts': "
+                                         "['antigravity/gemini-4-neon: QuotaExhausted']}"))   # his Google window spent
     assert not quota.real_limit(RuntimeError("HTTP 500: internal error")) and not quota.real_limit(ValueError("json"))
 
 
