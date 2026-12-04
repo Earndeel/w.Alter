@@ -24,7 +24,8 @@ HOLD_KEY = "provider_hold"
 SESSION_FULL = 98.0             # a background slice never starts in a spent short window (5 h)
 RETRY_S = 900                    # a burst limit (or a limit without a known reset): ask again in 15 min
 RESET_MARGIN_S = 300             # an exhausted subscription: resume 5 min after the reset its provider reports
-SUBSCRIPTIONS = {"codex": "openai-plus"}   # route provider -> Walter Router subscription, for the reset time
+SUBSCRIPTIONS = {"codex": "openai-plus",   # route provider -> Walter Router subscription, for the reset time
+                 "antigravity": "google-ai-pro"}
 
 _LIMIT = re.compile(r"(?i)(\bHTTP 429\b|rate.?limit|usage.?limit|insufficient_quota|quota (exceeded|exhausted)|"
                     r"too many requests)")
@@ -69,10 +70,21 @@ def _reset_of(text: str, now: datetime) -> datetime | None:
         except (OSError, subprocess.TimeoutExpired, ValueError):
             return None
         for s in rows if isinstance(rows, list) else []:
-            m = s.get("meter") or {}
-            reset = _dt(m.get("resets_at"))
-            if s.get("id") == sub and float(m.get("used_percent") or 0) >= 100 and reset and reset > now:
-                return reset
+            if s.get("id") == sub:
+                return _spent_until(s.get("meter") or {}, now)
+    return None
+
+
+def _spent_until(m: dict, now: datetime) -> datetime | None:
+    """When a spent meter lifts: the week's reset when the week is spent, else the short window's (5 h) when that one
+    is (04/12/2026: Antigravity's QuotaExhausted is its five-hour window; without it the hold retried every 15 min)."""
+    reset = _dt(m.get("resets_at"))
+    if float(m.get("used_percent") or 0) >= 100 and reset and reset > now:
+        return reset
+    ses = m.get("session") or {}
+    s_reset = _dt(ses.get("resets_at"))
+    if float(ses.get("used_percent") or 0) >= SESSION_FULL and s_reset and s_reset > now:
+        return s_reset
     return None
 
 
