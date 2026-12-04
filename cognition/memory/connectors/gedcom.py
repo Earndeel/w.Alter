@@ -237,6 +237,25 @@ def label(path: str, sex: str | None, branch: str | None) -> str:
         return g("beau-frère", "belle-sœur")
     if path == "DS":
         return g("gendre", "belle-fille")
+    downs = len(path) - ups
+    if path == "U" * ups + "D" * downs and ups >= 2 and downs >= 1:     # through a common ancestor, no in-law
+        if downs == 1:                                                  # a sibling of one of the owner's ancestors
+            return "arrière-" * (ups - 3) + g("grand-oncle", "grand-tante") + side
+        level = min(ups, downs)
+        cousin = (g("cousin", "cousine") + {2: g(" germain", " germaine"), 3: g(" issu de germain", " issue de germain")}
+                  .get(level, g(" éloigné", " éloignée")))
+        if ups == downs:
+            return cousin + side
+        if ups > downs:                                                 # a cousin of one of the owner's ancestors
+            k = ups - downs
+            return cousin + " d'un " + ("parent" if k == 1 else "arrière-" * (k - 2) + "grand-parent") + side
+        k = downs - ups                                                 # a descendant of one of the owner's cousins
+        return ("enfant" if k == 1 else "arrière-" * (k - 2) + "petit-enfant") + " d'un " + \
+            {2: "cousin germain", 3: "cousin issu de germain"}.get(level, "cousin éloigné") + \
+            (f" {branch.removesuffix('le')}" if branch else "")
+    if "S" in path:                                                     # through a marriage somewhere on the way
+        return f"{g('apparenté', 'apparentée')} par alliance ({path.count('U')} génération(s) en amont, " \
+               f"{path.count('D')} en aval)" + side
     return f"parent{'e' if f else ''} ({path.count('U')} génération(s) en amont, {path.count('D')} en aval)" + side
 
 
