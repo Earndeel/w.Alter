@@ -347,7 +347,12 @@ def state(conn) -> list[dict]:
                     "meter": None if not meter else {
                         "used_percent": float(meter["used_percent"]), "resets_at": meter["resets_at"],
                         "estimated": meter["estimated"], "read_at": meter["read_at"], "age_s": float(meter["age_s"]),
-                        "calibrated": sub["meter"].get("calibrated")},
+                        "calibrated": sub["meter"].get("calibrated"),
+                        # the short window (Claude: five hours) when the vendor reports one: what a long job would hit first
+                        **({"session": {"used_percent": float(short["used_percent"]), "resets_at": short["resets_at"],
+                                        "age_s": float(short["age_s"])}}
+                           if (short := next((r for r in latest if r["sub_id"] == sub["id"] and r["window_name"] == "session"), None))
+                           else {})},
                     "usage_7d": {k: used[k] for k in ("tokens", "total_tokens", "api_value_usd", "unpriced_models")},
                     "usd_per_m_at_pace": weekly_price / used["total_tokens"] * 1e6 if used["total_tokens"] else None,
                     "measured_capacity": mine, "semianalysis": semi})
