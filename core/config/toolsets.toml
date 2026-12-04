@@ -19,6 +19,13 @@ core = [
   "module_index", "module_guide",
 ]
 
+# Builder investigations of understanding (Walter Memory, investigate.py; owner 04/12/2026): reading only, every tool
+# cloud-safe (what the Builder reads leaves for Anthropic). No write, task, vault bytes, finance_query (raw bank lines),
+# browse, run or secret tool; the CLI's own allow-list repeats this set (defence in depth: walter_call is not allowed).
+understanding = [
+  "memory_search", "memory_events", "memory_view", "memory_context", "memory_recall", "person_lookup", "vault_search",
+]
+
 [clients.dsh]
 # 2026-11-07 (lot 3, stage-measured): simple messages −38 % / −43 % prompt tokens, same answers and latency.
 toolset = "core"
@@ -28,4 +35,9 @@ module_layer = "m0"
 # 2026-11-20: memory_events listed directly (reading a conversation needed walter_call describe, then calls: 07:47 test).
 # 2026-11-17: Walter Engine natif (production depuis la bascule) — même jeu que DSH ; le reste via walter_call.
 toolset = "core"
+module_layer = "m0"
+
+[clients.builder-understanding]
+# 2026-12-04: the Builder's understanding investigations (Claude Opus via the owner's subscription), read-only.
+toolset = "understanding"
 module_layer = "m0"
