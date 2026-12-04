@@ -46,7 +46,7 @@ def _owner_profile() -> Path | None:
 
 DEFAULT_BUDGET = {"profile": 600, "rules": 300, "working": 700, "people": 400, "records": 700, "knowledge": 900,
                   "evidence": 500, "views": 200, "periods": 700, "tasks": 250, "experience": 350, "family": 450,
-                  "dates": 250}
+                  "dates": 250, "money": 550}
 TASK_BOARD = 5                    # other open objectives listed, one line each
 EXPERIENCE_ITEMS = 3
 RECORD_CHARS = 1200
@@ -404,6 +404,30 @@ def _dates(budget: int) -> tuple[str, list[str]]:
     return text, [r["id"] for r in rows]
 
 
+MONEY_HINT = re.compile(r"(?i)\b(d[ée]pens\w*|argent|budget|abonnements?|pr[ée]l[èe]vements?|paiements?|achats?|"
+                        r"co[ûu]t\w*|payée?s?|payer|pay[ée]|factur\w*|banque|bancaire|revolut|consommation|virements?)\b")
+
+
+def _money(budget: int) -> tuple[str, list[str]]:
+    """His money as the bank statement says it (finances.py, computed on the VM): the years by category and the regular
+    payments running, then where to go for an exact figure — the same reading as memory_view « finances », shortened."""
+    from . import finances
+    v = finances.view({"max_tokens": 4000})
+    parts, cur = {}, None
+    for line in v["content"].splitlines():
+        if line.startswith("## "):
+            cur = line[3:]
+            parts[cur] = []
+        elif cur:
+            parts[cur].append(line)
+    keep = [k for k in parts if k.startswith(("Par année", "Paiements réguliers en cours", "Déclarés par lui"))]
+    lines = ["Montant exact (marchand, catégorie, période, devise) : outil finance_query, calculé sur la VM ; "
+             "vue complète : memory_view « finances ». Un virement entre ses comptes n'est pas une dépense."]
+    lines += [f"### {k}" if i == 0 else line for k in keep for i, line in enumerate(["", *parts[k]]) if line or i == 0]
+    text, _ = _clip(lines, budget)
+    return text, v.get("sources") or []
+
+
 HISTORY_HINT = re.compile(r"(?i)\b(avant|auparavant|ancien(ne)?s?|pr[ée]c[ée]dent|historique|[ée]volu|a chang[ée]|"
                           r"changement|depuis quand|[ée]tait|before|previous(ly)?|used to|history|changed)")
 
@@ -528,11 +552,13 @@ def working_scope(ids: list[str], query: str, conversation: list[str]) -> dict[s
 
 
 ORDER = ["profile", "rules", "preferences", "reference", "working", "tasks", "state", "experience", "people", "family", "dates",
+         "money",
          "records",
          "knowledge", "periods", "views", "evidence"]
 TITLES = {"profile": "Profil de Monsieur", "people": "Personnes concernées (Kardex)",
           "family": "Famille de Monsieur (arbre généalogique, parenté la plus proche d'abord)",
           "dates": "Anniversaires à venir",
+          "money": "Argent de Monsieur (sommes calculées sur la VM depuis ses relevés ; jamais les lignes brutes)",
           "reference": "Personne désignée sans être nommée (« certain » = nommée juste avant ; « probable » = "
                        "hypothèse à dire ; « ambiguë » = demander laquelle, ne rien supposer)",
           "rules": "Règles durables de Monsieur (en vigueur)",
@@ -849,8 +875,9 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         except Exception as e:
             trace["sections"]["views"] = {"error": type(e).__name__}
     for name, hint, build in (("family", FAMILY_HINT, lambda: _family(message, b["family"])),
-                              ("dates", DATES_HINT, lambda: _dates(b["dates"]))):
-        # the tree and the address books are local_only: only for a reader allowed that class (the cloud ceiling)
+                              ("dates", DATES_HINT, lambda: _dates(b["dates"])),
+                              ("money", MONEY_HINT, lambda: _money(b["money"]))):
+        # the tree, the address books and the bank sums are local_only: only for a reader allowed that class (the cloud ceiling)
         if b.get(name, 0) > 0 and hint.search(message) and "local_only" in privacy.allowed_classes(max_privacy):
             t = time.perf_counter()
             try:

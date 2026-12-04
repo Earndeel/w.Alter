@@ -75,3 +75,13 @@ def test_a_month_period_reads_the_bank_sums_only_in_its_local_projection():
     cloud = periods.render("month", start, end, base, local=False)["details"]
     assert "## Argent" in local and "EUR : 812 d'achats (31 paiements) — courses 300, transport 90" in local
     assert "## Argent" not in cloud
+
+
+def test_money_questions_bring_the_bank_sums_section_and_others_do_not():
+    from walter_memory import context
+    for q in ("Combien je dépense par an en livraison de repas ?", "Quels sont mes abonnements en cours ?",
+              "Comment ont évolué mes dépenses entre 2024 et 2025 ?"):
+        assert context.MONEY_HINT.search(q), q
+    for q in ("Parle-moi de ma famille du côté de ma mère", "Qu'est-ce que j'ai écrit dans Notion ?"):
+        assert not context.MONEY_HINT.search(q), q
+    assert "money" in context.ORDER and context.DEFAULT_BUDGET["money"] > 0
