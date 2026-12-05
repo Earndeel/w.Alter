@@ -35,8 +35,9 @@ def project(title, seed):
 
 def test_a_thread_of_work_is_the_understanding_of_its_project(monkeypatch):
     title = f"Banc {uuid.uuid4().hex[:6]}"
-    eid = project(title, 4242)
-    got = views.subject_candidates("où en est le banc", None, embed=_embed(4242))
+    seed = uuid.uuid4().int % 2**31          # unique per run: an earlier run's project left in the base never ties with it
+    eid = project(title, seed)
+    got = views.subject_candidates("où en est le banc", None, embed=_embed(seed))
     assert got["candidates"][0]["id"] == f"subject:{eid}" and got["candidates"][0]["title"] == title
     assert got["candidates"][0]["state"] == "Il avance." and got["waiting"] is None
     for key in (f"subject:{eid}", f"g1:subject:{eid}", f"entity:{eid}"):

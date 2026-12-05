@@ -7,7 +7,7 @@ send (Gmail send/reply/forward…) — and answers allow | ask | block:
   ask     an ENGAGEMENT of the owner (a meeting, money, a promise, an agreement): never sent without his approval
           (mandate: no commitment without permission); a sentence that repeats knowledge about a THIRD person that
           the recipient was not part of (Kardex claims, V1 knowledge whose evidence comes from conversations without
-          the recipient) — the owner decides
+          the recipient); his intimate sphere (privacy.discreet, 05/12/2026) — the owner decides
   allow   the rest, and anything addressed to the owner himself (his own channels)
 Detection is local (patterns, local embeddings); the decision model is asked only for the grey zone of commitments
 and only on text that is about to be sent anyway. Every check is journaled in system.audit_log (rules and recipient kind, never the text).
@@ -141,6 +141,8 @@ def check(text: str, *, to: str | None = None, channel: str = "", model: bool = 
             if c:
                 reasons.append({"rule": "commitment", "action": "ask", "kind": c["kind"], "pattern": c["pattern"],
                                 **{k: c[k] for k in ("when", "amount") if k in c}})
+            if privacy.discreet(text):     # his intimate sphere (05/12/2026): understood by Walter, told to nobody unasked
+                reasons.append({"rule": "intimate", "action": "ask"})
             for k in _third_party_knowledge(conn, text, rec):
                 reasons.append({"rule": "third_party_knowledge", "action": "ask", "about": k["about"],
                                 "claim": k["claim_id"], "similarity": k["similarity"]})
@@ -157,7 +159,8 @@ def check(text: str, *, to: str | None = None, channel: str = "", model: bool = 
 def explain(res: dict) -> str:
     words = {"secret": "un secret", "gps_coordinates": "des coordonnées GPS", "local_only_place":
              "un lieu connu seulement par le GPS de Monsieur (donnée locale)", "commitment": "un engagement de Monsieur",
-             "third_party_knowledge": "une information sur une autre personne que le destinataire ne connaît pas forcément"}
+             "third_party_knowledge": "une information sur une autre personne que le destinataire ne connaît pas forcément",
+             "intimate": "un élément de sa vie intime ou affective"}
     found = sorted({words[r["rule"]] for r in res["reasons"]})
     if res["action"] == "block":
         return "Walter Memory bloque cet envoi : il contient " + ", ".join(found) + " (jamais transmis)."
