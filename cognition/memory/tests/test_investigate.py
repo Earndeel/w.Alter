@@ -198,6 +198,8 @@ def test_investigation_reader_never_gets_local_only_even_with_oui_tout(monkeypat
     monkeypatch.delenv("WALTER_CLOUD_CEILING", raising=False)
     assert privacy.cloud_ceiling() == "local_only" and read_policy._reasoning_full()
     monkeypatch.setenv("WALTER_CLOUD_CEILING", "local_only")        # restored by monkeypatch after the call below
+    # the mechanism (a setting stricter than « oui tout »); since 05/12 Monsieur's setting is local_only for every reader
+    monkeypatch.setattr(investigate, "settings", lambda: {**investigate.DEFAULTS, "cloud_ceiling": "redacted_cloud"})
     assert investigate.strict_reader() == "redacted_cloud"
     assert privacy.allowed_classes("cloud_allowed") == ["cloud_allowed", "redacted_cloud"]
     assert not privacy.model_may_receive("local_only") and not read_policy._reasoning_full()
