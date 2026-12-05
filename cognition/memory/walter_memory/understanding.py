@@ -208,8 +208,9 @@ def _analysis(conn, entity_id: str, ref: str | None = None):
     def when(p):
         return f", preuves jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}/{p['latest'][:4]}" if p.get("latest") else ""
     pts, held = _discreet_gate(u["points"], ref)
+    corr = _corrections(conn, pts[:10])
     lines = [(f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} "
-              f"preuve(s){when(p)}]", f"entity:{entity_id}") for p in pts[:10]]
+              f"preuve(s){when(p)}]{_flag(p, corr)}", f"entity:{entity_id}") for p in pts[:10]]
     age = (datetime.now(timezone.utc) - u["at"]).days
     tail = _held(held, f"memory_view(entity:{entity_id})")
     tail += [f"- question encore ouverte (n'y réponds pas sans preuve ; à poser si elle change la réponse) : {q}" for q in u["open_questions"][:3]]
@@ -230,6 +231,27 @@ def _provenance(conn, points: list[dict]) -> dict:
         return {}
     return {str(r["id"]): (r["epistemic"], r["status"] == "verified") for r in conn.execute(
         "select item_id::text id, epistemic, status from core.derived_items where item_id::text = any(%s)", (ids,))}
+
+
+def _corrections(conn, points: list[dict]) -> dict:
+    """{item id: what Monsieur said instead} for the evidence of these points that one of his corrections replaced or
+    contested (correction.correct) — shown next to the point until the understanding is reconsidered."""
+    ids = list({str(i) for p in points for i in (p.get("items") or [])})
+    if not ids:
+        return {}
+    return {r["id"]: r["said"] for r in conn.execute("""
+        select o.item_id::text id, n.content said from core.derived_items o
+        join core.derived_items n on n.item_id::text = coalesce(o.attributes->>'superseded_by', o.attributes->>'contested_by')
+        where o.item_id::text = any(%s) and n.derived_by = 'owner.correction'""", (ids,))}
+
+
+def _flag(p: dict, corr: dict) -> str:
+    said = next((corr[str(i)] for i in (p.get("items") or []) if str(i) in corr), None)
+    if said:
+        return f" ⚠ une preuve de ce point a été corrigée par Monsieur : « {said[:160]} » (sa parole l'emporte)"
+    if p.get("corrected"):
+        return f" (corrigé par Monsieur le {str(p['corrected'][-1].get('at', ''))[:10]})"
+    return ""
 
 
 def _proof(p: dict, prov: dict) -> str:
@@ -296,13 +318,14 @@ def _owner_view(conn, ref: str, budget: int, gate: str | None = None) -> tuple[s
         words = {w for w in re.findall(r"\w{4,}", (gate or "").lower())} - OWNER_STOP
         pts, held = _discreet_gate(portrait["points"], gate)
         prov = _provenance(conn, pts)
+        corr = _corrections(conn, pts)
         if asked or words:                         # the aspects he speaks of first, then the head of the portrait
             pts = sorted(pts, key=lambda p: -len(words & set(re.findall(r"\w{4,}", f"{p.get('aspect') or ''} {p['text']}".lower()))))
         lines = [f"### Qui il est (portrait de Walter du {portrait['at']:%d/%m/%Y}, {portrait['evidence']} éléments"
                  + (", une preuve a changé depuis)" if portrait["stale"] else ")")]
         for p in pts[:8 if not asked else 4]:
             line = (f"- {p.get('aspect') + ' : ' if p.get('aspect') else ''}{p['text']} [{p.get('kind', 'interprétation')}, "
-                    f"{_proof(p, prov)}]")
+                    f"{_proof(p, prov)}]{_flag(p, corr)}")
             if used + _tokens(line) > max(budget, 300) // 2:
                 break
             lines.append(line)
@@ -350,7 +373,7 @@ def _owner_view(conn, ref: str, budget: int, gate: str | None = None) -> tuple[s
                 prov.update(_provenance(conn, f["points"]))
                 deep = [f"### {aspect.capitalize()}, en profondeur (analyse de Walter du {f['at']:%d/%m/%Y}, {f['evidence']} éléments)"]
                 for p in sorted(_discreet_gate(f["points"], gate)[0], key=lambda p: -len(words & set(re.findall(r"\w{4,}", p["text"].lower()))))[:6]:
-                    line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}]"
+                    line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}]{_flag(p, _corrections(conn, [p]))}"
                     if used + _tokens(line) > max(budget, 300) * 3 // 4:
                         break
                     deep.append(line)
@@ -373,7 +396,7 @@ def _owner_view(conn, ref: str, budget: int, gate: str | None = None) -> tuple[s
         cpts = _discreet_gate(c["points"], gate)[0]
         prov = _provenance(conn, cpts[:each])
         for p in cpts[:each]:
-            line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]"
+            line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]" + _flag(p, _corrections(conn, [p]))
             if used + _tokens(line) > max(budget, 300):
                 break
             lines.append(line)
@@ -1527,7 +1550,7 @@ def _texts(title, points, qs, n_ev, gaps, by_id, given_up, answered, closed_now,
     index = f"{title} — {head[:160]}"
     overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {n_ev} preuves lues)\n" + "\n".join(
         f"- " + (f"({p['aspect']}) " if p.get("aspect") else "") + f"{p['text']} [{p['kind']}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
-        + (f", jusqu'au {p['latest']}" if p["latest"] else "") + "]"
+        + (f", jusqu'au {p['latest']}" if p.get("latest") else "") + "]"
         + "".join(f"\n    ↔ {c['label']} ({c['nature']}, fondement {c['basis']}) : {c['why']}" + (f" — éclaire : {c['explains']}" if c.get("explains") else "")
                   for c in p.get("connects") or []) for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "") + (
         "\nEncore à assimiler : " + " ; ".join(g["text"] for g in gaps) if gaps else "")
