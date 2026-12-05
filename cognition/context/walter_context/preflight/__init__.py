@@ -87,8 +87,9 @@ ACT_CRITERIA = {"new": "starts a request that does not follow on from the previo
                 "correct": "rejects or amends the previous result",
                 "inform": "gives a fact, a link, a file or a status, without asking"}
 ANSWERS_PREVIOUS = ("approve", "correct")       # acts that, by their definition, answer the previous exchange
-DOMAIN_CRITERIA = {"projects": "a project or piece of work the owner pursues", "profile": "the owner themselves: tastes,"
-                   " habits, health, identity", "activities": "what they did or do: trips, sport, purchases, events",
+DOMAIN_CRITERIA = {"projects": "a project or piece of work the owner pursues", "profile": "the owner themselves: who they are,"
+                   " their life course (origins, studies, career, places lived), family, character and values, tastes, habits,"
+                   " health, identity", "activities": "what they did or do: trips, sport, purchases, events",
                    "relations": "people and their relationships with them", "agenda": "appointments, schedule, dates",
                    "decisions": "decisions already taken and why", "goals": "their objectives and priorities",
                    "walter": "W.Alter itself: what it is, its modules and components, how it works or is set up",

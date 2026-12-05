@@ -97,7 +97,7 @@
         "type": "choice",
         "criteria": {
           "projects": "a project or piece of work the owner pursues",
-          "profile": "the owner themselves: tastes, habits, health, identity",
+          "profile": "the owner themselves: who they are, their life course (origins, studies, career, places lived), family, character and values, tastes, habits, health, identity",
           "activities": "what they did or do: trips, sport, purchases, events",
           "relations": "people and their relationships with them",
           "agenda": "appointments, schedule, dates",
