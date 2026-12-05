@@ -53,9 +53,10 @@ def _tokens(s: str) -> int:
 
 # ───────────────────────────── view ─────────────────────────────
 def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, max_privacy: str = "cloud_allowed",
-         status: str = "certain", ref: str | None = None, conn=None) -> dict:
+         status: str = "certain", ref: str | None = None, message: str | None = None, conn=None) -> dict:
     """→ {"text", "sources", "parts": {need: lines}, "missing": [needs with nothing], "ms"}. `status` probable /
-    ambiguous is said in the head line: the reader treats the entity as an assumption."""
+    ambiguous is said in the head line: the reader treats the entity as an assumption. `message` = the owner's message:
+    what of his intimate sphere it touches decides whether such points are shown (_discreet_gate); default = `ref`."""
     import contextlib
     t0 = time.perf_counter()
     needs = [n for n in (needs or ["identity", "recent"]) if n]
@@ -72,7 +73,7 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
         name = e["canonical_name"]
         from .entities import owner_id
         if entity_id == owner_id(conn):
-            text, shown = _owner_view(conn, ref or "", budget)
+            text, shown = _owner_view(conn, ref or "", budget, gate=message)
             return {"text": text, "sources": shown, "parts": {"analysis": len(shown)}, "missing": [] if shown else ["analysis"],
                     "ms": round((time.perf_counter() - t0) * 1000, 1)}
         blocks: dict[str, tuple[str, list[tuple[str, str | None]], list[str]]] = {}
@@ -96,7 +97,7 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
                 elif n == "style":
                     _add(blocks, order, "style", _style(conn, entity_id, name))
                 elif n == "analysis":
-                    _add(blocks, order, "analysis", _analysis(conn, entity_id))
+                    _add(blocks, order, "analysis", _analysis(conn, entity_id, message if message is not None else ref))
                 elif n == "projects":
                     _add(blocks, order, "projects", _projects(conn, entity_id))
         else:
@@ -106,7 +107,7 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
                     _add(blocks, order, "state", ("État (connaissances actuelles, par qui le dit)",
                                                   _thing_state(conn, entity_id), []))
                 elif n == "analysis":
-                    _add(blocks, order, "analysis", _analysis(conn, entity_id))
+                    _add(blocks, order, "analysis", _analysis(conn, entity_id, message if message is not None else ref))
         from . import resolve
         try:
             desc = resolve.describe(conn, entity_id)
@@ -125,6 +126,20 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
         body.append("(rien en mémoire pour : " + ", ".join(missing) + ")")
     return {"text": "\n".join([head, *body]), "sources": sources, "parts": parts, "missing": missing,
             "ms": round((time.perf_counter() - t0) * 1000, 1)}
+
+
+def _discreet_gate(points: list[dict], ref: str | None) -> tuple[list[dict], int]:
+    """(points to show, how many intimate ones are held back): a point of his intimate sphere is shown only when the
+    message itself touches that sphere (Monsieur 05/12/2026: understood always, shown only when relevant)."""
+    if privacy.discreet(ref):
+        return points, 0
+    keep = [p for p in points if not privacy.discreet(p.get("aspect"), p.get("text"), p.get("detail"))]
+    return keep, len(points) - len(keep)
+
+
+def _held(n: int, where: str) -> list[str]:
+    return [f"- ({n} point(s) de vie intime/affective non montré(s) : pas en jeu dans ce message ; {where} les donne si "
+            f"la demande en a réellement besoin)"] if n else []
 
 
 def _add(blocks, order, key, block):
@@ -185,17 +200,19 @@ def _style(conn, entity_id: str, name: str):
                                      "l'interlocuteur"])
 
 
-def _analysis(conn, entity_id: str):
+def _analysis(conn, entity_id: str, ref: str | None = None):
     u = current(conn, f"entity:{entity_id}")
     if not u or not privacy.cloud_readable(u["cls"]):
         return ("Analyse de Walter", [("- aucune analyse consolidée pour l'instant (les connaissances ci-dessus "
                                        "font foi)", None)], [])
     def when(p):
         return f", preuves jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}/{p['latest'][:4]}" if p.get("latest") else ""
+    pts, held = _discreet_gate(u["points"], ref)
     lines = [(f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} "
-              f"preuve(s){when(p)}]", f"entity:{entity_id}") for p in u["points"][:10]]
+              f"preuve(s){when(p)}]", f"entity:{entity_id}") for p in pts[:10]]
     age = (datetime.now(timezone.utc) - u["at"]).days
-    tail = [f"- question encore ouverte (n'y réponds pas sans preuve ; à poser si elle change la réponse) : {q}" for q in u["open_questions"][:3]]
+    tail = _held(held, f"memory_view(entity:{entity_id})")
+    tail += [f"- question encore ouverte (n'y réponds pas sans preuve ; à poser si elle change la réponse) : {q}" for q in u["open_questions"][:3]]
     tail += [f"- analyse du {u['at']:%d/%m/%Y} ({age} j), fondée sur {u['evidence']} éléments ; les faits plus récents "
             f"l'emportent" + (" ; une de ses preuves a changé depuis" if u["stale"] else "")]
     return (TITLES["analysis"], lines, tail)
@@ -228,6 +245,27 @@ def _proof(p: dict, prov: dict) -> str:
     return f"{n} preuve(s)" + (" : " + ", ".join(f"{k} {v}" for k, v in top) if top else "")
 
 
+ASPECT_SIM, ASPECT_MARGIN = 0.35, 0.05     # local embeddings (potion): weak, so only a clear winner counts
+
+
+def _closest_aspect(text: str | None, aspects: list[tuple[str, dict]]):
+    """The aspect closest in meaning to the message, when it is clearly the closest (local embeddings, no model call)."""
+    if not text or len(aspects) < 2:
+        return None
+    try:
+        import numpy as np
+        from . import search
+        docs = [f"{a} : " + " ".join(p["text"] for p in f["points"][:4]) for a, f in aspects]
+        m = np.asarray(search.embed([text, *docs]), dtype=float)
+        sims = m[1:] @ m[0] / (np.linalg.norm(m[1:], axis=1) * np.linalg.norm(m[0]) + 1e-9)
+        order = np.argsort(-sims)
+        if sims[order[0]] >= ASPECT_SIM and sims[order[0]] - sims[order[1]] >= ASPECT_MARGIN:
+            return aspects[int(order[0])]
+    except Exception:  # noqa: BLE001 — no embeddings: the index line still names every aspect
+        return None
+    return None
+
+
 def _gaps(conn, portrait: dict | None, aspect: dict | None) -> list[str]:
     """What Walter does not know yet, for the owner's view: the open questions of what is shown and the history not yet
     read (an absence there is not a proof)."""
@@ -241,16 +279,22 @@ def _gaps(conn, portrait: dict | None, aspect: dict | None) -> list[str]:
     return ["### Ce que Walter ne sait pas encore"] + lines if lines else []
 
 
-def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
+OWNER_STOP = {"monsieur", "walter", "pour", "avec", "dans", "quel", "quelle", "quels", "quelles", "comment", "pourquoi",
+              "est-ce", "peux", "veux", "faire", "fais", "suis", "sont", "cette", "votre", "notre", "mon", "plus", "moins",
+              "tout", "tous", "toutes", "aussi", "alors", "quoi", "selon", "entre", "vers", "chez", "être", "avoir"}
+
+
+def _owner_view(conn, ref: str, budget: int, gate: str | None = None) -> tuple[str, list[str]]:
     """What Walter understands of the owner, for what he asks of himself (his habits…; nothing named: the head of each)."""
     from . import resolve
-    asked = resolve.owner_dimensions(ref) or []
+    gate = ref if gate is None else f"{ref} {gate}"      # what he says: the aspects it touches, the intimate gate
+    asked = resolve.owner_dimensions(gate) or []
     uses, each = (asked, 10) if asked else (list(OWNER_USES), 2)
     out, used, shown, shown_aspect = [], 0, [], None
     portrait = current(conn, "entity:owner")       # who he is, by aspect (the common entity mechanism)
     if portrait and privacy.cloud_readable(portrait["cls"]):
-        words = {w for w in re.findall(r"\w{4,}", (ref or "").lower())}
-        pts = portrait["points"]
+        words = {w for w in re.findall(r"\w{4,}", (gate or "").lower())} - OWNER_STOP
+        pts, held = _discreet_gate(portrait["points"], gate)
         prov = _provenance(conn, pts)
         if asked or words:                         # the aspects he speaks of first, then the head of the portrait
             pts = sorted(pts, key=lambda p: -len(words & set(re.findall(r"\w{4,}", f"{p.get('aspect') or ''} {p['text']}".lower()))))
@@ -264,6 +308,7 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
             lines.append(line)
             used += _tokens(line)
             shown += [f"item:{i}" for i in (p.get("items") or [])[:2]]
+        lines += _held(held, "memory_view(entity:owner)")
         if len(lines) > 1:
             out += lines
         # his family as his tree declares it (kinship, not closeness); the tree is local_only whatever the portrait's class
@@ -282,23 +327,29 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
                     continue
                 out += ["### " + body[0].lstrip("# ")] + body[1:]
                 shown.append(f"view:{v['key']}")
+        aspects = []                               # his aspects understood in depth, readable here
+        for r in conn.execute("""select view_key from views.view where view_key like 'entity:owner/%%' and status = 'active'
+                                 and generation = 'g1'""").fetchall():
+            f = current(conn, r["view_key"])
+            if f and privacy.cloud_readable(f["cls"]):
+                aspects.append((r["view_key"].split("/", 1)[1], f))
         if words:                                  # the aspect he asks about, in depth (its own understanding), when there is one
             best, score = None, 0
-            for r in conn.execute("""select view_key from views.view where view_key like 'entity:owner/%%' and status = 'active'
-                                     and generation = 'g1'""").fetchall():
-                f = current(conn, r["view_key"])
-                if not f or not privacy.cloud_readable(f["cls"]):
+            for aspect, f in aspects:
+                if privacy.discreet(aspect) and not privacy.discreet(gate):
                     continue
-                aspect = r["view_key"].split("/", 1)[1]
                 sc = 3 * len(words & set(re.findall(r"\w{4,}", aspect))) + max(
                     (len(words & set(re.findall(r"\w{4,}", p["text"].lower()))) for p in f["points"]), default=0)
                 if sc > score:
                     best, score = (aspect, f), sc
+            if not (best and score >= 2):          # no shared word: the closest aspect by meaning, only when clearly ahead
+                best = _closest_aspect(gate, [a for a in aspects if not privacy.discreet(a[0]) or privacy.discreet(gate)])
+                score = 2 if best else 0
             if best and score >= 2:
                 aspect, f = best
                 prov.update(_provenance(conn, f["points"]))
                 deep = [f"### {aspect.capitalize()}, en profondeur (analyse de Walter du {f['at']:%d/%m/%Y}, {f['evidence']} éléments)"]
-                for p in sorted(f["points"], key=lambda p: -len(words & set(re.findall(r"\w{4,}", p["text"].lower()))))[:6]:
+                for p in sorted(_discreet_gate(f["points"], gate)[0], key=lambda p: -len(words & set(re.findall(r"\w{4,}", p["text"].lower()))))[:6]:
                     line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}]"
                     if used + _tokens(line) > max(budget, 300) * 3 // 4:
                         break
@@ -308,6 +359,10 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
                 if len(deep) > 1:
                     out += deep
                     shown_aspect = f
+        rest = [a for a, f in aspects if f is not shown_aspect and (not privacy.discreet(a) or privacy.discreet(gate))]
+        if rest:                                   # progressive: the other aspects are one memory_view away
+            out.append("- autres dimensions comprises en profondeur, à lire avec memory_view(\"entity:owner/<dimension>\") si "
+                       "la réponse en dépend : " + ", ".join(sorted(rest)))
         out += _gaps(conn, portrait, shown_aspect)
     for u in uses:
         c = current(conn, f"{u}:owner")
@@ -315,8 +370,9 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
             continue
         head = f"### {OWNER_TITLES[u]} (analyse de Walter du {c['at']:%d/%m/%Y}, {c['evidence']} éléments" + (", une preuve a changé depuis)" if c["stale"] else ")")
         lines = [head]
-        prov = _provenance(conn, c["points"][:each])
-        for p in c["points"][:each]:
+        cpts = _discreet_gate(c["points"], gate)[0]
+        prov = _provenance(conn, cpts[:each])
+        for p in cpts[:each]:
             line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]"
             if used + _tokens(line) > max(budget, 300):
                 break
@@ -325,7 +381,8 @@ def _owner_view(conn, ref: str, budget: int) -> tuple[str, list[str]]:
             shown += [f"item:{i}" for i in (p.get("items") or [])[:2]]
         if len(lines) > 1:
             out += lines + [f"- question encore ouverte (n'y réponds pas sans preuve) : {q}" for q in (c["open_questions"][:1] if asked else [])]
-    return (f"Monsieur lui-même (il en parle : « {ref} »)\n" + "\n".join(out) if out else ""), list(dict.fromkeys(shown))[:30]
+    head = f"Monsieur lui-même (il en parle : « {ref} »)" if ref else "Monsieur lui-même (ce que Walter comprend de lui, pour ce message)"
+    return (head + "\n" + "\n".join(out) if out else ""), list(dict.fromkeys(shown))[:30]
 
 
 def _projects(conn, entity_id: str):
@@ -930,7 +987,9 @@ Réponds en JSON : {{"points": [{{"from": "P2 ou null", "aspect": "...", "text":
   récente est passé ; une fois n'est pas une habitude ; un point qui ne repose que sur du passé le date (« en 2023… ») ;
 - une proposition de Walter n'est ni une décision ni une attente de Monsieur ; restée sans suite, ou différée ou tranchée par lui,
   elle n'oriente plus rien : ni point d'état, ni question ;
-- aucun point sans preuve ; rien sur la santé, l'argent ou l'intimité au-delà de ce que les preuves disent ;
+- aucun point sans preuve ; sa vie sentimentale, affective, émotionnelle et sexuelle se comprend comme toute autre
+  dimension quand les preuves en parlent (Monsieur l'autorise), dans des mots sobres, sans détail cru inutile ni rien
+  au-delà des preuves ; il en va de même pour la santé et l'argent ;
 - un « indice » ne vaut pas une preuve : seul, il ne fonde qu'une hypothèse ;
 - Q… = les questions restées ouvertes : answered si une preuve y répond (la réponse devient aussi un point si elle compte) ; encore
   utile et sans réponse, elle reste ouverte (inutile de la répéter) ; devenue sans objet (tranchée, différée, abandonnée, née

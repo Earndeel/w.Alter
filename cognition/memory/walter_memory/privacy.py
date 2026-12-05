@@ -492,3 +492,23 @@ def mask_tree(value):
     if isinstance(value, dict):
         return {k: mask_tree(v) for k, v in value.items()}
     return value
+
+
+# Discretion ≠ confidentiality (Monsieur, 05/12/2026): his sentimental, affective, emotional and sexual life is read,
+# extracted and understood like any other dimension, but shown to a model only when the interaction touches it — never
+# injected by default with the rest of a portrait or a person's analysis. Deterministic, neutral vocabulary (how an
+# understanding writes it) plus the explicit words of the "intimate" category. No class change: who may read is the
+# policy's business; this decides only when it is worth showing.
+DISCREET = re.compile(
+    r"(?i)\b(vies? (?:sentimentale|amoureuse|affective|intime|sexuelle|[ée]motionnelle)s?|sentimental\w*|amoureu\w*|"
+    r"romanti\w*|intimit[ée]s?|relations? intimes?|sexualit[ée]|libido|s[ée]duction|drague\w*|dragu[ée]r?|flirt\w*|"
+    r"crush|attirance|(?:sites?|appli\w*) de rencontres?|tinder|bumble|hinge|grindr|happn|"
+    r"rupture(?! de stock| conventionnelle| de contrat)|infid[ée]lit[ée]|tromp(?:é|ée|er|ait)\b|petite amie|petit ami|"
+    r"(?:mon|son|une|leur) ex\b|ex-(?:copine|petite|compagne|femme|mari|copain)|c[ée]libat\w*|"
+    r"affecti(?:f|ve|ves|fs|vité)|[ée]motionnel\w*|[ée]motions?)")
+
+
+def discreet(*texts: str | None) -> bool:
+    """True when a text belongs to his intimate sphere (see DISCREET)."""
+    t = " ".join(x for x in texts if x)
+    return bool(t) and bool(DISCREET.search(t) or CATEGORY_PATTERNS["intimate"].search(t))
