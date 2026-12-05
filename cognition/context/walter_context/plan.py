@@ -351,7 +351,7 @@ def schemas() -> dict[str, dict]:
                     "(by = memory) or Walter Decision chose among the candidates (by = decision); probable / "
                     "ambiguous are never certain; needs = the dimensions of the entity the answer needs"),
                     "items": {"type": "object", "required": ["ref", "status"], "additionalProperties": False,
-                              "properties": {"ref": {"type": "string"}, "kind": {"enum": ["name", "role", "conversation"]},
+                              "properties": {"ref": {"type": "string"}, "kind": {"enum": ["name", "role", "conversation", "owner"]},
                                              "status": _enum(ENTITY_STATUS), "entity_id": {"type": ["string", "null"]},
                                              "name": {"type": "string"}, "type": {"type": "string"},
                                              "by": _enum(ENTITY_BY), "needs": _set_of(ENTITY_NEEDS),

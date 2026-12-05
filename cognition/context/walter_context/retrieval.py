@@ -626,7 +626,7 @@ ENTITY_VIEWS = 2                               # entities shown by their view at
 PEOPLE_TITLE = "Personnes concernées (Kardex)"   # Memory's own people section, replaced by the entity views
 
 
-def entity_views(plan: ContextPlan) -> Block | None:
+def entity_views(plan: ContextPlan, message: str = "") -> Block | None:
     """The entities the plan resolved (ContextPlan v4 `entities`, Kardex organique 02/12): each certain or probable one
     seen through the needs the plan gives it (Walter Memory composes the view: identity, recent exchanges verbatim,
     commitments, style, relationship, analysis, projects), an ambiguous one by its candidates, said as candidates.
@@ -642,7 +642,7 @@ def entity_views(plan: ContextPlan) -> Block | None:
     with connection() as conn:
         for e in shown:
             v = understanding.view(e["entity_id"], e.get("needs") or None, budget=total // max(len(shown), 1),
-                                   status=e["status"], ref=e.get("ref"), conn=conn)
+                                   status=e["status"], ref=e.get("ref"), message=message, conn=conn)
             if v.get("text"):
                 parts.append(v["text"])
                 sources += v.get("sources") or []
@@ -674,7 +674,7 @@ def people(plan: ContextPlan, message: str) -> Block | None:
     Memory resolves and reads, never this module). Those the memory block already shows by its own name match are
     left to it: a person is shown once."""
     if plan.entities:
-        b = entity_views(plan)
+        b = entity_views(plan, message)
         if b is not None:
             return b
     names = [p["text"] for p in ((plan.observations or {}).get("people") or []) if p.get("text")]

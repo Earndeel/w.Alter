@@ -689,6 +689,29 @@ def plan_entities(entities: list[dict], sig: dict, message: str, carried: list[d
     return out
 
 
+# Monsieur's own understanding (portrait and its aspects) comes when Decision judges, for this message, that the stored
+# knowledge that matters most is about him (domain), not on given phrasings (05/12/2026: « pas de règle spécifique à la
+# question Qui suis-je ? »). Which aspects and how deep is Memory's view (the message's words, the intimate gate); more
+# depth stays one tool call away (memory_view, memory_search, memory_events).
+OWNER_DOMAINS = ("profile", "goals")
+
+
+def with_owner(entities: list[dict], domains: list[str]) -> list[dict]:
+    if not set(domains or ()) & set(OWNER_DOMAINS):
+        return entities
+    try:
+        from walter_memory.db import connection
+        from walter_memory.entities import owner_id
+        with connection() as conn:
+            me = owner_id(conn)
+    except Exception:  # noqa: BLE001 — Memory unreachable: the plan goes on without his view
+        return entities
+    if not me or any(e.get("entity_id") == me for e in entities):
+        return entities
+    return [{"ref": "", "kind": "owner", "status": "certain", "by": "decision", "entity_id": me,
+                        "name": "Monsieur", "type": "person", "needs": ["analysis"]}, *entities]   # he is the subject
+
+
 def _decide_turn(req: Request, timeout: float, purpose: str) -> tuple[dict, dict, dict, Readings | None]:
     """→ (answers by set 2 name, the full reply, the trace of the signals, the readings asked apart or None)."""
     from walter_memory import llm
@@ -943,6 +966,7 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
                                  if conf(k) is not None}, **({"anchors": named} if named else {})})
     plan.entities = plan_entities(getattr(req, "_entities", None) or [], sig, req.message,
                                   carried=turn_entities(req.session_id))
+    plan.entities = with_owner(plan.entities, plan.domains)
     if (sig.get("context.act") or {}).get("choice") == "new" and not plan.entities:
         _TURN_ENTITIES.pop(req.session_id or "", None)        # a new subject without an entity ends the carry
     else:
