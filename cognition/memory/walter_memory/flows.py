@@ -164,8 +164,9 @@ def _place(conn, stay: dict) -> str:
                            and status <> 'merged' and privacy_class = 'local_only'""").fetchall()
     for r in rows:
         a = r["attributes"] or {}
+        # since 04/12 every place is local_only, also those named in conversations without coordinates: no GPS match for them
         if (stay["wifi"] and stay["wifi"] in (a.get("wifis") or [])) or \
-                _m((a["lat"], a["lng"]), stay["centre"]) <= PLACE_RADIUS_M:
+                (a.get("lat") is not None and a.get("lng") is not None and _m((a["lat"], a["lng"]), stay["centre"]) <= PLACE_RADIUS_M):
             wifis = sorted(set(a.get("wifis") or []) | ({stay["wifi"]} if stay["wifi"] else set()))
             if wifis != sorted(a.get("wifis") or []):
                 entities.gate(conn).alter("entities", r["entity_id"], {"attributes": {**a, "wifis": wifis}}, op="relate",
