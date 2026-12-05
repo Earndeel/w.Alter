@@ -1,0 +1,11 @@
+{
+ "base_sha": "f12a59c31947bde9efdcb7d57925599954654587997e59f6be331cc245523200",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-05T04:11:54.932470+00:00",
+ "domain": "code",
+ "kind": "patch",
+ "reason": "Adds a repeatable source-refresh procedure for Router subscription decisions, distinct from verifying live routes or tracing charges. The session fetched official plan and limits pages for all three providers, compared third-party measurements, and produced a sourced limit note that preserved the Instant exception and distinguished an announced rollout from verified account behavior. [session walter/vm/5756a3ee-2d93-4e9e-814b-86973d200d48]",
+ "runtime": "learner",
+ "session_id": "walter/vm/5756a3ee-2d93-4e9e-814b-86973d200d48",
+ "target": "multi-model-coder-router"
+}
