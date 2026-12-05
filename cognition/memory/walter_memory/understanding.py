@@ -1100,8 +1100,15 @@ def _more(conn, target: str, asks: list, readable: list[str], have: set) -> list
     return out
 
 
+def merged_key(key: str) -> str:
+    """The key a dimension lives under now: a facet named by a merged aspect leads to the dimension it was folded into."""
+    head, sep, aspect = key.rpartition("/")
+    return f"{head}/{aspect_of(aspect)}" if sep and head.startswith("entity:") and aspect else key
+
+
 def mark(conn, keys: list[str], *, reason: str = "knowledge", settle: float = SETTLE_S, max_wait: float = MAX_WAIT_S) -> int:
     from . import processing
+    keys = [merged_key(k) for k in keys]
     for k in dict.fromkeys(keys):
         split(k)
         processing.mark(conn, PROCESSOR, k, reason=reason, settle=settle, max_wait=max_wait)
@@ -1162,6 +1169,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
     """Develop or revise one understanding. Worth it or not: the weight of the new evidence (code), then — for a revision —
     Walter Decision on what the evidence brings. Same evidence, same answer: never asked twice. → {status, …}"""
     from . import llm, privacy, processing
+    key = merged_key(key)
     use_name, target = split(key)
     use = USES[use_name]
     base, aspect = facet(target)

@@ -24,3 +24,10 @@ def test_redundant_aspects_lead_to_one_dimension():
     assert aspect_of("santé") == "santé"                 # every other dimension stays free to emerge
     from walter_memory.investigate import _aspect_key
     assert _aspect_key("organisation") == "entity:owner/organisation personnelle"
+
+
+def test_a_merged_dimension_is_never_reborn():
+    from walter_memory.understanding import merged_key
+    assert merged_key("entity:owner/travail créatif") == "entity:owner/parcours professionnel"
+    assert merged_key("entity:owner/santé") == "entity:owner/santé"
+    assert merged_key("entity:owner") == "entity:owner"
