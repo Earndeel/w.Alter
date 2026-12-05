@@ -1118,6 +1118,9 @@ def read(q: dict) -> dict:
         from . import understanding        # the questions to put to him in writing (03/12/2026; « entretien » kept as an alias)
         return understanding.interview_view(q)
     k = (q.get("key") or "").strip().lower()
+    if k.startswith("tranche:"):                 # a slice's knowledge, read in full by page / week / words (05/12)
+        from .investigate import slice_items_view
+        return slice_items_view(q)
     from . import finances, inventory           # the owner's objects and finances, computed from the registry (04/12)
     if k in inventory.KEYS:
         return inventory.view(q)

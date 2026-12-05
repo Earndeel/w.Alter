@@ -117,7 +117,7 @@ def read(q: dict) -> dict:
     depth = q.get("depth")
     from . import finances, inventory
     k = (q.get("key") or "").strip().lower()
-    if k in (*finances.VIEW_KEYS, *inventory.KEYS, "questions", "questions:owner", "entretien", "interview"):
+    if k in (*finances.VIEW_KEYS, *inventory.KEYS, "questions", "questions:owner", "entretien", "interview") or k.startswith("tranche:"):
         depth = "state"                       # computed on read whatever the depth asked (04/12: the engine asked overview)
     if depth == "state":                      # current-state projection (PROJECTIONS.md, P1): a read, nothing stored
         from . import projection
@@ -134,6 +134,11 @@ def read(q: dict) -> dict:
         if q.get("key"):
             q = {**q, "key": key_of(q["key"])}
             view = conn.execute("select * from views.view where view_key = %s", (q["key"],)).fetchone()
+            if view and view["status"] == "retired" and view["merged_into"]:   # a dimension folded into another (05/12)
+                merged_from, q = q["key"], {**q, "key": view["merged_into"]}
+                view = conn.execute("select * from views.view where view_key = %s", (q["key"],)).fetchone()
+            else:
+                merged_from = None
             if not view or PRIVACY_RANK[view["privacy_class"]] > allowed or (gens is not None and view["generation"] not in gens) \
                     or (view["status"] == "shadow" and not q.get("shadow")):
                 return {"error": f"no view {q['key']}"}
@@ -168,7 +173,8 @@ def read(q: dict) -> dict:
                 content = content[: max_tokens * 4] + " …"
             return {"key": q["key"], "depth": served, "requested_depth": depth, "version": row["version"],
                     "content": content, "built_at": row["built_at"], "watermark": row["watermark"], "stale": stale,
-                    "sources": row["source_refs"], "deeper": [d for d in DEPTHS[DEPTHS.index(served) + 1:]]}
+                    "sources": row["source_refs"], "deeper": [d for d in DEPTHS[DEPTHS.index(served) + 1:]],
+                    **({"merged_from": merged_from} if merged_from else {})}
         # by domain: the index lines of its active views, most recent first, within the token budget
         horizon_since = {"instant": timedelta(hours=6), "day": timedelta(days=1), "medium": timedelta(days=30),
                          "long": timedelta(days=365)}.get(q.get("horizon") or "", None)
