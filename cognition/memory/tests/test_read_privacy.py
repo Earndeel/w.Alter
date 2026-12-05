@@ -75,7 +75,8 @@ def test_mcp_cloud_facades_enforce_flags_without_materializing_vault_directory(m
             node.decorator_list=[]; selected.append(node)
     calls=[]
     namespace={'_walter_memory':lambda *a,**kw:calls.append(a) or '[]','Path':Path}
-    exec(compile(ast.Module(body=selected,type_ignores=[]),'<MCP privacy facades>','exec'),namespace)
+    import __future__   # annotations stay unevaluated: the facades' type aliases (EventsOrder…) live elsewhere in server.py
+    exec(compile(ast.Module(body=selected,type_ignores=[]),'<MCP privacy facades>','exec',flags=__future__.annotations.compiler_flag,dont_inherit=True),namespace)
     namespace['memory_events'](text='fixture')
     namespace['vault_search'](text='fixture')
     dest=tmp_path/'must-not-exist'

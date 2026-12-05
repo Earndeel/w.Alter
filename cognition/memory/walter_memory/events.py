@@ -236,6 +236,8 @@ def get_events(*, source: str | None = None, event_types: list[str] | None = Non
             atts = attachments(rows, max_privacy=max_privacy, chars=4000, conn=conn)
             for r in rows:
                 r["attachments"] = atts.get(r["event_id"], [])
+        if max_privacy != "local_only":   # a reader that ships rows to a model (cloud-safe): credentials masked before (05/12)
+            rows = [privacy.mask_tree(r) for r in rows]
         return rows
 
 
