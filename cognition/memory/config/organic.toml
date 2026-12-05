@@ -290,6 +290,9 @@ name = "sol"
 model = "gpt-6-2-sol@codex"
 effort = "low"
 subscription = "openai-plus"
-ceiling_pct = 70
+# 05/12/2026 evening (Monsieur: « Tu peux donc utiliser mon abonnement ChatGPT via Codex sans attendre le renouvellement
+# du 10 décembre » — two manual resets left, keep one; agent conversations first): 70 → 95; at 95 the reader holds and
+# Monsieur is told the first reset is needed. Back to 70 after the agents' history is read.
+ceiling_pct = 95
 margin = -100
 workers = 2
