@@ -397,6 +397,21 @@ def memory_context(query: str, include_profile: bool = False, history: bool = Fa
 
 
 @mcp.tool()
+def memory_correct(said: str, correction: str, target: str = "", kind: str = "correction") -> str:
+    """Apply a correction Monsieur makes in this conversation to his memory: a fact, a misread event, a wrong
+    attribution, a preference, obsolete information, a relation, a connection, an interpretation, a hypothesis or a
+    deep understanding. `said` = his own words, verbatim (checked against his messages: never correct in his name what
+    he did not say); `correction` = what is true now, one sentence that stands alone; `target` = what it corrects:
+    item:<id> (a memory_search typed_ref derived:<id> → item:<id>), event:<id> (a misread / misattributed event: the
+    knowledge drawn from it is contested), or an understanding point <view key>#P<n> or #<its words> (memory_view key,
+    e.g. entity:owner/parcours#P2, a connection by its words); empty = recorded, reconciliation links it later.
+    Nothing is erased: the former version stays dated in the history; what rests on it is marked for a targeted
+    reconsideration (no full rebuild) and shows the correction meanwhile. Find the target first (memory_view, memory_search)."""
+    return _walter_memory("correct", "--said", said, "--correction", correction,
+                          *(["--target", target] if target else []), "--kind", kind or "correction", timeout=90)
+
+
+@mcp.tool()
 def memory_view(key: str = "", query: str = "", depth: str = "overview", max_tokens: int = 1500, at: str = "") -> str:
     """Walter Memory's consolidated views (Memory V1), rebuilt from current knowledge and evidence: a subject of work
     (g1:subject:…), an episode (episode:…: hypotheses keep their status — candidate / probable / confirmed), a period
