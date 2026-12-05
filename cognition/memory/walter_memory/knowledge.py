@@ -656,6 +656,8 @@ class Gate:
                confidence=None, evidence: list[str] | None = None, links: list[tuple[str, str, str]] | None = None,
                proof=None, reason=None) -> str:
         """Change an existing item: 'applied', 'staged' (pilot, served item) or 'duplicate' (already done)."""
+        if fields.get("content"):
+            fields = {**fields, "content": privacy.scrub_knowledge(fields["content"])}
         row = self._row(item_id)
         if row is None:
             return "missing"
@@ -707,7 +709,10 @@ class Gate:
 
     def create(self, row: dict, *, key: str, verdict: str, decided_by: str, confidence=None, lineage: str | None = None,
                reason=None) -> str | None:
-        """Insert a new item (row = core.derived_items columns) → its id, or None if this statement was written already."""
+        """Insert a new item (row = core.derived_items columns) → its id, or None if this statement was written already.
+        A credential value never enters knowledge (privacy.scrub_knowledge, 05/12/2026): the fact stays, the value goes."""
+        if row.get("content"):
+            row = {**row, "content": privacy.scrub_knowledge(row["content"])}
         cols = list(row)
         vals = [json.dumps(row[c], ensure_ascii=False, default=str) if c in ("attributes", "source_refs") else row[c]
                 for c in cols]

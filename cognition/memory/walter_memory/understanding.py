@@ -459,8 +459,33 @@ POINT_KINDS = ("fait", "régularité", "évolution", "interprétation", "tension
 # A connection a point makes (Builder investigations, owner 04/12/2026: « distingue les relations factuelles, les associations,
 # les régularités, les interprétations et les hypothèses causales » ; a link says why it exists, what it explains, how well
 # founded it is, and rests on its own proofs — « une connexion ne doit pas être créée parce qu'elle paraît séduisante »).
-NATURES = ("relation factuelle", "association", "régularité", "interprétation", "hypothèse causale")
+# 05/12/2026 (owner): + « continuités historiques » and « interdépendances ». A nature or a basis outside these lists is mapped
+# by its alias, never silently dropped (until 05/12 a link written « continuité » or « directe » was lost or downgraded).
+NATURES = ("relation factuelle", "continuité historique", "association", "régularité", "interdépendance", "interprétation",
+           "hypothèse causale")
 BASES = ("solide", "partielle", "fragile")
+NATURE_ALIASES = {
+    **{w: "continuité historique" for w in ("continuité", "évolution", "suite", "constance", "constante", "stabilité", "chronologie",
+                                          "trajectoire", "étape", "aboutissement", "maturation", "réalisation", "origine", "rupture",
+                                          "retournement", "rebond", "approfondissement", "préparation", "issue", "datation", "horizon")},
+    **{w: "relation factuelle" for w in ("identification", "confirmation", "précision", "correction", "identité", "généalogie",
+                                       "lieu", "explication", "cause déclarée", "simplification")},
+    **{w: "interdépendance" for w in ("tension", "condition", "contrainte", "dépendance", "lien travail-vie privée")},
+    **{w: "hypothèse causale" for w in ("cause", "conséquence", "hypothèse")},
+    **{w: "régularité" for w in ("répétition", "pratique", "habitude", "cohérence", "usage")},
+    **{w: "association" for w in ("rapprochement", "lien", "contexte", "même goût", "analogie")},
+}
+BASIS_ALIASES = {"directe": "solide", "forte": "solide", "faible": "fragile"}
+
+
+def nature_of(c: dict) -> str | None:
+    n = str(c.get("nature") or "").strip().lower()
+    return n if n in NATURES else NATURE_ALIASES.get(n)
+
+
+def basis_of(c: dict) -> str:
+    b = str(c.get("basis") or "").strip().lower()
+    return b if b in BASES else BASIS_ALIASES.get(b, "fragile")
 DURATIONS = ("durable", "récurrent", "tendance", "état", "ponctuel", "contextuel")
 STALE_PROPOSAL = timedelta(days=14)     # a proposal of Walter left without a word of Monsieur for so long is not pending any more
 MIN_DECIDED = 0.5
@@ -585,7 +610,7 @@ def _facet_evidence(conn, base: str, aspect: str, readable: list[str]) -> list[d
     nearest to that aspect by meaning (local embeddings) and naming it, spread over time like any reading."""
     from . import search
     parent = current(conn, f"entity:{base}") or {"points": []}
-    pts = [p for p in parent["points"] if (p.get("aspect") or "") == aspect]
+    pts = [p for p in parent["points"] if aspect_of(p.get("aspect")) == aspect_of(aspect)]
     where, args = (OWNER_ABOUT, {}) if base == "owner" else _of(base)
     pool = f"""select item_id from core.derived_items where derived_by = 'l3.extract' and generation = any(%(gens)s)
                and status in ('derived', 'verified', 'contested') and privacy_class = any(%(cls)s) and {where}"""
@@ -608,13 +633,25 @@ def _facet_evidence(conn, base: str, aspect: str, readable: list[str]) -> list[d
     return _rows(conn, "item_id = any(%(ids)s::uuid[])", {"ids": sorted(ids)}, DEEP * ITEMS, readable, varied=True)
 
 
+# 05/12/2026 (owner: « réconcilie les dimensions réellement redondantes », preserving proofs and history): four aspects the
+# daily understanding named apart from the Builder's ones said the same thing. Their facets were merged (merge_facet) and the
+# names now lead to the one dimension; dimensions stay free to emerge (no list of allowed aspects, only these equivalences).
+ASPECT_ALIASES = {"activité professionnelle": "parcours professionnel", "travail créatif": "parcours professionnel",
+                  "délégation": "délégation numérique", "organisation": "organisation personnelle"}
+
+
+def aspect_of(aspect: str | None) -> str:
+    a = " ".join(str(aspect or "").split()).replace("/", "-").strip()
+    return ASPECT_ALIASES.get(a.lower(), a)
+
+
 def _facets(conn, key: str, points: list[dict], read: int) -> list[str]:
     """The aspects of a portrait worth their own understanding: several points on it, and an entity read to the full."""
     if not key.startswith("entity:") or "/" in key or read < ITEMS:
         return []
     n: dict[str, int] = {}
     for p in points:
-        a = (p.get("aspect") or "").replace("/", "-").strip()
+        a = aspect_of(p.get("aspect"))
         if a:
             n[a] = n.get(a, 0) + 1
     return [f"{key}/{a}" for a, k in n.items() if k >= FACET_MIN]
@@ -896,8 +933,9 @@ Réponds en JSON : {{"points": [{{"from": "P2 ou null", "aspect": "...", "text":
 - aucun point sans preuve ; rien sur la santé, l'argent ou l'intimité au-delà de ce que les preuves disent ;
 - un « indice » ne vaut pas une preuve : seul, il ne fonde qu'une hypothèse ;
 - Q… = les questions restées ouvertes : answered si une preuve y répond (la réponse devient aussi un point si elle compte) ; encore
-  utile et sans réponse, elle se garde dans open_questions avec les preuves qui la font naître ; devenue sans objet (tranchée,
-  différée, abandonnée, née d'une proposition restée sans suite), elle ne s'y garde pas ;
+  utile et sans réponse, elle reste ouverte (inutile de la répéter) ; devenue sans objet (tranchée, différée, abandonnée, née
+  d'une proposition restée sans suite), reformulée ou fusionnée avec une autre : closed_questions
+  [{{"id": "Q2", "status": "obsolète|close|reformulée|fusionnée|résolue", "into": "...", "why": "..."}}] ;
 - open_questions = ce qu'il faudrait encore vérifier auprès de Monsieur, 0 à 3, chacune avec ses refs (sans preuve, pas de question).{more_rule}{links_rule}
 
 """
@@ -937,7 +975,7 @@ def current(conn, key: str, version: int | None = None) -> dict | None:
         return None
     s = r["source_refs"] or {}
     return {"version": r["version"], "points": s.get("points") or [], "open_questions": s.get("open_questions") or [],
-            "asked": s.get("asked") or {}, "question_refs": s.get("question_refs") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "by": s.get("by"), "investigated": s.get("investigated"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
+            "asked": s.get("asked") or {}, "question_refs": s.get("question_refs") or {}, "questions": s.get("questions") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "by": s.get("by"), "investigated": s.get("investigated"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
             "hash": r["inputs_hash"], "title": r["title"], "cls": r["privacy_class"], "attributes": r["attributes"] or {}}
 
 
@@ -1372,7 +1410,11 @@ def _connections(raw, refs: dict) -> list[dict]:
     resolved by the caller into a readable label (refs["@to"]); a connection without a proof, a nature or a reason is dropped."""
     out = []
     for c in raw if isinstance(raw, list) else []:
-        if not isinstance(c, dict) or c.get("nature") not in NATURES or not str(c.get("why") or "").strip():
+        if not isinstance(c, dict) or not str(c.get("why") or "").strip():
+            continue
+        nature = nature_of(c)
+        if not nature:                                       # no known kind (« séduisante »…): dropped, and said in the log
+            log.warning("connection dropped: unknown nature %r (to %s)", c.get("nature"), c.get("to"))
             continue
         target = (refs.get("@to") or {}).get(str(c.get("to") or ""))
         if not target:
@@ -1387,10 +1429,10 @@ def _connections(raw, refs: dict) -> list[dict]:
             events_ |= set(r["events"][:3])
         if not items and not events_:
             continue
-        out.append({"to": target["to"], "label": target["label"][:160], "nature": c["nature"],
+        out.append({"to": target["to"], "label": target["label"][:160], "nature": nature,
                     "why": " ".join(str(c["why"]).split())[:400],
                     **({"explains": " ".join(str(c["explains"]).split())[:300]} if str(c.get("explains") or "").strip() else {}),
-                    "basis": c.get("basis") if c.get("basis") in BASES else "fragile",
+                    "basis": basis_of(c),
                     "items": sorted(items), "events": sorted(events_)[:10]})
     return out[:6]
 
@@ -1412,42 +1454,16 @@ def _entity_links(data: dict, refs: dict, ents: list[dict]) -> list[dict]:
     return out
 
 
-def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model, prev, seen, tag, links, rewrite=False, *,
-           decided_by: str = "model:memory_extraction", by: str | None = None, extra: dict | None = None, max_questions: int = 3) -> dict:
-    """The new version of the understanding, through the write gate: recorded, its former version kept, undone by
-    knowledge.revert. Its evidence is indexed, so a proof that falls makes it stale."""
-    from . import entities, privacy
-    items = sorted({i for p in points for i in [*p["items"], *(x for c in p.get("connects") or [] for x in c["items"])]})
-    now = datetime.now(timezone.utc)
-    base, aspect = facet(target)
-    ids = [] if base == "owner" else base.split("+")
-    qs, qrefs = [], {}
-    for q in data.get("open_questions") or []:     # a question rests on evidence, like a point: without any, none
-        on = [refs[x]["id"] for x in (q.get("refs") or [] if isinstance(q, dict) else []) if isinstance(x, str) and refs.get(x, {}).get("id")]
-        if on and isinstance(q.get("text"), str) and q["text"].strip():
-            qs.append(q["text"].strip()[:300])
-            qrefs[qs[-1]] = sorted(set(on))[:6]
-    answered, today = [], now.date().isoformat()
-    for a in data.get("answered") or []:           # an answer needs a proof, like a point
-        x = refs.get(a.get("id")) if isinstance(a, dict) and isinstance(a.get("id"), str) else None
-        proofs = [r["id"] for r in (refs.get(i) or {} for i in a.get("refs") or [] if isinstance(i, str)) if r.get("id")] if x else []
-        if x and "question" in x and proofs:
-            answered.append({"question": x["question"], "answer": str(a.get("answer") or "")[:300], "items": proofs[:6], "at": today})
-    done = {a["question"] for a in answered}
-    qs = [q for q in dict.fromkeys(qs) if q not in done][:max_questions]
-    before = list((prev or {}).get("open_questions") or [])
-    dropped_q = [q for q in before if q not in qs and q not in done]
-    asked = {q: ((prev or {}).get("asked") or {}).get(q) or (prev["at"].date().isoformat() if prev and q in before else today) for q in qs}
-    qrefs = {q: qrefs[q] for q in qs}
+def _texts(title, points, qs, n_ev, gaps, by_id, given_up, answered, closed_now, now) -> tuple[str, str, str, str]:
+    """The four depths of an understanding's text (index, overview, synthesis, details), from its points and questions."""
     head = next((p["text"] for p in points), "")
     index = f"{title} — {head[:160]}"
-    overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {len(ev)} preuves lues)\n" + "\n".join(
+    overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {n_ev} preuves lues)\n" + "\n".join(
         f"- " + (f"({p['aspect']}) " if p.get("aspect") else "") + f"{p['text']} [{p['kind']}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
         + (f", jusqu'au {p['latest']}" if p["latest"] else "") + "]"
         + "".join(f"\n    ↔ {c['label']} ({c['nature']}, fondement {c['basis']}) : {c['why']}" + (f" — éclaire : {c['explains']}" if c.get("explains") else "")
                   for c in p.get("connects") or []) for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "") + (
-        "\nEncore à assimiler : " + " ; ".join(g["text"] for g in (extra or {}).get("gaps") or []) if (extra or {}).get("gaps") else "")
-    by_id = {r["id"]: r for r in ev}
+        "\nEncore à assimiler : " + " ; ".join(g["text"] for g in gaps) if gaps else "")
     details = f"# {title} : preuves\n" + "\n".join(
         f"- {p['text']}\n" + (f"    {p['detail']}\n" if p.get("detail") else "") + "\n".join(f"    · derived:{i}" + (f" [{by_id[i]['at']:%d/%m/%Y} · {by_id[i]['who']}] {by_id[i]['text'][:200]}"
                                                                if i in by_id else "") for i in p["items"][:6])
@@ -1457,7 +1473,179 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
         [f"- {'nouveau' if p['change'] == 'new' else 'révisé'} : {p['text']}" for p in points if p["change"] != "kept"]
         + [f"- abandonné : {g['text']} ({g['why']})" for g in given_up]
         + [f"- question résolue : {a['question']} → {a['answer']}" for a in answered]
-        + [f"- question reformulée ou sans objet : {q}" for q in dropped_q]) or "- rien")
+        + [f"- question {e['status']} : {q}" + (f" → {e['into']}" if e.get("into") else "") + (f" ({e['why']})" if e.get("why") else "")
+           for q, e in closed_now]) or "- rien")
+    return index, overview, synthesis, details
+
+
+def amend(key: str, change, *, reason: str, decided_by: str = "deterministic:understanding.amend") -> dict:
+    """A new version of an understanding from the one in force, changed by `change(refs) -> (refs, notes)` — connections
+    requalified, questions restored or closed… — without a model: points, proofs, history and every earlier version kept
+    (knowledge.revert undoes it like any version); the texts are rendered again from the changed points."""
+    import copy
+    from . import entities
+    from .consolidate import set_embedding
+    now = datetime.now(timezone.utc)
+    with connection() as conn:
+        prev = current(conn, key)
+        if not prev:
+            return {"status": "missing", "key": key}
+        row = conn.execute("""select kind, domain, horizon, title, entity_ids::text[] ids, privacy_class, attributes, last_at
+                              from views.view where view_key = %s""", (key,)).fetchone()
+        src = conn.execute("select source_refs, model from views.version where view_key = %s and depth = 'overview' and version = %s",
+                           (key, prev["version"])).fetchone()
+        old = src["source_refs"] or {}
+        refs, notes = change(copy.deepcopy(old))
+        if refs == old:
+            return {"status": "unchanged", "key": key, "version": prev["version"]}
+        points = [{**p, "change": "kept"} for p in refs.get("points") or []]
+        log = refs.get("questions") or {}
+        if log:
+            qs = sorted((q for q, e in log.items() if e.get("status") == Q_OPEN), key=lambda q: -int(log[q].get("importance") or 0))
+            refs.update(open_questions=qs, asked={q: log[q].get("since") for q in qs}, question_refs={q: log[q].get("refs") or [] for q in qs})
+        qs = refs.get("open_questions") or []
+        items = sorted({i for p in points for i in [*p["items"], *(x for c in p.get("connects") or [] for x in c["items"])]})
+        by_id = {}
+        for r in conn.execute("""select item_id::text id, coalesce(valid_from, created_at) at, content, epistemic, attributes, stage
+                                 from core.derived_items where item_id = any(%s::uuid[])""", (items,)):
+            by_id[r["id"]] = {"at": r["at"], "text": r["content"] or "",
+                              "who": label(r["epistemic"], r["attributes"] or {}, r["stage"]) or "source non précisée"}
+        index, overview, _, details = _texts(row["title"], points, qs, refs.get("evidence") or 0, refs.get("gaps") or [], by_id,
+                                             [], [], [], now)
+        synthesis = f"# {row['title']} : ce qui a changé ({now:%d/%m/%Y})\n" + ("\n".join(f"- {n}" for n in notes) or "- rien")
+        refs = {**refs, "points": points, "items": items,
+                "amended": [*(old.get("amended") or []), {"at": now.isoformat(timespec="seconds"), "reason": reason}]}
+        g = entities.gate(conn, None)
+        version = g.understand(key, {"kind": row["kind"], "domain": row["domain"], "horizon": row["horizon"], "title": row["title"],
+                                     "entity_ids": row["ids"] or [], "privacy_class": row["privacy_class"],
+                                     "last_at": row["last_at"] or now, "attributes": row["attributes"] or {}},
+                               {"index": index, "overview": overview, "synthesis": synthesis, "details": details},
+                               refs=refs, watermark=prev["watermark"], model=src["model"], builder=BUILDER,
+                               evidence=[("derived", i) for i in items], decided_by=decided_by, reason=reason)
+        set_embedding(conn, key, index + "\n" + overview)
+    return {"status": "amended", "key": key, "version": version, "notes": len(notes)}
+
+
+def merge_facet(src: str, dst: str, *, reason: str, decided_by: str = "deterministic:understanding.merge_facet") -> dict:
+    """One dimension folded into another without a model: its points join the target (a point saying the same thing as one
+    already there gives it its proofs instead), its questions join the target's log, then the source view is retired —
+    history and every version kept, a ledger line, a bus event (views.ledger 'merged')."""
+    from . import bus
+    def toks(t):
+        return set(re.findall(r"\w{4,}", (t or "").lower()))
+    with connection() as conn:
+        a = current(conn, src)
+    if not a:
+        return {"status": "missing", "key": src}
+    moved, joined = [], 0
+    def change(refs):
+        nonlocal joined
+        pts, notes = refs.get("points") or [], []
+        for p in a["points"]:
+            t = toks(p.get("text"))
+            twin = next((q for q in pts if t and len(t & toks(q.get("text"))) / len(t | toks(q.get("text"))) >= 0.6), None)
+            if twin:
+                twin["items"] = sorted(set(twin.get("items") or []) | set(p.get("items") or []))
+                twin["events"] = sorted(set(twin.get("events") or []) | set(p.get("events") or []))[:20]
+                joined += 1
+                notes.append(f"preuves réunies (même point dans « {src.split('/', 1)[1]} ») : {twin['text'][:90]}")
+            else:
+                pts.append({**p, "merged_from": src})
+                moved.append(p["text"])
+                notes.append(f"point venu de « {src.split('/', 1)[1]} » : {p['text'][:90]}")
+        log = dict(refs.get("questions") or {})
+        for q, e in (a.get("questions") or {}).items():
+            log.setdefault(q, {**e, "merged_from": src})
+        for q in a.get("open_questions") or []:
+            log.setdefault(q, {"status": Q_OPEN, "since": (a.get("asked") or {}).get(q), "refs": (a.get("question_refs") or {}).get(q) or [],
+                               "merged_from": src})
+        refs["points"], refs["questions"] = pts, log
+        return refs, notes
+    res = amend(dst, change, reason=reason, decided_by=decided_by)
+    with connection() as conn:
+        conn.execute("""update views.view set status = 'retired', merged_into = %s, updated_at = now(),
+                            attributes = attributes || jsonb_build_object('retired_reason', %s::text)
+                        where view_key = %s""", (dst, reason, src))
+        conn.execute("insert into views.ledger (view_key, action, detail) values (%s, 'merged', %s)",
+                     (src, json.dumps({"into": dst, "points_moved": len(moved), "points_joined": joined, "reason": reason})))
+        bus.emit("memory.view", "memory", src, {"kind": "entity", "status": "retired", "merged_into": dst}, conn=conn)
+    return {"status": "merged", "from": src, "into": dst, "moved": len(moved), "joined": joined, "target": res}
+
+
+Q_OPEN = "ouverte"
+Q_CLOSED = ("reformulée", "fusionnée", "résolue", "obsolète", "close")
+
+
+def _question_log(prev: dict | None, today: str) -> dict:
+    """Every question this understanding ever asked, with its state (05/12/2026, Monsieur: « une mise à jour de compréhension
+    ne doit pas effacer les questions précédemment identifiées »). A question stays open until it is answered (answered),
+    closed with a reason (closed_questions: reformulée / fusionnée / résolue / obsolète / close), or its proofs fall
+    (obsolète, by _gather). A version that does not repeat it never closes it."""
+    log = {q: dict(e) for q, e in ((prev or {}).get("questions") or {}).items()}
+    open_now = set((prev or {}).get("open_questions") or [])
+    for q in (prev or {}).get("open_questions") or []:        # versions written before the log
+        log.setdefault(q, {"status": Q_OPEN, "since": ((prev or {}).get("asked") or {}).get(q)
+                           or (prev["at"].date().isoformat() if prev else today),
+                           "refs": ((prev or {}).get("question_refs") or {}).get(q) or []})
+    for q, e in log.items():                                  # its proofs no longer hold (_gather): no longer worth asking
+        if e["status"] == Q_OPEN and q not in open_now and prev and prev.get("questions"):
+            e.update(status="obsolète", at=today, why="les connaissances qui la faisaient naître ne tiennent plus")
+    return log
+
+
+def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model, prev, seen, tag, links, rewrite=False, *,
+           decided_by: str = "model:memory_extraction", by: str | None = None, extra: dict | None = None, max_questions: int = 3) -> dict:
+    """The new version of the understanding, through the write gate: recorded, its former version kept, undone by
+    knowledge.revert. Its evidence is indexed, so a proof that falls makes it stale."""
+    from . import entities, privacy
+    items = sorted({i for p in points for i in [*p["items"], *(x for c in p.get("connects") or [] for x in c["items"])]})
+    now = datetime.now(timezone.utc)
+    base, aspect = facet(target)
+    ids = [] if base == "owner" else base.split("+")
+    answered, today = [], now.date().isoformat()
+    log, closed_now = _question_log(prev, today), []
+    for q in data.get("open_questions") or []:     # a question rests on evidence, like a point: without any, none
+        on = [refs[x]["id"] for x in (q.get("refs") or [] if isinstance(q, dict) else []) if isinstance(x, str) and refs.get(x, {}).get("id")]
+        if on and isinstance(q.get("text"), str) and q["text"].strip():
+            t = q["text"].strip()[:300]
+            e = log.setdefault(t, {"status": Q_OPEN, "since": today, "refs": []})
+            e["refs"] = sorted(set(e.get("refs") or []) | set(on))[:8]
+            if e["status"] != Q_OPEN:                    # asked again after being closed: open again, the closing kept
+                e["history"] = [*(e.get("history") or []), {k: e.get(k) for k in ("status", "at", "why", "into") if e.get(k)}]
+                e.update(status=Q_OPEN, since=today)
+            for k in ("aspect", "period", "importance", "topics"):
+                if q.get(k):
+                    e[k] = q[k]
+    for a in data.get("answered") or []:           # an answer needs a proof, like a point
+        x = refs.get(a.get("id")) if isinstance(a, dict) and isinstance(a.get("id"), str) else None
+        proofs = [r["id"] for r in (refs.get(i) or {} for i in a.get("refs") or [] if isinstance(i, str)) if r.get("id")] if x else []
+        if x and "question" in x and proofs:
+            answered.append({"question": x["question"], "answer": str(a.get("answer") or "")[:300], "items": proofs[:6], "at": today})
+            log.setdefault(x["question"], {"since": today, "refs": []}).update(
+                status="répondue", answer=answered[-1]["answer"], items=proofs[:6], at=today)
+    for c in data.get("closed_questions") or []:   # 05/12/2026: a question leaves only by being closed, with its reason
+        if not isinstance(c, dict) or c.get("status") not in Q_CLOSED:
+            continue
+        x = refs.get(str(c.get("id") or "")) or {}
+        t = x.get("question") or str(c.get("id") or c.get("question") or "").strip()
+        if t not in log or log[t]["status"] != Q_OPEN:
+            continue
+        into = " ".join(str(c.get("into") or "").split())[:300]
+        log[t].update(status=c["status"], at=today, why=" ".join(str(c.get("why") or "").split())[:300], **({"into": into} if into else {}))
+        if into and c["status"] in ("reformulée", "fusionnée"):
+            e = log.setdefault(into, {"status": Q_OPEN, "since": today, "refs": []})
+            e["refs"] = sorted(set(e.get("refs") or []) | set(log[t].get("refs") or []))[:8]
+            e.setdefault("from", []).append(t)
+        closed_now.append((t, log[t]))
+    qs = [q for q, e in log.items() if e["status"] == Q_OPEN]
+    qs.sort(key=lambda q: -int(log[q].get("importance") or 0))
+    done = {a["question"] for a in answered}
+    dropped_q = [q for q, e in closed_now]
+    asked = {q: log[q].get("since") or today for q in qs}
+    qrefs = {q: log[q].get("refs") or [] for q in qs}
+    by_id = {r["id"]: r for r in ev}
+    index, overview, synthesis, details = _texts(title, points, qs, len(ev), (extra or {}).get("gaps") or [], by_id, given_up,
+                                                 answered, closed_now, now)
     with connection() as conn:
         g = entities.gate(conn, tag)
         kind, domain = use.kind, use.domain
@@ -1471,6 +1659,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
                                      "attributes": {"use": key.split(":")[0], "target": target}},
                                {"index": index, "overview": overview, "synthesis": synthesis, "details": details},
                                refs={"points": points, "open_questions": qs, "asked": asked, "question_refs": qrefs, "answered": answered, "questions_dropped": dropped_q,
+                                     "questions": log,
                                      "given_up": given_up, "evidence": len(ev), "items": items, "rules": VERSION if rewrite or not prev else prev["rules"],
                                      "written": now.isoformat() if rewrite or not prev else prev["written"] or prev["at"].isoformat(),
                                      **({"by": by} if by else {}),
@@ -1558,8 +1747,11 @@ def interview(limit: int = 40) -> dict:
                 proofs = len(p.get("items") or []) + len(p.get("events") or [])
                 if p.get("kind") in INTERVIEW_KINDS or (p.get("kind") == "interprétation" and proofs <= 1):
                     check.append({"about": where, "kind": p.get("kind"), "text": p["text"], "proofs": proofs})
+            log = u.get("questions") or {}
             for q in u["open_questions"]:
                 questions.append({"about": where, "question": q, "since": (u.get("asked") or {}).get(q),
+                                  "importance": int((log.get(q) or {}).get("importance") or 1),
+                                  "topics": (log.get(q) or {}).get("topics") or [],
                                   "life": use == "entity"})   # the portrait and its aspects = his life; facets = practice
         # the years: what he wrote (any source) against what is understood of him — unread ≠ untold
         years = {r["y"]: dict(r) for r in conn.execute(
@@ -1582,8 +1774,8 @@ def interview(limit: int = 40) -> dict:
         periods.append({"year": y, "wrote": r["wrote"], "read": r["read"], "known": r.get("known", 0), "state": state})
     order = {"tension": 0, "hypothèse": 1, "interprétation": 2}
     check.sort(key=lambda c: (order.get(c["kind"], 3), c["proofs"]))
-    questions.sort(key=lambda x: not x["life"])
-    return {"known": known, "check": check[:limit], "questions": questions[:limit], "periods": periods, "family": family,
+    questions.sort(key=lambda x: (-x["importance"], not x["life"]))   # 05/12: by cognitive importance, every open one kept
+    return {"known": known, "check": check[:limit], "questions": questions, "periods": periods, "family": family,
             "chapters": chapters}
 
 
@@ -1665,12 +1857,13 @@ def interview_view(q: dict) -> dict:
              "suppose. Ses réponses sont lues comme toute conversation : elles révisent sa compréhension et ferment les questions.",
              "", "## Déjà connu (ne pas redemander)"]
     lines += [f"- {k['about']} : {k['points']} points ({k['evidence']} éléments, {k['at']})" for k in d["known"]] or ["- rien encore"]
-    lines += ["", "## À lui faire confirmer ou nuancer (tensions, hypothèses, lectures sur une seule preuve)"]
-    lines += [f"- [{c['about']} · {c['kind']}] {c['text']}" for c in d["check"]] or ["- rien"]
     life = [x for x in d["questions"] if x["life"]]
     practice = [x for x in d["questions"] if not x["life"]]
-    lines += ["", "## Questions ouvertes sur sa vie (nées de ses données)"]
-    lines += [f"- [{x['about']}] {x['question']}" for x in life] or ["- aucune"]
+    lines += ["", "## Questions ouvertes sur sa vie (nées de ses données ; les plus importantes d'abord — une réponse peut en fermer plusieurs)"]
+    lines += [f"- [{x['about']} · {'essentielle' if x['importance'] >= 3 else 'utile' if x['importance'] == 2 else 'détail'}] {x['question']}"
+              for x in life] or ["- aucune"]
+    lines += ["", "## À lui faire confirmer ou nuancer (tensions, hypothèses, lectures sur une seule preuve)"]
+    lines += [f"- [{c['about']} · {c['kind']}] {c['text']}" for c in d["check"]] or ["- rien"]
     if d.get("family"):
         lines += ["", "## Sa famille (arbre généalogique : parenté déclarée, rien sur la proximité — lui demander qui compte et comment)"]
         # grouped (mission 04/12: no question per person): one per kind of unknown, close kin first
