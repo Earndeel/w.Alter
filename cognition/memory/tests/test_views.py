@@ -33,7 +33,7 @@ def project(title, seed):
     return eid
 
 
-def test_a_thread_of_work_is_the_understanding_of_its_project():
+def test_a_thread_of_work_is_the_understanding_of_its_project(monkeypatch):
     title = f"Banc {uuid.uuid4().hex[:6]}"
     eid = project(title, 4242)
     got = views.subject_candidates("où en est le banc", None, embed=_embed(4242))
@@ -46,6 +46,9 @@ def test_a_thread_of_work_is_the_understanding_of_its_project():
     assert f"subject:{eid}" in board["views"]
     assert "error" in views.read({"depth": "everything", "key": f"entity:{eid}"})
     assert views.subject_candidates("", None, embed=_embed(1)) == {"candidates": [], "waiting": None, "waiting_age_s": None}
+    # the query is embedded like the fixture (live base: 11 000+ views, a random fixture vector ranks anywhere for a real one)
+    import walter_memory.search as search
+    monkeypatch.setattr(search, "embed", _embed(4242))
     assert any(f"entity:{eid}" in x for x in consolidate.related_views("banc", min_sim=-1.0, limit=200))
 
 
