@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -121,6 +122,23 @@ DOC_FORMS = ("s1", "s2")
 WEB_ROUTE, WEB_SERVICE = "gpt-web", "chatgpt"   # GPT web (owner 2026-11-29): Portal turns relayed verbatim to ChatGPT
 
 
+def _gpt_css_store(folder: Path, css: str) -> str:
+    """ChatGPT's stylesheet for the Portal's live view (2026-11-30): one file per content, with its gzip copy."""
+    import gzip
+    raw = css.encode()
+    sha = hashlib.sha256(raw).hexdigest()[:32]
+    path = folder / f"{sha}.css"
+    if not path.is_file() or not (folder / f"{sha}.css.gz").is_file():
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for p, data in ((path, raw), (folder / f"{sha}.css.gz", gzip.compress(raw, 6))):
+            tmp = p.with_suffix(p.suffix + ".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as h:
+                h.write(data)
+            os.replace(tmp, p)
+    return f"/gpt/css/{sha}.css"
+
+
 def _doc_layer(form: str) -> str:
     """W.Alter's documentation part, from walter_platform's presentation (the files `module_guide` reads)."""
     try:
@@ -197,6 +215,25 @@ def checkpoint_text(step: int, level: str | None) -> str:
             "et continue uniquement là-dessus, sans retenter à l'identique une opération qui a déjà échoué.")
 
 
+UPLOADED = re.compile(r"^\[Fichier joint par Monsieur dans le Portal, enregistré ici : (/[^\]\s]+)\][ \t]*\n*", re.M)
+
+
+def split_uploads(text: str, root: Path) -> tuple[str, list[Path]]:
+    """The owner's own words and the files he added to the message (2026-12-02): the composer names each one on a line
+    of its own. Only files of the uploads folder `root` count; any other path stays in the text, unread."""
+    files: list[Path] = []
+
+    def take(m: re.Match) -> str:
+        p = Path(m.group(1))
+        with contextlib.suppress(OSError):
+            if p.resolve(strict=True).is_relative_to(root.resolve()):
+                files.append(p)
+                return ""
+        return m.group(0)
+    out = UPLOADED.sub(take, text)
+    return (out.strip() if files else text), files
+
+
 def machine_prompt(text: str) -> bool:
     head = (text or "").lstrip()[:400]
     return any(m in head for m in MACHINE_PROMPTS)
@@ -231,6 +268,20 @@ def _read_json(path: Path, default):
     except (OSError, ValueError):
         return default
 
+
+
+def _no_credentials(text):
+    """API keys, private keys and the owner's vault values never reach a model through a tool result — a raw database
+    read in Python included (owner, 05/12/2026: « le masquage doit intervenir avant la transmission au modèle »). Memory's
+    own readers already mask the wider set (codes, passwords in a sentence); this is the precise net under every tool."""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        from walter_memory.privacy import scrub_credentials
+        return scrub_credentials(text)
+    except Exception:  # noqa: BLE001 — Memory's library unreachable: keys by pattern only
+        import re as _re
+        return _re.sub(r"\b(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})\b", "«secret:api_key»", text)
 
 class Agent:
     """One conversation the engine runs (an owner session of any door, an API delegation, a sub-agent)."""
@@ -380,6 +431,7 @@ class Engine:
         self.registry.add(self.python.tool())
         self._mcp_task = asyncio.get_running_loop().create_task(self._mcp_up())
         await self._recover()
+        asyncio.get_running_loop().create_task(self._entity_prune())
 
     async def _mcp_up(self) -> None:
         delay = 2.0
@@ -641,7 +693,7 @@ class Engine:
                     asyncio.get_running_loop().create_task(self.state_event(a, "message.owner", {"text": text[:4000]}))
                 if not a.title_asked and a.depth == 0:
                     a.title_asked = True       # no model call for the title: the message goes to ChatGPT only
-                    words = " ".join(text.split()[:7])
+                    words = " ".join(split_uploads(text, self.s.state / "web" / "uploads")[0].split()[:7])
                     a.session.append("session/title", {"title": words[:60] + ("…" if len(words) > 60 else "")})
                 status, reason, error = await self._web_turn(a, turn, text, requests)
             else:
@@ -712,7 +764,13 @@ class Engine:
         Markdown; its images become files of the turn, shown in place."""
         rid = next((i["request_id"] for i in requests if i.get("request_id")), None) or uuid.uuid4().hex
         conv = "walter-" + str(a.root().meta.get("engine_session") or a.sid)
-        body = {"service": WEB_SERVICE, "message": text, "conversation": conv[:200], "request_id": f"walter-{rid}"[:200]}
+        words, files = split_uploads(text, self.s.state / "web" / "uploads")     # his files travel as files, never as paths
+        body = {"service": WEB_SERVICE, "message": words, "conversation": conv[:200], "request_id": f"walter-{rid}"[:200]}
+        if files:
+            body["files"] = await asyncio.to_thread(
+                lambda: [{"name": p.name, "data": base64.b64encode(p.read_bytes()).decode()} for p in files])
+
+        view: dict = {"urls": {}, "css": None}
 
         async def converse() -> tuple[int, dict]:
             # streamed (owner 2026-11-29, « l'expérience de réponse continue »): the reply shows while ChatGPT writes
@@ -734,8 +792,12 @@ class Engine:
                         continue
                     if isinstance(m.get("live"), dict):
                         lv = m["live"]
-                        a.notify({"type": "message.live", "text": str(lv.get("md") or ""),
-                                  "progress": lv.get("progress"), "via": WEB_ROUTE})
+                        ev = {"type": "message.live", "text": str(lv.get("md") or ""),
+                              "progress": lv.get("progress"), "via": WEB_ROUTE}
+                        if isinstance(lv.get("html"), str) and lv["html"]:
+                            with contextlib.suppress(Exception):    # the Markdown stays when the view fails
+                                ev.update(await self._web_live(a, rid, lv, view))
+                        a.notify(ev)
                     elif "done" in m:
                         return int(m["done"]), (m.get("result") if isinstance(m.get("result"), dict) else {})
                 return r.status_code, {"error": "stream_cut"}
@@ -799,6 +861,164 @@ class Engine:
         a.session.append("assistant/message", {"text": md, "turn": turn, "step": 0, "via": WEB_ROUTE,
                                                "model": f"{WEB_ROUTE}/{label}", **({"rich": rich} if rich else {})})
         return "ok", {"kind": "completed"}, None
+
+    async def web_entity(self, a: Agent, name: str, category: str | None = None, message_id: str | None = None,
+                         extra: dict | None = None) -> dict:
+        """GPT web entity panel (owner 2026-11-30, « quand on clique sur un élément souligné un onglet apparaît à
+        droite avec des détails, images, vidéo… »): ChatGPT's own side panel for an underlined element of this
+        conversation's replies, read by Browse through walter-llm (one request in the owner's session, no UI). Its
+        images become files of the conversation (never hot-linked); the panel is kept per element, so reopening it is
+        instant and costs nothing."""
+        name = " ".join(str(name or "").split())[:300]
+        if not name:
+            return {"ok": False, "error": "name_required"}
+        if time.time() - self.__dict__.get("_entity_pruned", 0) > 3600:
+            self._entity_pruned = time.time()
+            asyncio.get_running_loop().create_task(self._entity_prune())
+        # v2 (2026-11-30): panels carry their opening carousel and a trailer found by Browse; v1 entries are read again
+        k = hashlib.sha256(f"v2|{name.casefold()}|{category or ''}|{message_id or ''}".encode()).hexdigest()[:24]
+        folder = self.s.state / "gpt-web" / a.sid / "entities"
+        cache = folder / f"{k}.json"
+        with contextlib.suppress(OSError, ValueError):
+            if time.time() - cache.stat().st_mtime < 7 * 86400:
+                return json.loads(cache.read_text(encoding="utf-8"))
+        inflight = self.__dict__.setdefault("_entity_inflight", {})
+        key = (a.sid, k)
+        if key in inflight:                       # the same element asked twice at once: one request
+            return await asyncio.shield(inflight[key])
+        fut = asyncio.get_running_loop().create_future()
+        inflight[key] = fut
+        try:
+            res = await self._web_entity_fetch(a, name, category, message_id, extra, folder, k)
+            if res.get("ok") and (str(res["panel"].get("md") or "").strip() or res["panel"].get("galleries")):
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                tmp = cache.with_suffix(".tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as h:
+                    h.write(json.dumps(res, ensure_ascii=False))
+                os.replace(tmp, cache)
+            fut.set_result(res)
+            return res
+        except Exception as e:  # noqa: BLE001
+            res = {"ok": False, "error": type(e).__name__}
+            fut.set_result(res)
+            return res
+        finally:
+            inflight.pop(key, None)
+
+    ENTITY_KEEP_S = 7 * 86400
+
+    async def _entity_prune(self) -> None:
+        """GPT web panels are working copies, not memory (owner 2026-12-01, « pas besoin de conserver ça plus de
+        7 jours »): a panel and its images older than 7 days are deleted (reopening it asks ChatGPT again), and their
+        file links leave deliverables.json. Runs at start and at most once an hour when a panel is asked."""
+        try:
+            gone = await asyncio.to_thread(self._entity_prune_files, time.time() - self.ENTITY_KEEP_S)
+        except Exception as e:  # noqa: BLE001 — a failed sweep is retried at the next one
+            log.warning("gpt-web panel sweep failed: %s", e)
+            return
+        # the link registry is changed here, in the loop, never from the sweeping thread
+        dead = [t for t, row in self.deliverables.items()
+                if "/gpt-web/" in str(row.get("path")) and "/entities/" in str(row.get("path"))
+                and not os.path.exists(str(row.get("path")))]
+        for t in dead:
+            self.deliverables.pop(t, None)
+        if dead:
+            _write_json(self.s.state / "deliverables.json", self.deliverables)
+        if gone or dead:
+            log.info("gpt-web panels: %d files older than 7 days deleted, %d file links dropped", gone, len(dead))
+
+    def _entity_prune_files(self, cut: float) -> int:
+        gone = 0
+        for ents in (self.s.state / "gpt-web").glob("*/entities"):
+            for f in sorted(ents.rglob("*"), key=lambda x: len(x.parts), reverse=True):
+                with contextlib.suppress(OSError):
+                    if f.is_dir():
+                        if not any(f.iterdir()):
+                            f.rmdir()
+                    elif f.stat().st_mtime < cut:
+                        f.unlink()
+                        gone += 1
+            with contextlib.suppress(OSError):
+                if not any(ents.iterdir()):
+                    ents.rmdir()
+        return gone
+
+    async def _web_entity_fetch(self, a: Agent, name: str, category: str | None, message_id: str | None,
+                                extra: dict | None, folder: Path, k: str) -> dict:
+        conv = "walter-" + str(a.root().meta.get("engine_session") or a.sid)
+        body = {"service": WEB_SERVICE, "conversation": conv[:200], "name": name, "category": category,
+                "message_id": message_id, "extra": extra}
+        r = await self.llm.http.post(f"{config.LLM_URL}/v1/web/entity", json=body,
+                                     headers={"Authorization": f"Bearer {self.llm.token()}"},
+                                     timeout=httpx.Timeout(90.0, connect=5.0))
+        try:
+            out = r.json()
+        except ValueError:
+            out = {}
+        if r.status_code != 200 or not out.get("ok") or not isinstance(out.get("panel"), dict):
+            return {"ok": False, "error": str(out.get("error") or f"http {r.status_code}")[:200]}
+        refs: dict[str, str] = {}
+        files = folder / k
+        for f in out.get("files") or []:
+            if not f.get("data") or not f.get("ref"):
+                continue
+            nm = re.sub(r"[^\w.-]+", "_", Path(str(f.get("name") or "image")).name).strip("_") or "image"
+            files.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path = files / nm
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as h:
+                h.write(base64.b64decode(f["data"]))
+            refs[str(f["ref"])] = self.deliverable(a, str(path), nm, announce=False)
+        panel = out["panel"]
+        hero = panel.get("hero") if isinstance(panel.get("hero"), dict) else None
+        for g in ([hero] if hero else []) + list(panel.get("galleries") or []):
+            for it in g.get("items") or []:
+                for key in ("thumb", "img"):
+                    it[key] = refs.get(str(it.get(key) or ""))
+        for v in panel.get("videos") or []:
+            v["thumb"] = refs.get(str(v.get("thumb") or ""))
+        if hero:
+            hero["items"] = [it for it in hero.get("items") or [] if it.get("thumb")]
+            panel["hero"] = hero if hero["items"] else None
+        return {"ok": True, "name": out.get("name") or name, "category": out.get("category"),
+                "message_id": out.get("message_id"), "panel": panel}
+
+    async def _web_live(self, a: Agent, rid: str, lv: dict, view: dict) -> dict:
+        """GPT web live view (owner 2026-11-30, « améliorer le rendu du streaming … avec les icônes, les effets »):
+        the turn as ChatGPT draws it, for the Portal's inert live frame. Its images (wc-live:k, handed over once)
+        become files of the turn; one not read yet is a blank pixel, never a hot-link. The page's stylesheet is kept
+        once per content (gpt-web/css/<sha>.css, served gzip by /gpt/css/) and named by its URL."""
+        folder = self.s.state / "gpt-web" / a.sid / re.sub(r"[^A-Za-z0-9._-]+", "_", rid)[:80]
+        for asset in lv.get("assets") or []:
+            try:
+                k = int(asset.get("k"))
+                data = base64.b64decode(asset["data"], validate=True)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if k in view["urls"] or not data:
+                continue
+            ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
+                   "image/svg+xml": ".svg", "image/x-icon": ".ico", "image/vnd.microsoft.icon": ".ico",
+                   "image/avif": ".avif"}.get(str(asset.get("mime") or "").lower())
+            if not ext:
+                continue
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path = folder / f"live-{k}{ext}"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as h:
+                h.write(data)
+            view["urls"][k] = self.deliverable(a, str(path), path.name, announce=False)
+        if isinstance(lv.get("css"), str) and lv["css"]:
+            view["css"] = await asyncio.to_thread(_gpt_css_store, self.s.state / "gpt-web" / "css", lv["css"])
+        blank = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        html = re.sub(r'"wc-live:(\d+)"', lambda mm: '"' + view["urls"].get(int(mm.group(1)), blank) + '"', lv["html"])
+        out = {"html": html, "status": str(lv.get("status") or "")[:200],
+               "html_attrs": {k: str(v)[:2000] for k, v in (lv.get("html_attrs") or {}).items() if k in ("class", "lang", "dir", "data-appearance-preset")},
+               "body_attrs": {k: str(v)[:2000] for k, v in (lv.get("body_attrs") or {}).items() if k in ("class", "dir")}}
+        if view["css"]:
+            out["css"] = view["css"]
+        return out
 
     def _turn_text(self, a: Agent, turn: int) -> str:
         for e in reversed(a.session.events):
@@ -1078,6 +1298,7 @@ class Engine:
                     res = Result(json.dumps(caps.outcome_unknown(name.removeprefix(MCP_PREFIX), spec, why),
                                             ensure_ascii=False), True, meta={**(res.meta or {}), "outcome": "unknown"})
         res.meta = {**(res.meta or {}), "ms": elapsed_ms(t0), **({"door": door, "resolved": name} if door else {})}
+        res.content = _no_credentials(res.content)    # before any model sees it, whatever the tool (05/12/2026)
         if nested:
             a.session.append("tool/result", {"turn": turn, "step": step, "callId": call_id, "name": name, "nested": True,
                                              "via": via, "content": clip(res.content, 20000), "isError": bool(res.is_error)})
