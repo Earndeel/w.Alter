@@ -122,7 +122,7 @@ def main(argv=None) -> None:
     ini = sub.add_parser("initial", help="historical initialisation by large blocks (initial.py): run [--slices T01,T02] "
                          "[--max-blocks N] [--readers neon,sol] | dry (blocks and sizes, no call) | status")
     ini.add_argument("action", choices=["run", "dry", "status"]); ini.add_argument("--slices")
-    ini.add_argument("--max-blocks", type=int); ini.add_argument("--readers"); ini.add_argument("--sources")
+    ini.add_argument("--max-blocks", type=int); ini.add_argument("--readers"); ini.add_argument("--sources"); ini.add_argument("--reread", help="model prefix whose first block pass is read again")
     iv = sub.add_parser("investigate", help="Builder investigations of understanding (investigate.py): brief <key> (what it starts "
                         "from), run <key> (one now, read-only, Opus on the owner's subscription), consider <key>, due (run the "
                         "most important queued one if capacity allows), status")
@@ -458,7 +458,8 @@ def main(argv=None) -> None:
         else:
             _print(initial.run(slices=a.slices.split(",") if a.slices else None, max_blocks=a.max_blocks,
                                readers=a.readers.split(",") if a.readers else None,
-                               sources=a.sources.split(",") if a.sources else None, dry=a.action == "dry"))
+                               sources=a.sources.split(",") if a.sources else None, reread=a.reread,
+                               dry=a.action == "dry"))
     elif a.cmd == "investigate":
         from . import investigate
         investigate.strict_reader()          # what this process reads goes to Claude or Gemini: never local_only

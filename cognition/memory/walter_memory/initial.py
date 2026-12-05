@@ -44,8 +44,22 @@ _lock = threading.Lock()
 
 
 # ───────────────────────────── preparation (no model) ─────────────────────────────
-def _rows(conn, since: str, until: str | None, classes: list[str] | None, sources: list[str] | None = None) -> list[dict]:
+REREAD_HASHES = ["init-contact", "init-agent"]   # the first block pass (one size for every reader)
+
+
+def _rows(conn, since: str, until: str | None, classes: list[str] | None, sources: list[str] | None = None,
+          reread: str | None = None) -> list[dict]:
+    """Uncovered readable messages; with `reread` (a model prefix), instead those covered by that model's first block
+    pass (04/12/2026: Neon on 110k-char blocks kept ~6 statements per 100 messages, against ~30 thread by thread)."""
     from .tranches import _readable_sql
+    if reread:
+        cond = """exists (select 1 from extraction.covered c join extraction.segments g on g.segment_id = c.segment_id
+                          where c.processor = %s and c.event_id = e.event_id and g.model like %s
+                            and g.prompt_hash = any(%s))"""
+        extra = (x.PROCESSOR, reread + "%", REREAD_HASHES)
+    else:
+        cond = "not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)"
+        extra = (x.PROCESSOR,)
     return conn.execute(f"""
         select e.event_id, {x.EVENT_TYPE} as event_type, e.occurred_at, e.ingested_at, e.content, e.privacy_class,
                e.thread_id, e.payload->>'model' as model, e.payload->>'cwd' as cwd, e.source, e.source_id, e.object_refs,
@@ -56,20 +70,21 @@ def _rows(conn, since: str, until: str | None, classes: list[str] | None, source
         where {_readable_sql('e')} and e.occurred_at >= %s and (%s::timestamptz is null or e.occurred_at < %s::timestamptz)
           and (%s::text[] is null or e.privacy_class = any(%s::text[]))
           and (%s::text[] is null or e.source = any(%s::text[]))
-          and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)
+          and {cond}
         order by e.source, e.thread_id, e.occurred_at, e.event_id""",
-                        (since, until, until, classes, classes, sources, sources, x.PROCESSOR)).fetchall()
+                        (since, until, until, classes, classes, sources, sources, *extra)).fetchall()
 
 
 def _fold(t: str) -> str:
     return re.sub(r"\s+", " ", (t or "").strip().lower())
 
 
-def prepare(conn, since: str, until: str | None, classes: list[str] | None, sources: list[str] | None = None) -> dict:
+def prepare(conn, since: str, until: str | None, classes: list[str] | None, sources: list[str] | None = None,
+            reread: str | None = None) -> dict:
     """The period's uncovered readable messages as conversations ready to read, and what deterministic rules set aside
     (each with its reason: covered as filtered, never as read by a model)."""
     by = defaultdict(list)
-    for r in _rows(conn, since, until, classes, sources):
+    for r in _rows(conn, since, until, classes, sources, reread):
         by[(r["source"], r["thread_id"])].append(dict(r))
     convs, aside = [], []
     for (source, thread), msgs in by.items():
@@ -276,7 +291,19 @@ def _release(source, thread) -> None:
                         where processor = %s and source = %s and thread_id = %s""", (x.PROCESSOR, source, thread))
 
 
-def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0) -> dict:
+def _hash(chan: str, reader: dict) -> str:
+    """The prompt family plus the reader's own block size when it has one (so a later pass can tell them apart)."""
+    return f"init-{chan}-{reader['name']}{int(reader['block_chars']) // 1000}k" if reader.get("block_chars") else f"init-{chan}"
+
+
+def _fit(block: list[dict], limit: int) -> list[list[dict]]:
+    """A queued block cut to a reader's own size (same packing rules)."""
+    if sum(_size(m) for c in block for m in c["msgs"]) <= limit * 1.1:
+        return [block]
+    return blocks(block, limit)
+
+
+def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0, reread: bool = False) -> dict:
     """One call for the block, then each conversation consolidated (parallel, one lease per conversation). An unusable
     answer (truncated, unreadable) splits the block in two, read again; at the end nothing unread is covered."""
     p, index, chan = prompt(block)
@@ -301,7 +328,7 @@ def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0) -> 
             half = _halves(block)
             r = Counter({"split": 1})
             for b in half:
-                r.update({k: v for k, v in read_block(b, reader=reader, tag=tag, depth=depth + 1).items()
+                r.update({k: v for k, v in read_block(b, reader=reader, tag=tag, depth=depth + 1, reread=reread).items()
                           if isinstance(v, (int, float))})
             return dict(r)
         return {"error": "unreadable_answer", "msgs": len(index)}
@@ -335,8 +362,13 @@ def read_block(block: list[dict], *, reader: dict, tag: str, depth: int = 0) -> 
             r = x.consolidate(c["source"], c["thread"], c["msgs"], per[ci], {**res, "usage": u,
                               "cost_usd": (res.get("cost_usd") or 0) * share[ci] / total},
                               known_rows=known_rows, known={}, context=[], latency=latency,
-                              prompt_hash=f"init-{chan}", budget="backfill", backfill=tag, defer=True)
+                              prompt_hash=_hash(chan, reader), budget="backfill", backfill=tag, defer=True)
             x._ledger(tag, "g1", [str(r["segment_id"])])
+            if reread:       # the new reading now stands for these messages (the first one stays in the ledger)
+                with connection() as conn:
+                    conn.execute("""update extraction.covered set segment_id = %s
+                                    where processor = %s and event_id = any(%s::uuid[])""",
+                                 (r["segment_id"], x.PROCESSOR, [str(m["event_id"]) for m in c["msgs"]]))
             return r
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -442,7 +474,7 @@ def _reader_ok(reader: dict) -> tuple[bool, str, bool]:
 
 
 def run(*, slices: list[str] | None = None, max_blocks: int | None = None, readers: list[str] | None = None,
-        sources: list[str] | None = None, dry: bool = False) -> dict:
+        sources: list[str] | None = None, reread: str | None = None, dry: bool = False) -> dict:
     """Every reader with room takes the next block in chronological order (slices oldest first), in parallel; a reader
     never takes a block holding a privacy class above its ceiling. Stops when nothing is left or every reader is held."""
     from . import tranches
@@ -463,11 +495,11 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
         while todo:
             s = todo.pop(0)
             with connection() as conn:
-                prep = prepare(conn, s["since"], s.get("until"), None, sources)
+                prep = prepare(conn, s["since"], s.get("until"), None, sources, reread)
             if not prep["convs"] and not prep["aside"]:
                 continue
-            tag = f"init-{s['id']}-{tag_day}"
-            if not dry:
+            tag = f"init{'r' if reread else ''}-{s['id']}-{tag_day}"
+            if not dry and not reread:     # a reread sets nothing aside: the first pass already did
                 stats["aside"] += set_aside(prep["aside"], tag)
             for b in blocks(prep["convs"], int(cfg["block_chars"])):
                 queue.append(({**s, "tag": tag}, b))
@@ -498,7 +530,12 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
                 for i, (s, b) in enumerate(queue):
                     if allowed is None or all(m["privacy_class"] in allowed for c in b for m in c["msgs"]):
                         reserved[0] += 1
-                        return queue.pop(i)
+                        queue.pop(i)
+                        if reader.get("block_chars"):
+                            first, *rest = _fit(b, int(reader["block_chars"]))
+                            queue[i:i] = [(s, r) for r in rest]
+                            b = first
+                        return s, b
                 if not fill():
                     return None
 
@@ -519,7 +556,7 @@ def run(*, slices: list[str] | None = None, max_blocks: int | None = None, reade
             s, b = job
             done_blocks[name] += 1
             try:
-                r = read_block(b, reader=reader, tag=s["tag"])   # take() gave it only classes within its ceiling
+                r = read_block(b, reader=reader, tag=s["tag"], reread=bool(reread))   # take() gave it only classes within its ceiling
             except Exception as e:                               # a worker never dies: the block goes back
                 log.exception("initial: block failed")
                 r = {"error": f"{type(e).__name__}: {e}"[:300]}

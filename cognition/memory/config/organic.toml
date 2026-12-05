@@ -277,6 +277,9 @@ ceiling = "redacted_cloud"
 ceiling_pct = 95
 margin = -100
 workers = 4
+# 05/12: on 110k-char blocks Neon kept ~6 statements per 100 messages (Sol, same blocks of the same source: ~18; Neon
+# thread by thread: ~30). Its own smaller blocks; the first pass is read again with `initial run --reread gemini-4-neon`.
+block_chars = 25000
 
 [[initial.readers]]
 name = "sol"
