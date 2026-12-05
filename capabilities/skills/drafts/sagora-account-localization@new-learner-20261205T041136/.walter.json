@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-05T04:11:36.869026+00:00",
+ "description": "Use when provisioning an independent Sagora account, setting its language preferences, or fixing catalog labels that remain in the template language.",
+ "domain": "sagora",
+ "kind": "new",
+ "reason": "Sagora onboarding and localization are distinct from playback-quality debugging. This session proved that menu translations, TMDB metadata, source ranking, player preferences, and inherited catalog names must be checked separately. It also exposed a Python HTTP helper error and stale live views after a save; final verification confirmed the four updated labels for both movies and series. [session codex/Codex Desktop/01a23cc8-08d6-7823-b6c4-8ca820866167]",
+ "runtime": "learner",
+ "session_id": "codex/Codex Desktop/01a23cc8-08d6-7823-b6c4-8ca820866167",
+ "target": "sagora-account-localization"
+}
