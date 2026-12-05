@@ -144,3 +144,53 @@ For board tests that invoke the resume brief, isolate the real memory CLI. In `t
 4. Si les traces attribuent l’alerte à un lot terminé et que la route live fonctionne, ne change ni code ni seuils et ne supprime pas les lignes. Calcule l’échéance à partir du dernier appel du lot et de la fenêtre configurée, puis relance `health.check()` après cette échéance. L’expiration de la fenêtre ne suffit pas si les appels live échouent encore.
 
 5. Relance `systemctl start memory-autopilot`, vérifie son code de sortie et consulte `journalctl -u memory-autopilot --since '-6min' --no-pager`. Vérifie que `/user/Lucas/logs/memory-autopilot/latest.json` provient bien de cette exécution, puis lis `score`, `status` et `checks.health.problems`. Dans le verdict Guardian, distingue une alerte historique expirée sans modification d’une panne live effectivement corrigée.
+
+## Diagnose a degraded Context preflight before blaming Router
+
+1. Start in `cd /walter/cognition/context`. Read `README.md` and the relevant runbook, then run `git status --short`, `systemctl status walter-context-preflight --no-pager`, `walter-context-preflight --report`, and `journalctl -u walter-context-preflight --since '-2h' --no-pager`. A healthy service can still emit degraded plans. Treat the report's timeout count as a symptom, not a diagnosis.
+2. Compare degraded rows with normal rows in `$(walter instance path)/state/context/shadow/preflight-*.jsonl`. Print only timing and status metadata, not message text or full plans:
+
+```sh
+cd "$(walter instance path)/state/context/shadow" || exit 1
+python3 - <<'PY'
+import json
+from pathlib import Path
+for path in sorted(Path('.').glob('preflight-*.jsonl'))[-8:]:
+    rows = []
+    with path.open() as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            d = r.get('plan', {}).get('decision') or {}
+            total, decision = r.get('plan_ms'), d.get('ms')
+            if isinstance(total, (int, float)) and isinstance(decision, (int, float)):
+                rows.append((total - decision, r.get('at'), total, decision,
+                             bool(r.get('degraded') or d.get('degraded')),
+                             str(r.get('previous'))))
+    print(path.name, 'timed rows:', len(rows))
+    for row in sorted(rows, key=lambda x: x[0], reverse=True)[:8]:
+        print(row)  # residual, UTC time, total ms, decision ms, degraded, previous lookup
+PY
+```
+
+3. When total time hugs the caller deadline but decision time is much shorter, inspect the work outside the decision in `walter_context/preflight/__main__.py` (`handle()`). Treat `plan_ms - decision.ms` as a residual, not a direct measurement of `subjects()`. Trace previous-exchange lookup, candidate-subject lookup, and deadline/packing logic before attributing it. Use `walter path memory` to locate Memory and inspect `walter_memory/views.py` (`subject_candidates`). Check `free -m` and `cat /proc/pressure/memory /proc/pressure/io`; current pressure is supporting evidence, not proof of historical causation.
+4. If optional candidate lookup starves the decision, preserve caller-supplied candidates and use the existing `_bounded` helper around the implicit `subjects(d)` lookup. On timeout, retain the empty-candidates fallback and record that the lookup was late; let the decision proceed within the remaining caller budget. The verified cap here was `SUBJECTS_TIMEOUT_S = 1.5`. Do not increase the caller deadline to hide the issue, or assume that bounding the wait cancels the underlying work. Back up the touched files under `$(walter instance path)/backups/changes/` before editing; do not overwrite unrelated worktree changes.
+5. In `tests/test_preflight.py`, inject a slow `subjects()` lookup and assert both timely return and a non-degraded decision. Use the `fake_llm` fixture and populate it with `_full(fake_llm[1])`: the empty fixture causes `ValueError: the decision returned no answers`, which does not exercise the intended failure. Set the test's short cap with `monkeypatch.setattr(cli, 'SUBJECTS_TIMEOUT_S', 0.3, raising=False)` so the old implementation fails on behavior rather than a missing constant. Verify red against the backed-up implementation and green with the fix, then run the full suite from `/walter/cognition/context`:
+
+```sh
+timeout 600 walter-python -m pytest -q -p no:cacheprovider tests/test_preflight.py -k 'slow_subjects or caller_waits'
+timeout 600 walter-python -m pytest -q -p no:cacheprovider tests/
+```
+
+6. After the suite passes, restart the service and verify the live path, not just the working tree:
+
+```sh
+systemctl restart walter-context-preflight
+systemctl is-active walter-context-preflight
+curl -fsS --max-time 10 http://127.0.0.1:8897/health
+walter deploy status | grep walter-context-preflight
+```
+
+Send three synthetic `POST http://127.0.0.1:8897/preflight` requests with `Content-Type: application/json`, `runtime: "dsh"`, distinct fresh `session_id` and `turn_id` values, a neutral `message`, and `answer_within_ms: 7000`. Check HTTP success, elapsed time, and that the returned `decision` is present and not degraded. Match the fresh rows in the shadow journal; old degraded rows may still appear in `--report`. Report the evidence in the guardian's requested JSON format.
