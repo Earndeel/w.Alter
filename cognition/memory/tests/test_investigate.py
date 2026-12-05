@@ -92,6 +92,22 @@ def test_the_routine_revises_an_investigated_understanding_point_by_point_and_we
     assert u["points"][0]["connects"][0]["label"] == "Autre projet"        # a revised point keeps its connections
 
 
+def test_new_evidence_on_an_investigated_understanding_goes_to_the_builder_not_to_the_routine_model(monkeypatch):
+    e, other = thing("person"), shared("project", "Autre projet")
+    ids = [item([e, other], f"Constat {i}") for i in range(6)]
+    key = f"entity:{e}"
+    investigate.store_answer(key, _answer(e, other, ids), investigate.brief(key), META, [])
+    for i in range(40):
+        item([e], f"Nouveau constat {i}")
+    weighed = []
+    monkeypatch.setattr(investigate, "consider", lambda k, **kw: weighed.append(k) or {"status": "queued"})
+    m = Model(lambda text: {"points": [], "open_questions": []})
+    r = understanding.understand(key, chat=m, decide=decide("deepen"))
+    assert r["status"] == "to_builder" and r["consider"] == "queued" and weighed == [key]
+    assert not m.seen                                                       # the routine model was never asked
+    assert understanding.understand(key, dry_run=True)["status"] == "to_builder"
+
+
 def test_decision_decides_once_whether_to_investigate_and_queues_it():
     e = thing("person")
     for i in range(30):

@@ -1282,6 +1282,15 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
         return {"status": "not_due", **s}
     rewrite = _rewrite(prev, ev)
     investigated = bool(prev and prev.get("investigated"))
+    if investigated and not force:   # owner 05/12/2026 « évite que Sol réanalyse le travail d'Opus »: what the Builder
+        if dry_run:                  # investigated is reconsidered by the Builder (investigate.consider weighs it), never by the
+            return {"status": "to_builder", **s}     # routine model; the new evidence keeps counting until then
+        try:
+            from . import investigate
+            c = investigate.consider(key, reason="new evidence")
+        except Exception as e:  # noqa: BLE001 — weighing never blocks the queue
+            c = {"status": "error", "why": str(e)[:120]}
+        return {"status": "to_builder", "consider": c.get("status"), **s}
     if rewrite and investigated:    # a Builder investigation is never rewritten by a routine call: revised point by point,
         rewrite = False             # and whether it deserves a new investigation is weighed (investigate.consider)
     refs, text = _render(use, title, ev, prev, ents, rewrite)
