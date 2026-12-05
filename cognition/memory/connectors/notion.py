@@ -101,7 +101,7 @@ def day(iso: str | None) -> str:
     return f"{d.day} {MOIS[d.month]} {d.year}"
 
 
-SECRET_PROP = re.compile(r"(?i)\b(mdp|mots? ?de ?passe|password|passwd|pass|pin|code|token|secret|cl[ée]s?|key|api|login|"
+SECRET_PROP = re.compile(r"(?i)\b(mdp|psw|pwd|pw|mots? ?de ?passe|password|passwd|pass|pin|code|token|secret|cl[ée]s?|key|api|login|"
                          r"identifiants?|2fa|otp|seed|iban|rib)\b|ip ?ad+ress")
 IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
