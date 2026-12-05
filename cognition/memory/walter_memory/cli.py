@@ -76,6 +76,10 @@ def main(argv=None) -> None:
     n = sub.add_parser("note", help="record a note.recorded event (a statement an agent was told)")
     n.add_argument("content"); n.add_argument("--source", default="claude"); n.add_argument("--context", default="")
     n.add_argument("--tag", action="append", default=[])
+    co = sub.add_parser("correct", help="apply a correction Monsieur made in a conversation (correction.correct): his words "
+                        "verbatim (--said) are checked against his messages; --target item:<id> | event:<id> | <view key>#<P3 or words>")
+    co.add_argument("--said", required=True); co.add_argument("--correction", required=True)
+    co.add_argument("--target", default=None); co.add_argument("--kind", default="correction")
     ix = sub.add_parser("index", help="index new canonical rows into search.chunks")
     ix.add_argument("--loops", type=int, default=1000)
     ix.add_argument("--hide-noise", action="store_true", help="recompute recall noise on every indexed event (after a rule change)")
@@ -301,6 +305,9 @@ def main(argv=None) -> None:
                                      captured_at=datetime.fromisoformat(a.captured) if a.captured else None,
                                      privacy_class=a.privacy)
             _print({k: row[k] for k in ("id", "created", "kind", "storage_zone", "privacy_class", "storage_key")})
+    elif a.cmd == "correct":
+        from . import correction
+        _print(correction.correct(a.said, a.correction, target=a.target, kind=a.kind))
     elif a.cmd == "note":
         import hashlib
         from datetime import datetime, timezone
