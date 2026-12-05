@@ -1,0 +1,295 @@
+# Memory V1 "organic memory" switches (P1). The instance overrides this file with
+# `walter instance config memory organic.toml` (an instance copy under its config/memory/).
+# Every P1 step ships behind its switch; false = the behaviour before that step.
+
+[generations]
+# P1.0: read derived knowledge only from readable generations (core.generations); false = no generation filter.
+enforce = true
+
+[extraction]
+# 2026-11-14 (owner: « met l'extraction de mémoire en pause pour l'instant », the extraction chain is to be redesigned):
+# "paused" = no model-driven derivation of conversations — L3 extraction, subject cards (views), reconsolidation,
+# run-episode summaries. Ingestion, search index, GPS flows, triage, Kardex and media keep running; pending messages
+# stay uncovered and are taken up on "active". Restart walter-memory-pipeline after a change.
+mode = "paused"
+# E2E 20/11 (owner: « l'extraction doit aussi traiter les messages entrants et sortants de mes contacts, y compris les
+# transcriptions audio … sans créer un nouveau système d'extraction relationnelle concurrent »): "single" = the owner's
+# 1:1 conversations with his contacts (Beeper) go through this same extraction, live from extraction.state
+# ['contacts_start'] (never their history); "off" = runtimes only.
+contacts = "single"
+
+[stages]
+# A2 (2026-11-19, owner: « Sépare les interrupteurs »): one switch per model-driven stage, "active" | "paused". A stage
+# left out follows [extraction] mode above. extraction = L3 extraction of conversations (live worker; an explicit
+# backfill runs under the Codex quota guard whatever this says); episode_summaries = run-episode summaries.
+# Restart walter-memory-pipeline after a change. State: `walter-memory health` → stages.
+# 2026-11-19 production (owner: « mets la consolidation organique en production … réactive l'extraction continue sur
+# les nouveaux événements … conserve l'ancienne reconsolidation et les résumés redondants désactivés »): extraction
+# active from extraction.state['live_start'] (the backlog before it goes through backfill in slices); episode
+# summaries stay paused. 02/12: subjects and their reconsolidation replaced by understanding (below), removed.
+extraction = "active"
+# catchup = the history before live_start, oldest first, one slice per run of walter-memory-catchup.timer (hourly;
+# extract2.catchup: stops over the Codex quota and resumes on a later run; "paused" stops it without losing anything).
+catchup = "active"
+# reconcile_existing = existing knowledge never reconciled (written before 19/11 10:40 or judged "new"), newest first,
+# through the same candidates, decision and write gate (knowledge.reconcile_existing), one slice per catch-up run.
+reconcile_existing = "active"
+# M5 (2026-11-25, owner: « je valide M1 à M5 ») : la boucle de rattrapage type la nature et la portée de chaque
+# connaissance qui n'en a pas (nature.retype, même poste et mêmes définitions que l'extraction, porte d'écriture,
+# étiquette réversible knowledge.revert). Actif depuis le 2026-11-26 (bancs présentés, Monsieur : « je valide M1 à M5 ») ;
+# chaque tranche écrit sous l'étiquette retype-AAAA-MM-JJ du jour. Retour arrière : "paused".
+retype = "active"
+episode_summaries = "paused"
+# 2026-11-26 (owner: « je valide l'intégration des consignes universelles au mécanisme de reconsolidation existant »):
+# the universal consignes only (consolidate.reconsolidate_universal, at each new one). What it may apply: [consolidation] universal. Retour arrière : "paused".
+reconsolidation_universal = "active"
+# understanding = what Memory understands and keeps current (understanding.understand from the queue: entities, relations,
+# habits, preferences, behaviour, objectives, decisions, problems). 02/12/2026 (owner: « Oui,
+# suspends temporairement les analyses approfondies automatiques »): paused ; same day,
+# active again on the common mechanism (owner's mission of 02/12, point 6). Retour arrière : "paused" (the marked keys
+# stay queued and are taken up on "active"; extraction, linking and views keep running).
+# 04/12/2026 evening (owner's mission « Accélération massive »: no understanding refresh after each small extraction;
+# the Builder (Opus) understands by periods): paused during the historical initialisation, its marks stay queued.
+understanding = "paused"
+# history = the owner's whole history beyond the runtimes' window (03/12/2026, mission « Assimilation globale et
+# compréhension cognitive personnelle », owner: « Je valide … la mise en service des améliorations de Memory ») — read
+# by the catch-up runs once the runtimes are read, in the background, within [history] below. "paused" suspends without
+# losing anything (coverage is idempotent), "active" resumes where it stopped. State: `walter-memory extract2 past`.
+# 04/12/2026 evening: paused while the initialisation reads the history by large blocks (initial.py), same coverage.
+history = "paused"
+
+[history]
+# Order = priority (owner, 03/12/2026: ChatGPT and his personal conversations first). A contact source is read 1:1 only,
+# its conversations ingested before contacts_start, the richest first. Notion, e-mails, Drive come later, by their own
+# connectors (no duplicates, quotes or versions); calendar and GPS stay deterministic.
+sources = ["chatgpt", "beeper"]
+events = 160            # messages per slice (one slice per catch-up run)
+workers = 3             # conversations read at once
+# Background load (owner: « exploite les capacités inutilisées … préserve le développement et l'usage quotidien »): a
+# slice starts only while the subscription's week is below its linear pace minus `margin` points, and below `ceiling`
+# (walter_memory/quota.py background; the Router's live meter). Real provider refusals still hold every call.
+subscription = "openai-plus"
+ceiling = 75
+margin = 5              # 03/12 (owner: « évite une politique inutilement conservatrice »): 10 → 5; last week ended at 71 %, ceiling keeps the end of week
+# An external assistant's export (ChatGPT, mission 04/12/2026 « optimisation de l'assimilation ChatGPT »): his messages are
+# read whole; one of its replies joins (cut to reply_chars) only when his next message points back to it (« ça », « le
+# deuxième », a short reaction…); the other replies are covered as filtered (reason assistant_reply_not_needed), still
+# searchable and readable as events. "full" = every reply up to MSG_CHARS (pilot A, ~5× the tokens).
+assistant_replies = "adaptive"
+reply_chars = 800
+segment_chars = 8000     # per call in that reading (pilot 04/12: bigger calls drew less knowledge from the same messages)
+
+# Order (mission « Construction de ma base cognitive personnelle par tranches », 04/12/2026): "tranches" = period after
+# period from his origins, every source of the period at once (his e-mails, 1:1 conversations, ChatGPT, agents), slices
+# sized by the data (walter_memory/tranches.py; plan in extraction.state['tranches']); "sources" = the order above.
+order = "tranches"
+
+# Readers: each reader with slack on its own subscription reads one slice per catch-up run, in this order. Monsieur
+# (04/12/2026): « GPT-6.2 Sol Low : extraction organique » (the poste memory_extraction), « Gemini 4 Neon : ressource
+# complémentaire … pour exploiter un quota autrement inutilisé » — Neon reads while Sol is held by its own pace. Gemini
+# reads on Google AI Pro (the Router's Antigravity route, 0 €) and NEVER local_only (ceiling): those messages wait for
+# Sol, whom « oui tout » allows. A reader may set its own events / workers / margin / pace_ceiling (%).
+[[history.readers]]
+name = "sol"
+subscription = "openai-plus"
+
+[[history.readers]]
+name = "neon"
+subscription = "google-ai-pro"
+model = "gemini-4-neon@antigravity"   # his Google AI Pro only: never a paid route (Kie read 29 segments for 0.48 $ on 04/12 18 h)
+effort = "low"          # 04/12: at high, ~12 k thinking tokens per call spent the 5 h window in one run; extraction = « Sol Low »
+# 05/12 Monsieur: « oui j'autorise le local only pour tous » — Claude and Gemini readers too (raw bank rows stay out: [privacy] raw_local_sources)
+ceiling = "local_only"
+pace_ceiling = 90
+margin = -20            # Google AI Pro serves neither development nor daily use: up to 20 points ahead of the week's linear pace
+
+[tranches]
+# The Builder (Opus 5.5 High, his Claude subscription) understands a slice once its shareable messages are read, from the
+# catch-up run, within investigate.capacity (account under its week's pace, five-hour window ≤ session_max, development
+# quiet on the shared account). "manual" = only `walter-memory tranches understand T..`.
+understand = "auto"
+
+[investigation]
+# Deep understanding by the Builder (owner, 04/12/2026, « Évolution de la stratégie de compréhension cognitive »):
+# Claude Code without UI, Claude Opus 5.5 at effort high on his Anthropic subscription (never OpenRouter nor a separately
+# billed API), investigating with Memory's read-only cloud-safe tools; walter_memory/investigate.py. Triggered by
+# investigate.consider (code, then Walter Decision signal investigation_due), run one at a time by run_due when an
+# account's week is below its linear pace minus `margin` and below `ceiling` (quota.background); the development
+# account only while no Claude Code session wrote for `dev_quiet_min` minutes (its five-hour window is development's).
+# Switch: [stages] understanding (investigations follow it).
+model = "claude-opus-5-5"
+effort = "high"
+accounts = ["anthropic-pro", "anthropic-pro-2"]     # tried in order
+dev_account = "anthropic-pro-2"                     # the account of the Builder's development sessions (measured 04/12)
+dev_quiet_min = 45
+ceiling = 80
+margin = 0
+session_max = 35            # five-hour window: one investigation of the owner took ~57 % of a Pro account's (04/12); start only below this
+timeout_s = 2700
+max_api_value_usd = 40      # the CLI's own run-away stop (API-equivalent value; the subscription is what is used)
+first_evidence = 25         # knowledge about an object before a first investigation is worth it
+renew_share = 0.25          # new knowledge since the last investigation (share of what it cited) before another is weighed
+renew_min = 10
+max_points = 40
+max_questions = 6
+verify = true               # 04/12: every investigation is read again against the text of its proofs before it is stored
+verify_effort = "high"      # (two blind judges found the unverified answer broader but less faithful than one-call answers)
+per_day = 4                 # Walter-initiated investigations per 24 h (requested ones are not counted against anything)
+# 05/12 Monsieur: « oui j'autorise le local only pour tous » — Claude and Gemini readers too (raw bank rows stay out: [privacy] raw_local_sources)
+cloud_ceiling = "local_only"   # was redacted_cloud (04/12: « local_only ne doivent pas être transmises à Claude ou Gemini »)
+
+# [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
+# waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset
+# the Router reports or 15 min); dollar limits stay in system.budgets (monthly, hard stop) and the paid floor.
+
+[reconcile]
+# Lot 1 of the consolidation loop (2026-11-19, owner mission « première boucle de consolidation organique »): every
+# statement extracted from a conversation is reconciled with current knowledge before it is written (knowledge.py).
+# mode: "decision" = Walter Decision (need memory.reconcile, one batched decision per segment) when no deterministic
+# rule settles it; "deterministic" = only the rules (no candidate → new, same text → confirms), else new;
+# "model" = rollback: the extraction model's own references (same_as / supersedes / contradicts) as before lot 1.
+mode = "decision"
+candidates = 5          # current items compared with each statement (hybrid search + this thread)
+existing_candidates = 8 # the same for the pass over existing knowledge (its subjects are older and denser)
+batch = 12              # statements per decision (2 questions each, ≤ 32 per decision)
+min_confidence = 0.5    # below it, a correction / replacement / contradiction is kept as new (maybe_updates)
+state_ttl_days = 7      # a transient state without an end date expires after this (task-scoped knowledge expires
+                        # when its work stops: consolidate.expire)
+
+[working_memory]
+# P1.1: "adaptive" (2026-11-03, owner: integrate, no long shadow) = the adaptive trigger drives extraction (long,
+# marked or directive owner messages at once, the rest grouped) and the working state is injected by Context;
+# "shadow" = extraction keeps its 20-minute policy, states only recorded (extraction.working_shadow); "off" = neither.
+mode = "adaptive"
+
+[rules]
+# Règles de Monsieur injectées à chaque message (couche stable de Context ; plan payload, lot 1, 2026-11-23).
+# "all" = toute règle en vigueur peut remplir la couche, les plus récentes d'abord (comportement d'avant) ;
+# "instructions" = seules les consignes que Monsieur a données à Walter lui-même, hors sujet d'un projet, sont
+# toujours candidates ; les règles apprises dans ses conversations avec ses contacts (canal contact) ou propres à un
+# projet ne viennent que si le message s'y rapporte (proximité locale). Retour arrière immédiat : remettre "all".
+# Sans message (appel du Router), rien n'est filtré.
+always = "instructions"
+relevance_only_channels = ["contact"]
+relevance_only_subjects = ["project:"]
+
+[nature]
+# Nature × portée des connaissances (2026-11-25, M1–M5 validés par Monsieur ; nature.py). Deux dimensions
+# indépendantes : la nature (consigne, préférence, opinion, fait, décision, objectif = attributes.act) et la portée
+# (universelle, projet, domaine, personne, situation, tâche = attributes.reach / reach_on).
+# extraction : "v3" = prompt typé du 19/11 (préférence et contrainte mêlées) ; "v4" = consigne, opinion et portée.
+# restitution : "rules" = couche « Règles durables » choisie par genre (avant) ; "applicable" = seules les consignes
+# applicables au message sont des instructions, les préférences viennent à part et seulement si le message s'y
+# rapporte, opinions et faits seulement par la mémoire pertinente (M3). Retour arrière : remettre "v3" / "rules".
+# 2026-11-26 (Monsieur : « je valide M1 à M5 et le reclassement réversible du stock ») : stock retypé sous l'étiquette
+# retype-2026-11-26 (765 éléments, 3 incertains gardés tels quels ; knowledge.revert l'annule), restitution active.
+extraction = "v4"
+restitution = "applicable"
+
+[consolidation]
+# "active" = the views of Memory (understandings, episodes, periods) are served; "shadow" = built, not served; "off" = nothing.
+mode = "active"
+# Router tier of the review of the universal consignes (memory_extraction proposed nothing on real subjects; L3 did, 2026-11-02)
+poste = "general/L3"
+# Owner 2026-11-26: the universal consignes are reviewed at each new one.
+# "propose" = proposals recorded in views.ledger (key g1:@consignes-universelles), nothing applied, until the owner
+# has seen them; "active" = the safe part applied (strict duplicates merged, provenance kept), the rest marked on the
+# items (replacement_proposed, reach_proposed) for him to settle; "off" = nothing.
+universal = "propose"
+# 28/11 (Monsieur : « intègre progressivement leur enrichissement à ce processus, sans créer de nouveau service ni bloquer
+# les interactions ») : the pre-V1 stock (g0) without nature or portée is typed here, one slice of stock_slice items every
+# stock_every_s seconds in the background (nature.retype stock, same poste and door as the M5 retype, tag
+# typage-g0-AAAA-MM-JJ). Readers then apply the portée rule to these old items too. Retour arrière : "paused".
+# 28/11 14:4x UTC (Monsieur) : en pause, le temps de mesurer sa consommation du quota Codex (140 éléments typés).
+stock_typing = "paused"
+stock_every_s = 600
+stock_slice = 20
+
+[episodes]
+# P1.4-P1.5 (2026-11-03): flows (GPS visits computed on the VM, conversation bursts, appointments, work sessions) and
+# multi-source episodes every `every_s`; dated plans read from pseudonymised conversation bursts (one model call per
+# burst where the owner wrote and a time is mentioned) every `plans_every_s`, at most `plans_per_run` bursts.
+# "off" = none of it. Hypotheses never go past "probable" without the owner's words (`attest`: decision model).
+mode = "active"
+# engine (2026-11-03): "events" = event-driven assimilation (memory.organic consumer: only what each event touches,
+# model decisions reused while their inputs are unchanged); "timer" = the former window rebuild every `every_s`
+# (now harmless: unchanged rows are not rewritten, decisions are reused) — kept as the rollback switch; restart
+# walter-memory-pipeline after a change
+engine = "events"
+every_s = 600
+plans_every_s = 1800
+plans_per_run = 20
+attest = true
+
+[periods]
+# P1.6: the owner's local time zone for days, weeks and months.
+tz = "Asia/Bangkok"
+
+[privacy]
+# What a cloud reader (a cloud model's context or call, MCP tools of cloud agents) may read. Monsieur, 2026-11-03:
+# « Oui tout » — Walter has no local model, all its reasoning is cloud: "local_only" = everything (GPS, places,
+# conversations marked local, messaging). Earlier values: "redacted_cloud", "cloud_allowed" (the strict rule).
+# Classes stay on every row; what goes to a PERSON is decided apart (disclosure check on outgoing messages).
+cloud_context = "local_only"
+# false = no pseudonymisation before a cloud model call or in a cloud context (real names).
+pseudonymise = false
+# "full" = the cloud model reasons with everything Kardex knows about people (each claim tagged when it must never be
+# repeated to someone else); "policy" = the filtered view used before.
+kardex_cloud = "full"
+# Sources whose RAW events never reach a cloud reader, whatever cloud_context says (Monsieur, 2026-12-04: « ne transmets
+# pas l'historique bancaire brut à un fournisseur externe »): their rows are local_only, never indexed for search, and
+# cloud readers see only the knowledge computed from them on the VM (walter_memory/finances.py). [] = no exception.
+raw_local_sources = ["revolut"]
+
+[media]
+# A5 (SOCLE, 2026-11-11): every Raw Vault object gets a derived text found from its message (walter_memory/media.py).
+# A new object is derived by the event-driven assimilation (bus memory.object → processing key media.derive); the
+# history by `walter-memory media backfill --kind K` (dry run unless --apply). "on" | "off" per kind group.
+# audio → transcript (Router poste `stt`); document → local extraction, no model; image/screenshot → OCR / caption
+# (Router poste `vision`, off until Monsieur fixes the catch-up budget); video → not derived (out of scope).
+audio = "on"
+document = "on"
+image = "off"
+video = "off"
+# above these sizes an object is recorded as derived with empty text, meta.media.reason = "too_large"
+max_audio_mb = 25
+max_document_mb = 50
+max_image_mb = 15
+# extracted / transcribed text kept on core.objects (characters)
+max_text_chars = 20000
+# default number of objects per backfill run (CLI --limit overrides)
+per_run = 200
+# cost estimate per model call when system.model_calls has no observed cost yet (USD)
+est_usd_audio = 0.0003
+est_usd_image = 0.002
+
+# Historical initialisation by large blocks (04/12/2026, owner's mission « Accélération massive de l'initialisation
+# cognitive »: hours, not weeks; fewest tokens; his subscriptions only, never a paid route). walter-memory initial run|status.
+# Each reader on its own subscription only (model@provider), in parallel, never two on one block; ceiling = the strictest
+# privacy class it may read (Gemini: never local_only); ceiling_pct = how far this operation may take the subscription's
+# week (Codex keeps 30 % for development and his daily use; Google AI Pro serves neither).
+[initial]
+block_chars = 110000
+
+[[initial.readers]]
+name = "neon"
+model = "gemini-4-neon@antigravity"
+effort = "low"
+subscription = "google-ai-pro"
+# 05/12 Monsieur: « oui j'autorise le local only pour tous » — Claude and Gemini readers too (raw bank rows stay out: [privacy] raw_local_sources)
+ceiling = "local_only"
+ceiling_pct = 95
+margin = -100
+workers = 4
+# 05/12: on 110k-char blocks Neon kept ~6 statements per 100 messages (Sol, same blocks of the same source: ~18; Neon
+# thread by thread: ~30). Its own smaller blocks; the first pass is read again with `initial run --reread gemini-4-neon`.
+block_chars = 25000
+
+[[initial.readers]]
+name = "sol"
+model = "gpt-6-2-sol@codex"
+effort = "low"
+subscription = "openai-plus"
+ceiling_pct = 70
+margin = -100
+workers = 2

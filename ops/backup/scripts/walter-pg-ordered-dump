@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Plain SQL dump of the Walter database whose rows come out in arrival order (2026-11-30, Monsieur).
+
+Why: `pg_dump` writes each table's rows in their physical order on disk. PostgreSQL moves a row every time it is
+updated (even with the same values) and fills freed space with new rows anywhere in the table, so a few thousand small
+writes scattered over a large table reshuffled most of its part of the dump. restic, which splits the dump into
+pieces of about 1 MB and uploads only pieces it does not have yet, then re-sent 0.6 to 1.8 GB every night for a few
+tens of MB of real change. Written in a stable order, an unchanged row is always at the same place next to the same
+neighbours: only the pieces holding a real change are new.
+
+The order is the row's arrival time, then its primary key: most keys here are random (UUIDs, hashes), so ordering by
+the key alone put each new row at a random place and touched one ~1 MB piece per new row (measured 30/11: 42 new
+events spread over 32 MB). Arrival time = the first of ARRIVAL that the table has (a timestamp set once, at insert:
+`ingested_at`, `created_at`… with a `now()` default; `occurred_at` as last resort), so new rows go to the end of their
+table. Tables with none of them: primary key order.
+
+What it writes (stdout) is still one ordinary plain dump, restored exactly like the previous one (`psql -f`,
+the monthly restore test, sections pre-data / data / post-data in that order):
+  1. `pg_dump --section=pre-data`
+  2. `pg_dump --section=data`, minus the data of every table that has a primary key
+  3. for each of those tables: `COPY <table> (<columns>) FROM stdin;` + its rows in arrival order + `\\.`
+  4. `pg_dump --section=post-data` (indexes, constraints, triggers: created after the data, as before)
+Every part reads the same exported snapshot: the dump is as consistent as a single `pg_dump`.
+Tables without a primary key, sequences and large objects stay with pg_dump (part 2). Generated columns are left
+out of the copies, as pg_dump does. Standard library only (Ops runs with the system python3).
+
+Usage: walter-pg-ordered-dump <container> <user> <database> [--counts FILE]
+  --counts FILE  also write the row count of every table at the snapshot (JSON), to check a restore against it.
+Exit status non-zero on any failure (the caller then keeps no snapshot).
+"""
+import json, subprocess, sys
+
+def main():
+    args = sys.argv[1:]
+    counts_file = None
+    if '--counts' in args:
+        i = args.index('--counts'); counts_file = args[i + 1]; del args[i:i + 2]
+    if len(args) != 3:
+        sys.exit(__doc__.split('Usage: ')[1].splitlines()[0])
+    container, user, db = args
+    psql = ['docker', 'exec', '-i', '-e', 'PGCLIENTENCODING=UTF8', container, 'psql', '-U', user, '-d', db,
+            '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1']
+    out = sys.stdout.buffer
+
+    # The holder session exports the snapshot and keeps it alive until every part is written.
+    holder = subprocess.Popen(psql, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    holder.stdin.write("begin isolation level repeatable read read only;\nselect pg_export_snapshot();\n")
+    holder.stdin.flush()
+    snap = holder.stdout.readline().strip()
+    if not snap:
+        sys.exit('no snapshot exported')
+    try:
+        arrival = "array[" + ", ".join(f"'{c}'" for c in ARRIVAL) + "]::name[]"
+        tables = json.loads(query(psql, snap, TABLES_SQL % {'arrival': arrival}) or '[]')
+        if counts_file:
+            write_counts(psql, snap, counts_file)
+        dump = ['docker', 'exec', container, 'pg_dump', '-U', user, '-d', db, '--snapshot=' + snap]
+        run(dump + ['--section=pre-data'], out)
+        run(dump + ['--section=data'] + ['--exclude-table-data=' + t['pattern'] for t in tables], out)
+        if tables:
+            script = [f"begin isolation level repeatable read read only;\nset transaction snapshot '{snap}';\n"
+                      "set work_mem = '256MB';\n"]
+            for t in tables:
+                header = f"COPY {t['name']} ({t['cols']}) FROM stdin;"
+                script.append(f"\\echo {quote_echo('')}\n\\echo {quote_echo('--')}\n"
+                              f"\\echo {quote_echo('-- Data for ' + t['name'] + ', ordered by ' + t['key'])}\n"
+                              f"\\echo {quote_echo('--')}\n\\echo {quote_echo('')}\n"
+                              f"\\echo {quote_echo(header)}\n"
+                              f"copy (select {t['cols']} from only {t['name']} order by {t['key']}) to stdout;\n"
+                              f"\\echo {quote_echo(chr(92) + '.')}\n")
+            script.append("commit;\n")
+            r = subprocess.run(psql, input=''.join(script).encode(), stdout=out, stderr=subprocess.PIPE)
+            if r.returncode:
+                sys.exit('ordered copy failed: ' + r.stderr.decode(errors='replace')[-500:])
+        run(dump + ['--section=post-data'], out)
+        out.flush()
+    finally:
+        try:
+            holder.stdin.write("commit;\n"); holder.stdin.close()
+        except OSError:
+            pass
+        holder.wait(timeout=60)
+
+# Columns set once when a row arrives, by preference (all but occurred_at must default to now(), so a column the code
+# rewrites later, like updated_at, never qualifies).
+ARRIVAL = ('ingested_at', 'created_at', 'recorded_at', 'inserted_at', 'built_at', 'decided_at', 'started_at', 'at')
+
+# Ordinary tables (partitions included) with a primary key, outside extensions; columns in table order, generated
+# ones excluded (pg_dump leaves them out too); order = arrival column (if any) then the key. Names come out already
+# quoted for SQL.
+TABLES_SQL = r"""
+select coalesce(json_agg(json_build_object(
+         'name', quote_ident(n.nspname) || '.' || quote_ident(c.relname),
+         'pattern', '"' || replace(n.nspname, '"', '""') || '"."' || replace(c.relname, '"', '""') || '"',
+         'cols', (select string_agg(quote_ident(a.attname), ', ' order by a.attnum) from pg_attribute a
+                   where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''),
+         'key', concat_ws(', ', (select quote_ident(a.attname) from pg_attribute a
+                   left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+                  where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                    and a.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype)
+                    and ((a.attname = any(%(arrival)s) and pg_get_expr(d.adbin, d.adrelid) ilike '%%now()%%')
+                         or a.attname = 'occurred_at')
+                  order by array_position(%(arrival)s || array['occurred_at']::name[], a.attname) limit 1),
+                 (select string_agg(quote_ident(a.attname), ', ' order by k.ord) from pg_index i
+                   cross join lateral unnest(i.indkey) with ordinality k(attnum, ord)
+                   join pg_attribute a on a.attrelid = c.oid and a.attnum = k.attnum
+                  where i.indrelid = c.oid and i.indisprimary)))
+         order by n.nspname, c.relname), '[]')
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%%'
+  and exists (select 1 from pg_index i where i.indrelid = c.oid and i.indisprimary)
+  and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+"""
+
+def query(psql, snap, sql):
+    r = subprocess.run(psql, input=f"begin isolation level repeatable read read only;\nset transaction snapshot '{snap}';\n"
+                       f"{sql};\ncommit;\n", capture_output=True, text=True)
+    if r.returncode:
+        sys.exit('query failed: ' + r.stderr[-500:])
+    return r.stdout.strip()
+
+def write_counts(psql, snap, path):
+    names = query(psql, snap, """select string_agg(quote_ident(n.nspname) || '.' || quote_ident(c.relname), ' ')
+        from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'r'
+        and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%'""").split()
+    sql = ' union all '.join(f"select '{t}', count(*) from only {t}" for t in names)
+    rows = dict(line.split('|') for line in query(psql, snap, sql).splitlines() if line)
+    with open(path, 'w') as f:
+        json.dump({k: int(v) for k, v in rows.items()}, f, indent=0, sort_keys=True)
+
+def run(cmd, out):
+    out.flush()
+    r = subprocess.run(cmd, stdout=out, stderr=subprocess.PIPE)
+    if r.returncode:
+        sys.exit(f'{cmd[3]} {cmd[-1]} failed: ' + r.stderr.decode(errors='replace')[-500:])
+
+def quote_echo(text):
+    """A psql \\echo argument that prints text exactly (single-quoted, backslashes and quotes escaped)."""
+    return "'" + text.replace('\\', '\\\\').replace("'", "\\'") + "'"
+
+if __name__ == '__main__':
+    main()

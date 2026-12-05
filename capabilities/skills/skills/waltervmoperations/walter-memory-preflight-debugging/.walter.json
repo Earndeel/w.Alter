@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "This session established a reusable VM-side incident procedure not covered by the chat archive or workflow skills: correlate turn logs with intake, payload, and preflight traces; separate transport-marker false positives from deadline misses; and verify an authorized fix with baseline tests and a real preflight replay. The replay completed in 1.4–2.4 s against a 7 s budget, three test failures reproduced on the pre-change baseline, and the health check exposed the pitfall of treating database dumps as JSON snapshots. [session claude_code/vm/6bf4521b-835d-4382-9a34-24c81169e79d]",
+ "store_sha": "edb5abdb04a28b2d91d6f592eed817380c6cb165487861578584bf53ae296217"
+}

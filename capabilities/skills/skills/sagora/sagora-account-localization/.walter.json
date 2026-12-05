@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "Sagora onboarding and localization are distinct from playback-quality debugging. This session proved that menu translations, TMDB metadata, source ranking, player preferences, and inherited catalog names must be checked separately. It also exposed a Python HTTP helper error and stale live views after a save; final verification confirmed the four updated labels for both movies and series. [session codex/Codex Desktop/01a23cc8-08d6-7823-b6c4-8ca820866167]",
+ "store_sha": "58162d15419d6261f7907d0a864062a0bfd967e300ffa535e1bb15bdc954f22b"
+}
