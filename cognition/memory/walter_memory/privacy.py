@@ -180,6 +180,11 @@ _KNOWLEDGE_SECRETS = [
     # « le code 1234 pour l'application », « code/identifiant AB12… » (never a postal, promo or source code)
     re.compile(r"(?i)\bcodes?(?:/[\w-]+)?(?![ \t]+(?:postal|promo|source|python|de réduction|du projet|naf|ape|iata))"
                r"(?:[ \t]+(?:d'accès|secret|confidentiel|otp))?[ \t]*:?[ \t]+[«\"'(]?(?!«)(?![A-Z]{3,}-)([A-Za-z0-9-]*\d[A-Za-z0-9-]{3,})\b"),   # not a named marker (PIVOINE-…)
+    # « le code de la porte est 4829 », « le digicode est … », « son code PIN est le … » (05/12: a code named, then « est »)
+    re.compile(r"(?i)\b(?:digi)?codes?\b(?![ \t]+(?:postal|promo|source|python|de réduction|du projet|naf|ape|iata|d['’]erreur|"
+               r"erreur|error|http|statut|status|couleur|vestimentaire|civil|pénal|du travail|de la route|barre|qr))"
+               r"(?:[ \t]+[\w'’-]+){0,4}?[ \t]+(?:est|is|=|:)(?:[ \t]+(?:le|la|l['’]))?[ \t]*[«\"'(]?(?!«)(?![A-Z]{3,}-)"
+               r"([A-Za-z0-9-]*\d[A-Za-z0-9-]{3,})\b"),
     # a restore / access / reset token or jeton
     re.compile(r"(?i)\b(?:jeton|token)s?\b[^\n«]{0,40}?(?<![\w/.@-])\(?(?!«)([A-Za-z0-9_.-]*\d[A-Za-z0-9_.-]{15,}[A-Za-z0-9])"),
     # « identifiants abc/abc », « identifiants par défaut abc/abc » — a login/password pair (not a path)
@@ -475,3 +480,15 @@ def rescan(batch: int = 5000) -> dict:
                                                 values (%s, %s, %s, %s, %s)""",
                                              (target, r["ref"], cat, rule, "flagged_for_purge" if cat == "secret" else "classified_" + cls))
     return out
+
+
+def mask_tree(value):
+    """mask_secrets on every string of a row / payload (dicts, lists): what leaves Memory for a model never carries a
+    credential, whatever field it sits in (05/12/2026, owner: « le masquage doit intervenir avant la transmission »)."""
+    if isinstance(value, str):
+        return mask_secrets(value)
+    if isinstance(value, list):
+        return [mask_tree(v) for v in value]
+    if isinstance(value, dict):
+        return {k: mask_tree(v) for k, v in value.items()}
+    return value

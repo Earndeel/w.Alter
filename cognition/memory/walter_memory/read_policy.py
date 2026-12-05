@@ -114,9 +114,8 @@ def filter_cloud_rows(conn, rows, generations: list[str] | None | str = "readabl
     suppression that would degrade the model's understanding; credentials never reach a model)."""
     out = []
     for row in canonical_filter(conn, rows, generations):
-        if any(category == 'secret' for category, _ in privacy.detect(row.get('text') or '')):
-            row = {**row, "text": privacy.mask_secrets(row.get("text"))}
-        out.append(row)
+        # 05/12: always masked, not only when detect() flags a secret (its rules are narrower than mask_secrets')
+        out.append({**row, "text": privacy.mask_secrets(row.get("text"))} if row.get("text") else row)
     return out
 
 

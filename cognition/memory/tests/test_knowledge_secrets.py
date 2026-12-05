@@ -44,3 +44,25 @@ def test_mail_logins_and_entity_ids_are_not_secrets():
     for text in ["Envoyé sous l'identifiant Gmail jean.dupont1987@gmail.com hier.", "Son identifiant d’entité est 4f2a91bc33.",
                  "Il se connecte avec l'identifiant lucas1987@gmail.com."]:
         assert S(text) == text, (text, S(text))
+
+
+def test_a_cloud_reader_never_receives_a_credential_from_an_original(monkeypatch):
+    """05/12/2026: originals keep their text, but what leaves for a model is masked first (rows, payloads, chat, decide)."""
+    from walter_memory import privacy
+    row = {"content": "Le code de la porte est 482913.", "payload": {"text": "mot de passe : Zq8!kLm2pW"}, "n": 3}
+    out = privacy.mask_tree(row)
+    assert "482913" not in str(out) and "Zq8!kLm2pW" not in str(out) and out["n"] == 3
+    from walter_memory import llm
+    sent = {}
+    class R:
+        status_code = 200
+        headers = {}
+        def json(self): return {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+    monkeypatch.setattr(llm, "budget_status", lambda b: None)
+    monkeypatch.setattr(llm, "_gateway_token", lambda: "t")
+    monkeypatch.setattr(llm, "_log", lambda **k: None)
+    import walter_memory.quota as quota
+    monkeypatch.setattr(quota, "require", lambda k: None)
+    monkeypatch.setattr(llm.httpx, "post", lambda *a, **k: sent.update(k["json"]) or R())
+    llm.chat([{"role": "user", "content": row["content"]}], poste="summarization", processor="t", privacy_class="cloud_allowed")
+    assert "482913" not in str(sent["messages"])

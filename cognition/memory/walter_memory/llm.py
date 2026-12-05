@@ -140,6 +140,8 @@ def chat(messages: list[dict], *, model: str | None = None, poste: str | None = 
     hold_key = poste or f"exact:{model}"
     quota.require(hold_key)      # a real provider limit holds this poste: no call until it lifts (Waiting)
     mapping: dict[str, str] = {}
+    # 05/12/2026: no credential ever reaches a model, whatever the caller built (extraction, understanding, Builder checks)
+    messages = [{**m, "content": privacy.mask_tree(m["content"])} if m.get("content") else m for m in messages]
     if privacy_class == "redacted_cloud" and privacy.pseudonymise():
         red = []
         for m in messages:
@@ -282,6 +284,7 @@ def decide(state: dict, questions: dict | None, *, processor: str, privacy_class
         raise PrivacyRefused(f"{processor}: {privacy_class} data cannot be sent to a decision model")
     if privacy_class == "redacted_cloud" and privacy.pseudonymise():
         state = _redact_tree(state, names, {})
+    state, facts = privacy.mask_tree(state), privacy.mask_tree(facts)     # credentials never reach a model (05/12)
     body = {"state": state, "samples": samples, "timeout": timeout, "need": processor,
             "paid_floor_usd": ACCOUNT_FLOOR_USD.get(budget, 0.0), **({"models": asked} if asked else {}),
             **({"questions": questions} if questions else {}),
@@ -327,6 +330,7 @@ def rerank(query: str, documents: list[str], *, top_n: int | None = None, proces
     if b and b["hard_stop"] and b["spent_usd"] >= b["limit_usd"]:
         _log(**base, provider="walter-llm", status="refused_budget")
         raise BudgetExceeded(f"{budget} budget exhausted")
+    query, documents = privacy.mask_secrets(query), privacy.mask_tree(documents)      # 05/12: before any model
     body = {"query": query, "documents": documents, "timeout": timeout,
             "paid_floor_usd": ACCOUNT_FLOOR_USD.get(budget, 0.0),
             **({"top_n": top_n} if top_n else {}), **({"model": model} if model else {})}
