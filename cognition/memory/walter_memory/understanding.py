@@ -1057,7 +1057,7 @@ def current(conn, key: str, version: int | None = None) -> dict | None:
         return None
     s = r["source_refs"] or {}
     return {"version": r["version"], "points": s.get("points") or [], "open_questions": s.get("open_questions") or [],
-            "asked": s.get("asked") or {}, "question_refs": s.get("question_refs") or {}, "questions": s.get("questions") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "by": s.get("by"), "investigated": s.get("investigated"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
+            "asked": s.get("asked") or {}, "question_refs": {q: _item_refs(v) for q, v in (s.get("question_refs") or {}).items()}, "questions": s.get("questions") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "by": s.get("by"), "investigated": s.get("investigated"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
             "hash": r["inputs_hash"], "title": r["title"], "cls": r["privacy_class"], "attributes": r["attributes"] or {}}
 
 
@@ -1088,6 +1088,15 @@ def significance(use: Use, rows: list[dict], prev: dict | None, gone: int) -> di
     ask = bool(prev["open_questions"]) and any(r["ref"] == "derived" and r["seen"].isoformat() > asked for r in fresh)
     return {"new": len(fresh), "weight": weight, "due": weight >= need or bool(prev.get("unproven")), "gone": gone, "ask": ask,
             "why": f"{len(fresh)} nouvelles preuves, {gone} qui ne tiennent plus (poids {weight} / {need})"}
+
+
+_UUID_RX = re.compile(r"(?i)^(?:derived:)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
+
+
+def _item_refs(refs) -> list[str]:
+    """The knowledge items a question rests on, whatever form the writer used (a Builder slice writes « derived:<id> »,
+    « event:<id> » or « P3 »; until 05/12 a « derived: » ref made the owner's aspects fail on resumption)."""
+    return [m.group(1) for x in refs or [] if (m := _UUID_RX.match(str(x)))]
 
 
 def _gather(conn, use: Use, target: str, prev: dict | None) -> tuple[list[dict], int]:
