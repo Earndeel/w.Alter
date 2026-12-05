@@ -46,7 +46,7 @@ def test_tags_merge_every_tag_property():
 
 
 def test_credentials_never_leave_notion():
-    assert all(notion.secret_prop(k) for k in ("Mdp", "Mot de passe", "IP adress", "Clé API", "password", "Code PIN"))
+    assert all(notion.secret_prop(k) for k in ("Mdp", "Mot de passe", "IP adress", "Clé API", "password", "Code PIN", "Psw", "PWD"))
     assert not any(notion.secret_prop(k) for k in ("Nom", "Personal Notes", "Monthly Cost", "Passage", "Prix d'achat"))
     schema = {"Nom": "title", "Mdp": "rich_text", "Notes": "rich_text"}
     db = {"title": "Comptes", "schema": schema, "items": [dict(item(1, "Serveur"), props={"Mdp": "hunter2",
