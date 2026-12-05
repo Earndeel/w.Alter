@@ -169,3 +169,18 @@ def test_local_only_messages_are_packed_apart_so_the_rest_stays_readable_by_ever
     classes = [{m["privacy_class"] for c in b for m in c["msgs"]} for b in out]
     assert len(out) == 2 and classes[1] == {"local_only"} and "local_only" not in classes[0]
     assert sum(len(c["msgs"]) for b in out for c in b) == 4
+
+
+def test_a_reader_with_its_own_block_size_gets_the_queued_block_cut_to_it_and_its_own_prompt_hash():
+    from datetime import datetime, timedelta, timezone
+    from walter_memory import initial
+    t = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    convs = [{"source": "beeper", "thread": f"t{k}", "chan": "contact",
+              "msgs": [{"event_id": f"{k}-{i}", "occurred_at": t + timedelta(minutes=k * 100 + i), "content": "y" * 200,
+                        "privacy_class": "redacted_cloud"} for i in range(40)]} for k in range(5)]
+    big = initial.blocks(convs, 110_000)
+    assert len(big) == 1
+    small = initial._fit(big[0], 10_000)
+    assert len(small) > 1 and sum(len(c["msgs"]) for b in small for c in b) == 200
+    assert initial._hash("contact", {"name": "neon", "block_chars": 25000}) == "init-contact-neon25k"
+    assert initial._hash("contact", {"name": "sol"}) == "init-contact"
