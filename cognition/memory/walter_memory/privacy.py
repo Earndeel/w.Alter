@@ -162,7 +162,61 @@ def mask_secrets(text: str | None) -> str | None:
     if not text:
         return text
     from .logs import mask
-    return mask(text)
+    return scrub_knowledge(mask(text))    # 05/12/2026: + IBAN, codes, tokens, login pairs (the docstring promised IBAN)
+
+
+# Knowledge and understanding (cognitive memory) never hold a credential value (Monsieur, 05/12/2026: « les mots de passe,
+# clés API, codes d'accès et autres secrets d'authentification ne doivent pas faire partie de la mémoire cognitive »).
+# The original message keeps its text (readers mask it); the knowledge keeps the fact (« son mot de passe Wi-Fi est
+# «secret» ») without the value. Statements found by the 05/12 audit: a Wi-Fi password, an app code, a restore token,
+# a login identifier, a login/password pair and IBANs that escaped mask() (no IBAN rule there).
+# A value worth hiding is not an ordinary word: it holds a digit, a capital after the first letter, or a symbol
+# (« est visible », « déjà disponible » are not passwords).
+_VAL = r"(?=[^\s«]*(?:\d|[^\w\s«](?=[^\s«.,;:!?)»\"'])|(?-i:\w[A-Z])))"   # a symbol inside the value, not its full stop
+_KNOWLEDGE_SECRETS = [
+    # « mot de passe (Wi-Fi) est X », « password for the box: X » — up to three words between the noun and the value
+    re.compile(r"(?i)\b(?:mot de passe|password|passwd|mdp|passcode|code pin|pin code|code secret|code d'accès|access code)"
+               r"\b(?:[ \t]+[\w'’-]+){0,3}?[ \t]*(?:\best\b|\bis\b|=|:|:=)[ \t]*[«\"'(]?(?!«)" + _VAL + r"(\S{4,}?)[»\"')]?(?=[\s.,;]|$)"),
+    # « le code 1234 pour l'application », « code/identifiant AB12… » (never a postal, promo or source code)
+    re.compile(r"(?i)\bcodes?(?:/[\w-]+)?(?![ \t]+(?:postal|promo|source|python|de réduction|du projet|naf|ape|iata))"
+               r"(?:[ \t]+(?:d'accès|secret|confidentiel|otp))?[ \t]*:?[ \t]+[«\"'(]?(?!«)(?![A-Z]{3,}-)([A-Za-z0-9-]*\d[A-Za-z0-9-]{3,})\b"),   # not a named marker (PIVOINE-…)
+    # a restore / access / reset token or jeton
+    re.compile(r"(?i)\b(?:jeton|token)s?\b[^\n«]{0,40}?(?<![\w/.@-])\(?(?!«)([A-Za-z0-9_.-]*\d[A-Za-z0-9_.-]{15,}[A-Za-z0-9])"),
+    # « identifiants abc/abc », « identifiants par défaut abc/abc » — a login/password pair (not a path)
+    re.compile(r"(?i)\b(?:identifiants?|credentials?)\b(?:[ \t]+[\w'’-]+){0,3}?[ \t]*:?[ \t]*\(?(?![«~.])"
+               r"((?=[^\s)]*[\d@!#$%&*]|(?-i:[a-z]{2,12}[ \t]?/[ \t]?[a-z]{2,12})(?![\w/]))[\w@.+-]{2,40}[ \t]?/[ \t]?[^\s/)]{2,40})"
+               r"(?=[\s).,;]|$)"),
+    # a login identifier with a digit (« identifiant Free Mobile 12345678 », « identifiant Pôle emploi 1234567A »)
+    re.compile(r"(?i)\bidentifiants?\b(?![ \t]+(?:num[ée]rique|instagram|d['’]entit[ée]|entity|gmail|google|apple|e-?mail|mail|de messagerie))(?:[ \t]+[\w'’-]+){0,3}?[ \t]*:?[ \t]*\(?(?!«)"
+               r"(?<![\w-])(?![0-9a-f]{8}-[0-9a-f]{4}-)([A-Za-z0-9]*\d[A-Za-z0-9]{5,})\b(?![-@.]\w)"),   # not a uuid, not an e-mail   # not a uuid
+    # IBAN: named, or in its printed groups of four
+    re.compile(r"(?i:\biban\b)[^\n«]{0,30}?\b([A-Z]{2}\d{2}(?:[ \t]?[A-Z0-9]{4}){2,7}(?:[ \t]?[A-Z0-9]{1,3})?)\b"),
+    re.compile(r"\b([A-Z]{2}\d{2}(?: [A-Z0-9]{4}){3,7}(?: [A-Z0-9]{1,3})?)\b"),
+]
+
+
+def scrub_knowledge(text: str | None) -> str | None:
+    """What knowledge, views and understanding may hold (05/12/2026): every credential shape of the write door
+    (scrub_credentials: API and private keys, vault values), the masks of logs (variables, JSON, bearer, JWT, URL
+    credentials), one-time codes, CVV, and the statements above. The password rule of mask() is replaced by the stricter
+    one above (it hid « le mot de passe est stocké… »). Idempotent."""
+    if not text:
+        return text
+    from .logs import _EXTRA_SECRETS
+    text = scrub_credentials(text) or text
+    pats = dict(SECRET_PATTERNS)
+    text = pats["otp"].sub(lambda m: re.sub(r"\d{3,8}$", "«secret:code»", m.group()), text)
+    text = pats["cvv"].sub(lambda m: re.sub(r"\d{3,4}$", "«secret:code»", m.group()), text)
+    text = _EXTRA_SECRETS[0][1].sub(lambda m: m.group(1) + m.group(2) + "«secret»", text)
+    text = _EXTRA_SECRETS[1][1].sub(lambda m: m.group(1) + "«secret»" + m.group(3), text)
+    text = _EXTRA_SECRETS[2][1].sub(lambda m: m.group(1) + " «secret»", text)
+    text = _EXTRA_SECRETS[3][1].sub("«secret:jwt»", text)
+    text = _EXTRA_SECRETS[4][1].sub(lambda m: m.group(1) + "«secret»" + m.group(3), text)
+    for rx in _KNOWLEDGE_SECRETS:
+        text = rx.sub(lambda m: m.group(0)[: m.start(1) - m.start(0)] + "«secret»" + m.group(0)[m.end(1) - m.start(0):]
+                      if "«" not in m.group(1) and "»" not in m.group(1) and "«secret" not in m.group(0) else m.group(0), text)
+    text = CARD.sub(lambda m: "«secret:card»" if CARD_CONTEXT.search(text) else m.group(0), text)
+    return text
 
 
 def model_may_receive(cls: str | None) -> bool:

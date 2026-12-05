@@ -82,7 +82,8 @@ Règles (elles priment sur tout le reste) :
 - sépare les faits des interprétations : kind = fait | régularité | évolution | interprétation | tension | hypothèse ; une
   hypothèse dit ce qui la confirmerait ;
 - une connexion dit pourquoi elle existe (why), ce qu'elle permet de comprendre (explains), sa nature (relation factuelle |
-  association | régularité | interprétation | hypothèse causale) et son fondement (solide | partielle | fragile) ; elle ne se
+  continuité historique (un même fil daté dans le temps) | association | régularité | interdépendance (deux domaines qui se
+  conditionnent, selon les preuves) | interprétation | hypothèse causale ; une hypothèse peut ouvrir une question) et son fondement (solide | partielle | fragile) ; elle ne se
   crée jamais parce qu'elle paraît intellectuellement séduisante ; une cooccurrence n'est pas un lien ;
 - n'invente pas de compréhension à partir de données encore insuffisamment assimilées : dis plutôt ce qui manque (gaps) ;
 - qui affirme compte : une affirmation d'un tiers, une suggestion de ChatGPT ou une proposition de W.Alter n'est ni un fait
@@ -96,7 +97,10 @@ Règles (elles priment sur tout le reste) :
 
 Réponse finale : uniquement l'objet JSON demandé (le schéma est imposé). points = la compréhension complète et à jour (garde tel
 quel un P encore juste, en citant ce P dans from) ; given_up = les P démentis (avec la preuve) ou trop étroits (« accessoire ») ;
-answered = les Q auxquelles une preuve répond ; open_questions = les questions à poser à Monsieur, les plus utiles d'abord ;
+answered = les Q auxquelles une preuve répond ; open_questions = les questions à poser à Monsieur, les plus utiles d'abord
+(importance 1 à 3 : ce que la réponse éclairerait ; topics = les dimensions qu'elle approfondirait) ; une Q que tu ne cites pas
+reste ouverte : closed_questions = les Q reformulées, fusionnées (into = la question qui la remplace), résolues par une preuve,
+devenues sans objet (obsolète) ou sans valeur (close), chacune avec why ;
 gaps = ce qui reste à assimiler ou à vérifier dans les données ; links = les liens entre entités que les preuves établissent ;
 method = en quelques phrases, ce que tu as exploré et croisé."""
 
@@ -112,7 +116,7 @@ SCHEMA = {
             "refs": _REF,
             "connects": {"type": "array", "items": {"type": "object", "properties": {
                 "to": {"type": "string", "description": "point:<n° du point dans cette réponse, à partir de 1> | entity:<uuid> | view:<clé> | derived:<uuid>"},
-                "nature": {"enum": ["relation factuelle", "association", "régularité", "interprétation", "hypothèse causale"]},
+                "nature": {"enum": ["relation factuelle", "continuité historique", "association", "régularité", "interdépendance", "interprétation", "hypothèse causale"]},
                 "why": {"type": "string"}, "explains": {"type": "string"},
                 "basis": {"enum": ["solide", "partielle", "fragile"]}, "refs": _REF},
                 "required": ["to", "nature", "why", "basis", "refs"]}}},
@@ -122,7 +126,12 @@ SCHEMA = {
         "answered": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"}, "answer": {"type": "string"}, "refs": _REF}, "required": ["id", "answer", "refs"]}},
         "open_questions": {"type": "array", "items": {"type": "object", "properties": {
-            "text": {"type": "string"}, "refs": _REF}, "required": ["text", "refs"]}},
+            "text": {"type": "string"}, "refs": _REF, "importance": {"type": "integer", "minimum": 1, "maximum": 3},
+            "topics": {"type": "array", "items": {"type": "string"}}}, "required": ["text", "refs"]}},
+        "closed_questions": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "Q<n>"},
+            "status": {"enum": ["reformulée", "fusionnée", "résolue", "obsolète", "close"]},
+            "into": {"type": "string"}, "why": {"type": "string"}}, "required": ["id", "status", "why"]}},
         "gaps": {"type": "array", "items": {"type": "object", "properties": {
             "text": {"type": "string"}, "refs": _REF}, "required": ["text"]}},
         "links": {"type": "array", "items": {"type": "object", "properties": {
@@ -635,7 +644,7 @@ def _evidence(conn, ids: dict[str, set], readable: list[str]) -> dict[str, dict]
             if who.startswith("proposé par Walter") and now - r["at"] > STALE_PROPOSAL:
                 who += f", sans suite depuis le {r['at']:%d/%m/%Y}"
             out[f"derived:{r['id']}"] = {"ref": "derived", "id": r["id"], "at": r["at"], "seen": r["seen"], "kind": r["kind"],
-                                         "cls": r["cls"], "who": who, "text": r["content"], "events": r["ev"], "more": [], "same": 0,
+                                         "cls": r["cls"], "who": who, "text": privacy.mask_secrets(r["content"]), "events": r["ev"], "more": [], "same": 0,
                                          "ents": r["ents"], "epistemic": r["epistemic"], "w": 1}
     if ids["event"]:
         hidden = privacy.raw_hidden("cloud_allowed")
@@ -644,7 +653,7 @@ def _evidence(conn, ids: dict[str, set], readable: list[str]) -> dict[str, dict]
                                    and not (source = any(%s))""", (sorted(ids["event"]), readable, hidden)):
             out[f"event:{r['id']}"] = {"ref": "event", "id": r["id"], "at": r["occurred_at"], "seen": r["ingested_at"],
                                        "kind": "message" if r["event_type"].startswith("message") else r["event_type"],
-                                       "cls": r["privacy_class"], "who": r["source"], "text": r["content"] or "",
+                                       "cls": r["privacy_class"], "who": r["source"], "text": privacy.mask_secrets(r["content"]) or "",
                                        "events": [r["id"]], "ents": [], "epistemic": None, "w": 1}
     return out
 
@@ -804,11 +813,17 @@ SLICE_SCHEMA = json.loads(json.dumps(SCHEMA))
 SLICE_SCHEMA["properties"]["points"]["items"]["properties"]["period"] = {"type": "string"}
 SLICE_SCHEMA["properties"]["points"]["items"]["required"] = ["aspect", "text", "kind", "refs", "period"]
 SLICE_SCHEMA["properties"]["open_questions"]["items"]["properties"].update(aspect={"type": "string"}, period={"type": "string"})
-SLICE_LIST, SLICE_THREADS = 700, 40       # knowledge items listed in the brief (the Builder searches the rest), conversations
+# 05/12/2026 (owner: « permets au Builder d'explorer progressivement… sans plafond arbitraire »). Until then the brief listed
+# the FIRST 700 items of a slice in time order: T85–T88 (2 000 to 3 686 items) were seen on their first weeks only. Now the
+# brief gives the whole slice's index (every week: how many items of which kind) and a first page spread over every week;
+# the Builder reads any week or page in full with memory_view(key="tranche:<id>", depth="state", query="page 2" | "AAAA-MM-JJ" | words).
+SLICE_LIST, SLICE_THREADS = 700, 40       # first-page size (spread over the weeks), conversations listed
+SLICE_PAGE = 250                          # items per page read through memory_view
 
 
 def _aspect_key(aspect: str | None) -> str:
-    a = " ".join(str(aspect or "").split())[:40].lower().replace("/", "-").strip() or "parcours"
+    from .understanding import aspect_of
+    a = aspect_of(" ".join(str(aspect or "").split())[:40].lower()) or "parcours"
     return f"entity:owner/{a}"
 
 
@@ -842,7 +857,7 @@ def slice_brief(slice_id: str) -> dict:
               and (d.valid_to is null or d.valid_to > now()) and d.privacy_class = any(%(cls)s)
               and exists (select 1 from core.events e where e.event_id = any(d.source_event_ids) and e.occurred_at >= %(a)s
                           and (%(b)s::timestamptz is null or e.occurred_at < %(b)s))
-            order by coalesce(d.valid_from, d.created_at), d.item_id limit %(k)s""", {"a": a, "b": b, "cls": readable, "k": SLICE_LIST}).fetchall()
+            order by coalesce(d.valid_from, d.created_at), d.item_id""", {"a": a, "b": b, "cls": readable}).fetchall()
     gmap, plines = [], []
     for k, u in facets:
         plines.append(f"\n## Dimension « {k.split('/', 1)[1]} » ({k}, version {u['version']} du {u['at']:%d/%m/%Y})")
@@ -867,16 +882,79 @@ def slice_brief(slice_id: str) -> dict:
     for t in threads:
         lines.append(f"- {t['source']} thread_id={t['thread_id']} « {(t['title'] or '?')[:80]} » : {t['n']} messages dont {t['sent']} de "
                      f"Monsieur, {t['a']:%d/%m/%Y} → {t['z']:%d/%m/%Y}")
-    lines.append(f"\nConnaissances extraites de la tranche ({len(items)}{' premières' if len(items) >= SLICE_LIST else ''}, dans l'ordre du temps) :")
+    total = len(items)
+    weeks = _weeks(items)
+    if total > SLICE_LIST:                     # a first page spread over every week, never the first weeks only
+        step = total / SLICE_LIST
+        items = [items[int(i * step)] for i in range(SLICE_LIST)]
+    lines.append(f"\nIndex de la tranche — {total} connaissances, par semaine (nombre, natures) :")
+    lines += [f"- semaine du {w:%d/%m/%Y} : {n} ({', '.join(f'{k} {c}' for k, c in kinds.most_common(4))})" for w, (n, kinds) in weeks.items()]
+    lines.append(f"\nConnaissances extraites ({len(items)} sur {total}, réparties sur toutes les semaines, dans l'ordre du temps)"
+                 + (f" — le reste se lit en entier : memory_view(key=\"tranche:{slice_id}\", depth=\"state\", query=\"page 2\" "
+                    f"(pages de {SLICE_PAGE}) | \"AAAA-MM-JJ\" (une semaine) | des mots) ; lis les semaines où ta compréhension "
+                    f"a besoin de plus :" if total > len(items) else " :"))
     for r in items:
         lines.append(f"derived:{r['id']} [{r['kind']}{'/' + r['epistemic'] if r['epistemic'] else ''} · {r['at']:%d/%m/%Y}] "
-                     f"{' '.join((r['content'] or '').split())[:400]}")
+                     f"{' '.join((privacy.mask_secrets(r['content']) or '').split())[:400]}")
     lines.append("\nCompréhension cumulée de Monsieur, par dimension (P… = points existants) :")
     lines += plines or ["(aucune dimension encore)"]
     cls = privacy.strictest("cloud_allowed", *(["local_only"] if privacy.cloud_ceiling() == "local_only" else []))
     return {"key": f"tranche:{slice_id}", "title": f"Tranche {slice_id} — {sl['label']}", "text": "\n".join(lines) + SLICE_TASK,
             "prev": {"points": [p for _, _, p in gmap], "open_questions": []}, "cls": cls, "map": gmap, "slice": sl,
             "facets": {k: u for k, u in facets}}
+
+
+def _weeks(items) -> dict:
+    from collections import Counter
+    out = {}
+    for r in items:
+        w = r["at"] - timedelta(days=r["at"].weekday())
+        n, k = out.get(w, (0, Counter()))
+        k[r["kind"]] += 1
+        out[w] = (n + 1, k)
+    return out
+
+
+def slice_items_view(q: dict) -> dict:
+    """memory_view(key="tranche:<id>", depth="state", query=…): a slice's knowledge, read in full by page, by week or by words
+    (05/12/2026: the Builder explores progressively instead of a capped list). Cloud-readable classes only."""
+    from . import privacy, tranches
+    slice_id = (q.get("key") or "").split(":", 1)[1].strip().upper()
+    query = (q.get("query") or "").strip()
+    readable = privacy.allowed_classes("cloud_allowed")
+    with connection() as conn:
+        sl = tranches.resolve(tranches.state(conn), slice_id)
+        if not sl:
+            return {"error": f"unknown slice {slice_id}"}
+        a, b = tranches.window(sl)
+        items = conn.execute("""
+            select d.item_id::text id, d.kind, d.epistemic, d.content, coalesce(d.valid_from, d.created_at)::date at
+            from core.derived_items d
+            where d.derived_by = 'l3.extract' and d.generation = 'g1' and d.status in ('derived', 'verified', 'contested')
+              and (d.valid_to is null or d.valid_to > now()) and d.privacy_class = any(%(cls)s)
+              and exists (select 1 from core.events e where e.event_id = any(d.source_event_ids) and e.occurred_at >= %(a)s
+                          and (%(b)s::timestamptz is null or e.occurred_at < %(b)s))
+            order by coalesce(d.valid_from, d.created_at), d.item_id""", {"a": a, "b": b, "cls": readable}).fetchall()
+    total, what = len(items), "page 1"
+    m = re.fullmatch(r"(?i)(?:page\s*)?(\d{1,3})", query)
+    d = re.fullmatch(r"(\d{4}-\d{2}-\d{2})", query)
+    if d:
+        w0 = datetime.fromisoformat(d.group(1)).date()
+        w0 = w0 - timedelta(days=w0.weekday())
+        items, what = [r for r in items if w0 <= r["at"] < w0 + timedelta(days=7)], f"semaine du {w0:%d/%m/%Y}"
+    elif query and not m:
+        words = [w.lower() for w in re.findall(r"\w{3,}", query)]
+        items, what = [r for r in items if all(w in (r["content"] or "").lower() for w in words)], f"« {query} »"
+    pages = max(1, -(-len(items) // SLICE_PAGE))
+    page = min(int(m.group(1)), pages) if m else 1
+    shown = items[(page - 1) * SLICE_PAGE: page * SLICE_PAGE]
+    lines = [f"# Tranche {slice_id} — {what if what != 'page 1' else 'tout'} : {len(items)} connaissances (sur {total}), page {page}/{pages}"]
+    lines += [f"derived:{r['id']} [{r['kind']}{'/' + r['epistemic'] if r['epistemic'] else ''} · {r['at']:%d/%m/%Y}] "
+              f"{' '.join((privacy.mask_secrets(r['content']) or '').split())[:400]}" for r in shown]
+    if page < pages:
+        lines.append(f"(suite : query=\"page {page + 1}\")")
+    return {"key": f"tranche:{slice_id}", "depth": "state", "version": None, "content": "\n".join(lines),
+            "built_at": datetime.now(timezone.utc), "watermark": None, "stale": False, "sources": [], "deeper": [], "at": None}
 
 
 def _split(answer: dict, b: dict) -> dict[str, dict]:
@@ -1042,7 +1120,7 @@ VERIFY_SCHEMA = {
         "kind": {"enum": ["fait", "régularité", "évolution", "interprétation", "tension", "hypothèse"]},
         "connects": {"type": "array", "items": {"type": "object", "properties": {
             "m": {"type": "integer"}, "decision": {"enum": ["garder", "affaiblir", "retirer"]},
-            "nature": {"enum": ["relation factuelle", "association", "régularité", "interprétation", "hypothèse causale"]},
+            "nature": {"enum": ["relation factuelle", "continuité historique", "association", "régularité", "interdépendance", "interprétation", "hypothèse causale"]},
             "basis": {"enum": ["solide", "partielle", "fragile"]}, "why": {"type": "string"}},
             "required": ["m", "decision"]}}},
         "required": ["n", "decision"]}}},
