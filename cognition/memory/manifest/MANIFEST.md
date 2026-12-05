@@ -23,6 +23,9 @@ write door (library or gateway). Privacy classes: `cloud_allowed`, `redacted_clo
   narrows the question; never the whole statement. `memory_view(key="finances")` for the overview.
 - `memory_recall` / `memory_reflect`: synthesised facts / a sourced synthesis.
 - `memory_retain(content)`: record a durable fact, never a secret or a transient log.
+- `memory_correct(said, correction, target)`: Monsieur corrects his memory in the conversation (a fact, a misread event, an
+  attribution, a preference, a relation, a connection, an interpretation, a hypothesis): `said` = his words verbatim
+  (checked), `target` = item:<id>, event:<id> or <view key>#P<n>; nothing erased, dependents reconsidered.
 - `tasks_list(status, thread_id)`, `task_create(goal, entity_id | person, due_at, remind_at, draft, source)`,
   `task_update(task_id, status, progress, result, note)`: the owner's durable tasks; a task follows its thread, not
   the session, and can be resumed from another conversation or door. A draft is kept, never sent.

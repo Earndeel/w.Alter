@@ -13,6 +13,8 @@ correct, sourced answer within a bounded context.
    window); `person_lookup` for a person's full social card; `memory_recall` for synthesised facts; `memory_reflect`
    for an argued synthesis from permitted evidence.
 3. **Write**: `memory_retain` records a durable fact once (`note.recorded`). Never a secret, never a transient log.
+   **Correct**: `memory_correct` applies a correction Monsieur makes in the conversation, with his words verbatim as
+   the guard; the target keeps its history (new version, contested, or amended point) and what rests on it is marked.
    Tasks: `task_create` / `task_update` / `tasks_list`.
 
 ## Organisation
