@@ -1220,6 +1220,8 @@ Réponds en JSON : {{"points": [{{"from": "P2 ou null", "aspect": "...", "text":
   le point P qu'il garde ou révise (null = nouveau) ; un P que tu écrirais encore ainsi se garde tel quel (même texte) ; plusieurs P
   voisins se fondent en un point plus général qui cite ces P dans refs (il reprend leurs preuves, ils disparaissent) ; chaque autre P
   va dans given_up : avec la preuve s'il est démenti ; refs vide et why = « accessoire » s'il est juste mais trop étroit pour figurer ;
+  un P marqué « suite coupée à 300 caractères » est incomplet : réécris-le entier d'après ses preuves (même sens, rien d'inventé),
+  ou abandonne-le si les preuves ne permettent pas de le compléter (why = « coupé, preuves insuffisantes ») ;
 - kind ∈ fait (dit explicitement) | régularité (ce qui revient, plusieurs fois et à des dates différentes) | évolution (ce qui a
   changé, avant → après) | interprétation (ta lecture de plusieurs preuves) | tension (preuves qui se contredisent) | hypothèse ;
 - duration ∈ durable (ce qu'il est, ses règles, ses préférences de fond) | récurrent | tendance (en train de changer) | état (vrai
