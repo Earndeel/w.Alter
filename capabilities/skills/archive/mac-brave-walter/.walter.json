@@ -1,5 +1,8 @@
 {
+ "archived_at": "2026-12-06T04:13:38+00:00",
+ "archived_reason": "not read for 50 days",
  "content_since": "2026-06-02T21:08:46Z",
+ "domain": "web",
  "hermes": {
   "path": "/root/.hermes/skills/devops/mac-brave-walter",
   "sha": "a4e947cf9b6a35993c8a8e5d88218bad72b902e490a3eb487866502728af3ac8",
@@ -8,5 +11,6 @@
  "imported_at": "2026-10-09T17:16:13+00:00",
  "origin": "hermes-agent",
  "owner": "walter",
+ "reserve": true,
  "store_sha": "a4e947cf9b6a35993c8a8e5d88218bad72b902e490a3eb487866502728af3ac8"
 }
