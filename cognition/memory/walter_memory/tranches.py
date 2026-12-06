@@ -299,7 +299,17 @@ def tick() -> dict:
         s = ready(conn)
     if not s:
         return {"status": "nothing_ready"}
+    cfg = investigate.settings()
+    with connection() as conn:      # 06/12/2026 (Monsieur): « un maximum de quatre investigations approfondies par jour » —
+        today = conn.execute("""select count(*) n from system.model_calls where processor = %s       -- slices included
+                                and at > now() - interval '24 hours' and purpose like 'investigate %%(agentic%%'""",
+                             (investigate.PROCESSOR,)).fetchone()["n"]
+    if today >= cfg["per_day"]:
+        return {"status": "day_done", "slice": s["id"], "today": today}
     cap = investigate.capacity()
     if not cap["ok"]:
         return {"status": "waiting_capacity", "slice": s["id"], **cap}
-    return investigate.run_slice(s["id"], account=cap["account"])
+    with investigate._DeepLock() as lk:
+        if not lk.ok:
+            return {"status": "busy", "slice": s["id"]}
+        return investigate.run_slice(s["id"], account=cap["account"])

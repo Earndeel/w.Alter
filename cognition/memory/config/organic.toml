@@ -50,6 +50,9 @@ reconsolidation_universal = "active"
 # stay queued and are taken up on "active"; extraction, linking and views keep running).
 # 04/12/2026 evening (owner's mission « Accélération massive »: no understanding refresh after each small extraction;
 # the Builder (Opus) understands by periods): paused during the historical initialisation, its marks stay queued.
+# 06/12/2026 (Monsieur: « Après mon premier reset ChatGPT, termine l'assimilation historique et prépare la compréhension
+# approfondie restante »): set back to "active" by the Codex reset watch (/user/Lucas/state/llm/codex_reset_watch.py) once
+# the agents' history is read, with the course trigger ([investigation] course) and the bounded routine pace ([understanding]).
 understanding = "paused"
 # history = the owner's whole history beyond the runtimes' window (03/12/2026, mission « Assimilation globale et
 # compréhension cognitive personnelle », owner: « Je valide … la mise en service des améliorations de Memory ») — read
@@ -103,6 +106,16 @@ ceiling = "local_only"
 pace_ceiling = 90
 margin = -20            # Google AI Pro serves neither development nor daily use: up to 20 points ahead of the week's linear pace
 
+[understanding]
+# The routine revision (« actualiser simplement », 06/12/2026, Monsieur: « Aucune route payante de secours », « sur la marge
+# de l'abonnement ChatGPT après votre premier reset ») — the Router's model for memory_extraction on its subscription route
+# only (understanding.routine_route), while the subscription's week is under its linear pace minus `margin` and under
+# `ceiling` %, at most `per_hour` revisions an hour; otherwise the key waits. Order: understanding.ordered.
+subscription = "openai-plus"
+ceiling = 70
+margin = 5
+per_hour = 12
+
 [tranches]
 # The Builder (Opus 5.5 High, his Claude subscription) understands a slice once its shareable messages are read, from the
 # catch-up run, within investigate.capacity (account under its week's pace, five-hour window ≤ session_max, development
@@ -117,6 +130,11 @@ understand = "auto"
 # account's week is below its linear pace minus `margin` and below `ceiling` (quota.background); the development
 # account only while no Claude Code session wrote for `dev_quiet_min` minutes (its five-hour window is development's).
 # Switch: [stages] understanding (investigations follow it).
+# 06/12/2026 (Monsieur: « Activer le déclencheur, basé sur les signaux … un mécanisme permanent »): course = "active" — every
+# queued understanding is weighed (investigate.weigh: code, then Walter Decision signal understanding_course): wait | refresh
+# (routine model, subscription only, [understanding] below) | investigate (one deep reading of the element, per_day = a
+# ceiling, his history slices first). Rollback: "observation" (the earlier thresholds + investigate.consider/sweep).
+course = "active"
 model = "claude-opus-5-5"
 effort = "high"
 accounts = ["anthropic-pro", "anthropic-pro-2"]     # tried in order

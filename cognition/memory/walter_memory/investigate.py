@@ -114,6 +114,7 @@ SCHEMA = {
         "points": {"type": "array", "items": {"type": "object", "properties": {
             "from": {"type": ["string", "null"]}, "aspect": {"type": "string"}, "text": {"type": "string"},
             "detail": {"type": "string"},
+            "about": {"enum": ["personne", "relation"], "description": "lecture d'une personne seulement : qui elle est, ou sa relation avec Monsieur"},
             "kind": {"enum": ["fait", "régularité", "évolution", "interprétation", "tension", "hypothèse"]},
             "duration": {"enum": ["durable", "récurrent", "tendance", "état", "ponctuel", "contextuel"]},
             "refs": _REF,
@@ -130,6 +131,7 @@ SCHEMA = {
             "id": {"type": "string"}, "answer": {"type": "string"}, "refs": _REF}, "required": ["id", "answer", "refs"]}},
         "open_questions": {"type": "array", "items": {"type": "object", "properties": {
             "text": {"type": "string"}, "refs": _REF, "importance": {"type": "integer", "minimum": 1, "maximum": 3},
+            "about": {"enum": ["personne", "relation"]},
             "topics": {"type": "array", "items": {"type": "string"}}}, "required": ["text", "refs"]}},
         "closed_questions": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string", "description": "Q<n>"},
@@ -237,12 +239,24 @@ def brief(key: str, version: int | None = None) -> dict:
     with connection() as conn:
         title = _name(conn, base) + (f" — {aspect}" if aspect else "")
         prev = current(conn, key, version)
-        from .understanding import FACET_QUESTION, OWNER_QUESTION, _name_of
+        from .understanding import BOND_QUESTION, FACET_QUESTION, OWNER_QUESTION, PERSON_QUESTION, _name_of
+        person = use_name == "entity" and base != "owner" and not aspect and "+" not in base and (conn.execute(
+            "select entity_type from core.entities where entity_id = %s", (base,)).fetchone() or {}).get("entity_type") == "person"
         question = FACET_QUESTION.format(aspect=aspect, who=_name_of(base)) if aspect else \
-            OWNER_QUESTION if use_name == "entity" and base == "owner" else USES[use_name].question
+            OWNER_QUESTION if use_name == "entity" and base == "owner" else \
+            PERSON_QUESTION.format(who=title) if person else \
+            BOND_QUESTION.format(who=title) if use_name == "bond" else USES[use_name].question
         lines = [f"Objet de l'enquête : {title} (clé {key})", f"Ce qu'il faut en comprendre : {question}"]
-        if base != "owner" and use_name == "entity":
+        if base != "owner" and use_name in ("entity", "bond"):
             lines.append(f"Identifiant d'entité : entity:{base}")
+        pair = None
+        if person:      # 06/12/2026 (Monsieur): one reading enriches the person and the relation, without two readings
+            pair = f"bond:{base}"
+            bprev = current(conn, pair)
+            lines.append(f"\nCette même enquête tient aussi à jour la RELATION entre Monsieur et {title} (clé {pair}) : "
+                         f"{BOND_QUESTION.format(who=title)}. Chaque point dit about = « personne » (qui elle est) ou « relation » "
+                         "(le lien avec Monsieur) ; une question aussi. Ce qu'une personne est n'est pas la manière dont elle interagit "
+                         "avec Monsieur ; l'ancienneté, la fréquence des échanges et l'importance relationnelle sont trois choses distinctes.")
         if prev:
             lines.append(f"\nCompréhension actuelle (version {prev['version']} du {prev['at']:%d/%m/%Y}, écrite par "
                          f"{'le Builder' if prev.get('by') == 'builder' else 'la compréhension courante'}, {prev['evidence']} preuves lues) :")
@@ -256,6 +270,22 @@ def brief(key: str, version: int | None = None) -> dict:
             lines.append(f"Dernière enquête approfondie : {inv['at'][:10] + ' (' + inv.get('model', '') + ')' if inv else 'aucune'}")
         else:
             lines.append("\nAucune compréhension enregistrée pour l'instant.")
+        gmap, qmap = [], []
+        if pair:        # the relation's points and questions follow, numbered after the person's (one numbering)
+            gmap = [(key, i, p) for i, p in enumerate((prev or {}).get("points") or [], 1)]
+            qmap = [(key, i, q) for i, q in enumerate((prev or {}).get("open_questions") or [], 1)]
+            if bprev and bprev["points"]:
+                lines.append(f"\nCompréhension actuelle de la relation ({pair}, version {bprev['version']} du {bprev['at']:%d/%m/%Y}) :")
+                for i, p in enumerate(bprev["points"], 1):
+                    gmap.append((pair, i, p))
+                    proofs = [f"derived:{x}" for x in (p.get("items") or [])[:6]] + [f"event:{x}" for x in (p.get("events") or [])[:2]]
+                    lines.append(f"P{len(gmap)} [{p.get('kind')}, relation] {p['text']}" + (f" — {p['detail'][:400]}" if p.get("detail") else "")
+                                 + (f" (preuves : {', '.join(proofs)})" if proofs else ""))
+                for i, q in enumerate(bprev["open_questions"], 1):
+                    qmap.append((pair, i, q))
+                    lines.append(f"Q{len(qmap)} [question ouverte, relation] {q}")
+            else:
+                lines.append(f"\nAucune compréhension de la relation ({pair}) pour l'instant.")
         land = _landscape(conn, target, readable)
         if land:
             lines += ["\nPaysage de ce que Memory sait (comptes seulement) :", *[f"- {x}" for x in land]]
@@ -264,7 +294,8 @@ def brief(key: str, version: int | None = None) -> dict:
         if rel:
             lines += ["\nAutres vues liées (memory_view) :", *[f"- {x}" for x in rel]]
     cls = privacy.strictest("cloud_allowed", *(["local_only"] if privacy.cloud_ceiling() == "local_only" else []))
-    return {"key": key, "title": title, "text": "\n".join(lines), "prev": prev, "cls": cls}
+    return {"key": key, "title": title, "text": "\n".join(lines), "prev": prev, "cls": cls,
+            **({"pair": pair, "map": gmap, "qmap": qmap} if pair else {})}
 
 
 # ---------------------------------------------------------------- the run: one headless Builder session, read-only
@@ -566,7 +597,32 @@ def verified_store(key: str, answer: dict, b: dict, meta: dict, trace: list[dict
                   "seconds": stats.get("seconds") or 0, "tokens": {**zero, **(stats.get("tokens") or {})}}, b["cls"], stats.get("error"))
     if stats.get("failed"):
         return {"status": "not_verified", "verification": stats}
+    if b.get("pair"):
+        return {**store_pair(key, checked, b, {**meta, "verified": stats}, trace), "verification": stats}
     return {**store_answer(key, checked, b, {**meta, "verified": stats}, trace), "verification": stats}
+
+
+def store_pair(key: str, answer: dict, b: dict, meta: dict, trace: list[dict]) -> dict:
+    """A person's reading → the person's understanding and the relation's (bond:<person>), each in its own numbering, through
+    the same gate (06/12/2026, Monsieur: « Une même investigation Opus doit pouvoir enrichir simultanément la compréhension de
+    la personne et celle de la relation, sans nécessiter deux lectures redondantes »)."""
+    from .understanding import current
+    pair = b["pair"]
+    parts = _split(answer, b, home=lambda x: pair if str((x or {}).get("about") or "") == "relation" else key)
+    if key in parts:     # the reading's gaps and links between entities belong to the person's understanding
+        parts[key].update(gaps=answer.get("gaps") or [], links=answer.get("links") or [])
+    out = {}
+    for k in (key, pair):
+        part = parts.get(k)
+        if not part or not (part["points"] or part["given_up"] or part["open_questions"]):
+            continue
+        with connection() as conn:
+            prev = current(conn, k)
+        bk = {"prev": prev, "title": b["title"] if k == key else f"Monsieur ↔ {b['title']}", "cls": b["cls"]}
+        res = store_answer(k, part, bk, meta, trace, max_points=len((prev or {}).get("points") or []) + len(part["points"]) + 5)
+        out[k] = {x: res.get(x) for x in ("status", "version", "points", "dropped") if x in res}
+    main = out.get(key) or {}
+    return {"status": main.get("status") or ("stored" if out else "no_points"), "stored": out}
 
 
 def direct(key: str, *, engine: str = "opus", account: str | None = None, model: str | None = None,
@@ -960,16 +1016,20 @@ def slice_items_view(q: dict) -> dict:
             "built_at": datetime.now(timezone.utc), "watermark": None, "stale": False, "sources": [], "deeper": [], "at": None}
 
 
-def _split(answer: dict, b: dict) -> dict[str, dict]:
+def _split(answer: dict, b: dict, home=None) -> dict[str, dict]:
     """A verified slice answer → one answer per facet, in each facet's own numbering (P…), proofs kept: a reference to a
-    point of another facet becomes that point's own proofs; a link to it, a link to that facet's view."""
+    point of another facet becomes that point's own proofs; a link to it, a link to that facet's view. `home(point)`: the
+    key a new point goes to (a slice: its aspect's facet; a person's reading: the person or the relation)."""
     gmap = b["map"]
+    custom = home is not None
+    home_of = home or (lambda x: _aspect_key((x or {}).get("aspect")))
     glob = {f"P{g}": (k, i, p) for g, (k, i, p) in enumerate(gmap, 1)}
+    qglob = {f"Q{g}": (k, i) for g, (k, i, _) in enumerate(b.get("qmap") or [], 1)}
     pts = [p for p in answer.get("points") or [] if isinstance(p, dict)]
     home = {}
     for n, p in enumerate(pts, 1):
         src = glob.get(str(p.get("from") or ""))
-        home[n] = src[0] if src else _aspect_key(p.get("aspect"))
+        home[n] = src[0] if src else home_of(p)
     out: dict[str, dict] = {}
     local = {}
     for n in range(1, len(pts) + 1):
@@ -1020,11 +1080,17 @@ def _split(answer: dict, b: dict) -> dict[str, dict]:
     for q in answer.get("open_questions") or []:
         if not isinstance(q, dict) or not str(q.get("text") or "").strip():
             continue
-        key = _aspect_key(q["aspect"]) if q.get("aspect") else biggest
-        key = key if key in out or key in b.get("facets", {}) else biggest
+        key = home_of(q) if custom or q.get("aspect") else biggest
+        key = key if key in out or key in b.get("facets", {}) or custom else biggest
         f = out.setdefault(key, {"points": [], "given_up": [], "open_questions": [], "gaps": [], "method": answer.get("method") or ""})
         text = q["text"] if not q.get("period") or q["period"] in q["text"] else f"{q['text']} (période : {q['period']})"
         f["open_questions"].append({**q, "text": text, "refs": refs_in(key, q.get("refs"))})
+    for field in ("answered", "closed_questions"):      # Q… in each part's own numbering (a person's reading)
+        for a in answer.get(field) or []:
+            src = qglob.get(str((a or {}).get("id") or "")) if isinstance(a, dict) else None
+            if src:
+                f = out.setdefault(src[0], {"points": [], "given_up": [], "open_questions": [], "gaps": [], "method": answer.get("method") or ""})
+                f.setdefault(field, []).append({**a, "id": f"Q{src[1]}", **({"refs": refs_in(src[0], a.get("refs"))} if "refs" in a else {})})
     return out
 
 
@@ -1154,7 +1220,7 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
     with connection() as conn:
         rows = _evidence(conn, _cited(answer), readable)
         targets = _targets(conn, answer, rows)
-    prev_points = (b.get("prev") or {}).get("points") or []
+    prev_points = [p for _, _, p in b["map"]] if b.get("map") else (b.get("prev") or {}).get("points") or []
     blocks = []
     for n, p in enumerate(pts, 1):
         lines = [f"POINT {n} ({p.get('kind')}) : {p.get('text')}"]
@@ -1420,6 +1486,9 @@ def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) 
                 return {"key": key, "course": "skip", "why": "entité fusionnée ou absente"}
             if any(e["status"] != "active" for e in ents):
                 return {"key": key, "course": "skip", "why": "entité inactive"}
+        if base != "owner" and conn.execute("select 1 from core.entities where entity_id = any(%s::uuid[]) and entity_type = any(%s)",
+                                            (base.split("+"), list(U.NO_ROUTINE))).fetchone():
+            return {"key": key, "course": "skip", "why": "logiciel W.Alter : pas de compréhension de routine (sa documentation fait foi)"}
         prev = U.current(conn, key)
         ev, gone = U._gather(conn, use, target, prev)
         s = U.significance(use, ev, prev, gone)
@@ -1456,6 +1525,10 @@ def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) 
         return {**row, "course": "wait", "by": "code", "why": f"poids {weight} < {need}, aucun signal fort"}
     if not strong and tot["novelty"] and not (tot["novelty"].keys() - {"confirme"}):
         return {**row, "course": "wait", "by": "code", "why": "uniquement des confirmations"}
+    if imp.get("type") == "tool" and not any(r.get("epistemic") == "stated_owner" and r.get("w", 1) >= 2 for r in since):
+        # 06/12/2026 (Monsieur): an outside service is kept current only when something of real personal or operational value
+        # arrives — his own decision, commitment or instruction about it; its knowledge stays searchable meanwhile
+        return {**row, "course": "wait", "by": "code", "why": "outil : aucune décision ni consigne de Monsieur à son sujet"}
     if not ask:
         return {**row, "course": "to_decision", "by": "code"}
     state = {"about": (prev or {}).get("title") or U._name_of(base) + (f" — {aspect}" if aspect else ""), "importance": imp,
@@ -1560,6 +1633,77 @@ def observe_course(keys: list[str] | None = None, *, max_calls: int = 300, decid
     return {"keys": len(keys), "decision_calls": calls, "courses": dict(out), "deep_plan": plan, "log": str(log_path)}
 
 
+# ---------------------------------------------------------------- the course, ACTIVE (Monsieur, 06/12/2026)
+# « Je valide le déclencheur … un mécanisme permanent d'évolution cognitive, et non une opération ponctuelle » — switch
+# [investigation] course = "active" (rollback: "observation"). understanding.understand() asks weigh() for every queued key:
+# wait → nothing (weighed again only on significant new evidence), refresh → the routine model on its subscription only
+# (never over an Opus reading), investigate → one deep reading of the element queued here (the owner's while his history
+# slices remain: those slices ARE his deep reading). run_due() takes them within per_day (a ceiling) and capacity.
+def course_active() -> bool:
+    return str(settings().get("course") or "observation") == "active"
+
+
+def course_last(key: str) -> dict | None:
+    return _course_state().get(key)
+
+
+def course_record(key: str, r: dict) -> None:
+    """This key's last outcome (what a later « wait » is weighed against), written atomically under a lock."""
+    import fcntl
+    if r.get("course") not in ("wait", "refresh", "investigate") or not r.get("seen"):
+        return
+    d = _course_dir()
+    with open(d / "state.lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        st = _course_state()
+        st[key] = {"course": r["course"], "seen": r["seen"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                   **({"why": r["why"]} if r.get("why") else {})}
+        tmp = d / "state.json.tmp"
+        tmp.write_text(json.dumps(st, ensure_ascii=False))
+        os.chmod(tmp, 0o600)
+        tmp.replace(d / "state.json")
+
+
+def owner_slices_left() -> list[str]:
+    from . import tranches
+    with connection() as conn:
+        return [x["id"] for x in tranches.state(conn).get("slices") or [] if not x.get("understood")]
+
+
+def queue_deep(key: str, r: dict | None = None) -> dict:
+    """One deep reading of the element `key` belongs to (its facets and its relation with Monsieur go with it: the reading
+    writes them). Monsieur's own: his history slices first (« Préserve la priorité de la finalisation historique de ma
+    personne ») — while slices remain, they are his deep reading and nothing else is queued for him."""
+    from . import processing
+    from . import understanding as U
+    use_name, target = U.split(key)
+    base = U.facet(target)[0]
+    if base == "owner":
+        left = owner_slices_left()
+        if left:
+            return {"status": "to_history", "slices_left": len(left)}
+    element = f"relation:{base}" if "+" in base else f"entity:{base}"
+    with connection() as conn:
+        processing.mark(conn, PROCESSOR, element, reason=f"course {use_name}"[:60], settle=600)
+    return {"status": "queued", "element": element}
+
+
+class _DeepLock:
+    """One deep reading at a time, whoever starts it (the catch-up's slices, the investigation timer)."""
+    def __enter__(self):
+        import fcntl
+        self.f = open(_course_dir() / "deep.lock", "a")
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.ok = True
+        except OSError:
+            self.ok = False
+        return self
+
+    def __exit__(self, *a):
+        self.f.close()
+
+
 def _dev_busy(minutes: int) -> bool:
     """A development session (Claude Code) wrote in the last `minutes`: the shared account's five-hour window is its own."""
     with connection() as conn:
@@ -1599,26 +1743,46 @@ def run_due(*, dry: bool = False) -> dict:
     if organic.paused("understanding"):
         return {"status": "paused"}
     cfg = settings()
-    try:
-        sweep()
-    except Exception as e:  # noqa: BLE001 — weighing new candidates never blocks what is already queued
-        log.warning("investigation sweep: %s", e)
+    active = course_active()
+    if not active:      # the observation mode keeps the earlier sweep (code thresholds, then Decision)
+        try:
+            sweep()
+        except Exception as e:  # noqa: BLE001 — weighing new candidates never blocks what is already queued
+            log.warning("investigation sweep: %s", e)
     rows = processing.due(PROCESSOR, limit=50)
-    if not rows:
+    left = owner_slices_left() if active else []
+    if not rows and not left:
         return {"status": "nothing_due"}
     with connection() as conn:
-        today = conn.execute("""select count(*) n from system.model_calls where processor = %s and at > now() - interval '24 hours'
-                                and purpose like 'investigate %%(agentic%%'""", (PROCESSOR,)).fetchone()["n"]
+        calls = conn.execute("""select purpose from system.model_calls where processor = %s and at > now() - interval '24 hours'
+                                and purpose like 'investigate %%(agentic%%'""", (PROCESSOR,)).fetchall()
+    today = len(calls)          # every deep reading counts, his history slices included: per_day is a ceiling, not a goal
     if today >= cfg["per_day"]:
         return {"status": "day_done", "today": today}
     cap = capacity(cfg)
     if not cap["ok"]:
-        return {"status": "waiting_capacity", **cap, "due": len(rows)}
+        return {"status": "waiting_capacity", **cap, "due": len(rows), "slices_left": len(left)}
+    if left:                    # his history first; one other reading a day at most until it is finished
+        from . import tranches
+        with connection() as conn:
+            ready = tranches.ready(conn)
+        if ready:
+            if dry:
+                return {"status": "dry", "slice": ready["id"], "account": cap["account"]}
+            return tranches.tick()          # its own lock, ceiling and capacity
+        if sum(not c["purpose"].startswith("investigate tranche") for c in calls) >= 1:
+            return {"status": "owner_history_first", "slices_left": len(left), "due": len(rows)}
+        rows = [r for r in rows if not r["key"].startswith("entity:owner")]
+        if not rows:
+            return {"status": "waiting_history", "slices_left": len(left)}
     row = sorted(rows, key=lambda r: (not r["key"].startswith("entity:owner"), r["dirty_since"]))[0]
     if dry:
         return {"status": "dry", "key": row["key"], "account": cap["account"]}
     try:
-        res = run(row["key"], account=cap["account"])
+        with _DeepLock() as lk:
+            if not lk.ok:
+                return {"status": "busy"}
+            res = run(row["key"], account=cap["account"])
     except Exception as e:  # noqa: BLE001
         processing.failed(row, e)
         return {"status": "failed", "key": row["key"], "error": str(e)[:200]}

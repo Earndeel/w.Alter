@@ -58,8 +58,11 @@ def _strict_privacy_by_default(request, monkeypatch):
             if request.node.get_closest_marker("owner_privacy")
             else {"cloud_context": "cloud_allowed", "pseudonymise": True, "kardex_cloud": "policy"})
     # the owner's pause of the extraction chain (2026-11-14) is a production state: the mechanisms are tested active
+    # the course trigger (06/12/2026) is a production switch too: the routine mechanisms are tested without it, the
+    # trigger's own tests turn it on
     monkeypatch.setattr(organic, "settings", lambda: {**cur, "privacy": mode, "extraction": {"mode": "active"},
-                                                     "stages": {}})
+                                                     "stages": {}, "investigation": {**(cur.get("investigation") or {}),
+                                                                                    "course": "observation"}})
 
 
 def pytest_configure(config):

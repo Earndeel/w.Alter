@@ -892,8 +892,8 @@ def _entity_evidence(conn, target: str, readable: list[str]) -> list[dict]:
     out += _older(conn, where, args, readable)
     e = conn.execute("select entity_type from core.entities where entity_id = any(%s::uuid[])", (target.split("+"),)).fetchone() \
         if "+" not in target else None          # raw messages and visits belong to one entity, not to a relation
-    if e and e["entity_type"] == "person":
-        out += _exchanges(conn, target, readable) + _messages(conn, target, readable)
+    if e and e["entity_type"] == "person":     # what they write is evidence of who they are; the measured exchanges are the bond's
+        out += _messages(conn, target, readable)
     if e and e["entity_type"] == "place":
         out += _rows(conn, "derived_by = 'flows.visits' and attributes->>'place_id' = %(p)s", {"p": target}, 20, readable)
     return out
@@ -985,6 +985,19 @@ def _relation_evidence(conn, target: str, readable: list[str]) -> list[dict]:
     return out
 
 
+BOND_ABOUT = (f"({DECISIVE} or kind in ('commitment', 'decision', 'goal') or attributes->>'domain' = 'relation' "
+              "or attributes->>'act' in ('action', 'proposal'))")
+
+
+def _bond_evidence(conn, target: str, readable: list[str]) -> list[dict]:
+    """The relation between Monsieur and one person (06/12/2026, Monsieur: « Ne confonds pas ce qu'une personne est avec la
+    manière dont elle interagit avec moi »): the exchanges measured by code, the messages between them, and what is known of
+    the person that bears on the bond — what Monsieur says, commitments, decisions, plans, shared actions, the relation domain."""
+    where, args = _of(target)
+    out = _rows(conn, f"derived_by = 'l3.extract' and {where} and {BOND_ABOUT}", args, ITEMS, readable)
+    return out + _exchanges(conn, target, readable) + _messages(conn, target, readable)
+
+
 TROUBLE = r"(?i)\m(panne|échec|échou|erreur|bloqu|problème|cassé|lent(e|eur)|incident|ne (marche|fonctionne) pas|impossible|perdu)"
 
 
@@ -1052,6 +1065,8 @@ USES: dict[str, Use] = {
                   "répondre à ce sujet", _entity_evidence, links=True),
     "relation": Use("relation", "relations", "long", "ce qui lie ces deux entités : nature du lien, qui fait quoi pour qui, où en est "
                     "ce qu'elles ont en commun, ce qui l'a fait évoluer", _relation_evidence, first=3, worth=6),
+    # 06/12/2026 (Monsieur: « Chaque relation doit disposer de sa propre compréhension »): Monsieur ↔ one person, key bond:<person>
+    "bond": Use("relation", "relations", "long", "", _bond_evidence, first=3, worth=6),
     "preference": Use("preference", "profile", "stable", "ce que Monsieur préfère ou refuse, dans quel domaine et jusqu'où cela vaut ; "
                       "ce qui a changé ; ce qui se contredit", _selected("epistemic = 'stated_owner' and (kind = 'preference' "
                       "or attributes->>'act' in ('preference', 'opinion'))", older=f"kind = 'preference' or {_noted('preference_update', 'evolving_preference', 'boundary', 'stable_preference')}")),
@@ -1079,7 +1094,20 @@ OWNER_QUESTION = ("qui est Monsieur lui-même, d'après tout ce qui est dit de l
                   "aucune n'est imposée")
 OWNER_TITLES = {"preference": "Ses préférences", "habit": "Ses habitudes", "behaviour": "Sa façon de travailler et de décider",
                 "objective": "Ses objectifs", "decision": "Ses décisions", "problem": "Les difficultés en cours"}
-OWNER_USES = tuple(u for u in USES if u not in ("entity", "relation"))
+OWNER_USES = tuple(u for u in USES if u not in ("entity", "relation", "bond"))
+PERSON_QUESTION = ("qui est {who} elle-même ou lui-même, d'après les preuves : sa vie, ses rôles, sa situation, ses projets, ce qui "
+                   "compte pour elle ou lui, ses évolutions, ce qui est en attente de son côté, ce qui reste incertain ; PAS sa relation "
+                   "avec Monsieur (origine, histoire, échanges, ce qui compte entre eux : c'est une compréhension à part) ; distingue ce "
+                   "que la personne déclare, ce qui est observé, ce que Monsieur en perçoit et ce que Walter en déduit")
+BOND_QUESTION = ("la relation entre Monsieur et {who} — pas qui est cette personne (compréhension à part) : son origine, son histoire "
+                 "et ses phases, les expériences partagées, les engagements pris de part et d'autre (tenus, en attente), les préférences "
+                 "de communication observées, les intérêts et les projets communs, ses évolutions et ce qui reste incertain, ce qui "
+                 "aide à préparer le prochain échange ; l'ancienneté, la fréquence des échanges et l'importance de la relation sont "
+                 "trois choses différentes ; distingue les déclarations, les observations, les perceptions de Monsieur et les "
+                 "interprétations de Walter")
+# 06/12/2026 (Monsieur: « ne plus faire de compréhension cognitive de routine sur les composants internes de W.Alter »): their
+# reference is their documentation; their knowledge stays searchable, no understanding is marked for them
+NO_ROUTINE = ("component", "agent")
 VIEW_KIND = {"person": ("person", "relations"), "group": ("group", "relations"), "place": ("place", "activities"),
              "topic": ("subject", "projects"), "organization": ("organization", "relations"), "service": ("service", "projects"), "tool": ("service", "projects")}
 FACET_QUESTION = ("ce que les preuves montrent de {who} sous l'aspect « {aspect} », en profondeur : les faits et leur chronologie, ce "
@@ -1376,6 +1404,11 @@ def merged_key(key: str) -> str:
 def mark(conn, keys: list[str], *, reason: str = "knowledge", settle: float = SETTLE_S, max_wait: float = MAX_WAIT_S) -> int:
     from . import processing
     keys = [merged_key(k) for k in keys]
+    ids = sorted({i for k in keys for i in facet(k.partition(":")[2])[0].split("+") if len(i) == 36})
+    types = {r["id"]: r["t"] for r in conn.execute("select entity_id::text id, entity_type t from core.entities where entity_id = any(%s::uuid[])",
+                                                   (ids,))} if ids else {}
+    keys = [k for k in keys if not any(types.get(i) in NO_ROUTINE for i in facet(k.partition(":")[2])[0].split("+"))
+            and not (k.startswith("bond:") and types.get(facet(k[5:])[0]) != "person")]
     for k in dict.fromkeys(keys):
         split(k)
         processing.mark(conn, PROCESSOR, k, reason=reason, settle=settle, max_wait=max_wait)
@@ -1392,6 +1425,12 @@ def mark_learned(entity_ids: list[str], item_ids: list[str]) -> int:
                                                 and status = 'active'""", (list(entity_ids),))
                if r["id"] != me]
         keys = [f"entity:{i}" for i in ids]
+        if ids:     # what bears on the bond with a person (his words, commitments, decisions, plans…) → that relation too
+            keys += [f"bond:{r['id']}" for r in conn.execute(f"""
+                select distinct x.s::text id from (select unnest(subject_entity_ids) s from core.derived_items
+                                                   where item_id = any(%s::uuid[]) and {BOND_ABOUT}) x
+                join core.entities e on e.entity_id = x.s where e.entity_type = 'person' and x.s = any(%s::uuid[])""",
+                (list(item_ids), ids))]
         for r in conn.execute("""select distinct kind, epistemic, attributes->>'act' act, content ~ %s trouble from core.derived_items
                                  where item_id = any(%s::uuid[]) and kind <> 'summary'""", (TROUBLE, list(item_ids))).fetchall():
             own = r["epistemic"] == "stated_owner"
@@ -1419,16 +1458,84 @@ def mark_changed(conn, item_id: str) -> int:
 
 
 def mark_lived(conn, kind: str, thread: str | None = None) -> int:
-    """What is lived and not said: a stay, a working session, an exchange → the habits; a direct exchange → the person."""
+    """What is lived and not said: a stay, a working session, an exchange → the habits; a direct exchange → the relation with
+    the person (06/12/2026: the exchange is the bond's evidence; who the person is moves with what is learnt of them)."""
     n = mark(conn, ["habit:owner"], reason=kind, settle=24 * 3600, max_wait=7 * 24 * 3600)
     if kind == "conversation" and thread:
-        n += mark(conn, [f"entity:{r['id']}" for r in conn.execute("""
+        n += mark(conn, [f"bond:{r['id']}" for r in conn.execute("""
             select distinct e.entity_id::text id from core.events ev join core.identity_links l on l.identity_id = ev.actor_identity_id
               and l.status = 'confirmed' join core.entities e on e.entity_id = l.entity_id
             where ev.thread_id = %s and ev.event_type = 'message.received' and e.entity_type = 'person' and e.status = 'active'
               and not coalesce((e.attributes->>'is_self')::boolean, false)""", (thread,))],
             reason="exchange", settle=6 * 3600, max_wait=24 * 3600)
     return n
+
+
+def ordered(rows: list[dict]) -> list[dict]:
+    """The due understandings in Monsieur's order (06/12/2026): his own current situation first, then people and relations
+    (family first), then his projects, then the rest, outside tools last; the queue's order within each. (His history is
+    understood by the Builder's slices, not here.)"""
+    ids = sorted({i for r in rows for i in facet(r["key"].partition(":")[2])[0].split("+") if len(i) == 36})
+    if not ids:
+        return list(rows)
+    with connection() as conn:
+        me = _owner_id(conn)
+        info = {r["id"]: r for r in conn.execute("""
+            select e.entity_id::text id, e.entity_type t, e.attributes->'qualification'->>'nature' nature,
+                   exists (select 1 from core.relationships r where r.predicate = 'family_of' and r.status = 'derived'
+                             and ((r.subject_id = e.entity_id and r.object_id = %s) or (r.object_id = e.entity_id and r.subject_id = %s))) family
+            from core.entities e where e.entity_id = any(%s::uuid[])""", (me, me, ids))}
+
+    def rank(r):
+        use, _, target = r["key"].partition(":")
+        base = facet(target)[0]
+        if base == "owner":
+            return (0, 0)
+        e = [info.get(i) or {} for i in base.split("+")]
+        if use == "bond" or any(x.get("t") == "person" for x in e):
+            return (2, 0 if any(x.get("family") for x in e) else 1)
+        if any(x.get("t") == "project" or x.get("nature") == "project" for x in e):
+            return (3, 0)
+        return (5, 0) if any(x.get("t") == "tool" for x in e) else (4, 0)
+    return sorted(rows, key=rank)          # stable: the queue's own order within a rank
+
+
+_ROUTE: dict = {}
+
+
+def routine_route() -> dict:
+    """The routine understanding's model on its subscription only (06/12/2026, Monsieur: « Aucune route payante de secours »):
+    the Router's choice for the poste memory_extraction, called as an exact `model@provider` on its subscription route, so the
+    gateway never falls back on a paid route; within the background pace of [understanding] (the subscription's slack, never
+    development's or daily use's) and at most `per_hour` revisions an hour. Otherwise the key waits (quota.Waiting)."""
+    import subprocess
+    from . import organic, quota
+    cfg = {"subscription": "openai-plus", "ceiling": 70, "margin": 5, "per_hour": 12, **(organic.settings().get("understanding") or {})}
+    now = datetime.now(timezone.utc)
+    if not _ROUTE or now.timestamp() - _ROUTE.get("t", 0) > 3600:
+        try:
+            d = json.loads(subprocess.run(["walter-router", "route", "memory_extraction"], capture_output=True, text=True,
+                                          timeout=60).stdout)
+            sub = next((e for e in d.get("execution") or [] if e.get("access") == "subscription"), None)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            d, sub = {}, None
+        _ROUTE.clear()
+        _ROUTE.update(t=now.timestamp(), model=f"{d['model_id']}@{sub['provider']}" if sub and d.get("model_id") else None,
+                      effort=(sub or {}).get("reasoning"))
+    if not _ROUTE.get("model"):
+        _ROUTE.clear()
+        raise quota.Waiting({"reason": "aucune route sur abonnement pour la compréhension courante", "until": (now + timedelta(hours=1)).isoformat()})
+    g = quota.background({"subscription": cfg["subscription"], "ceiling": cfg["ceiling"], "margin": cfg["margin"]})
+    if not g["ok"]:
+        raise quota.Waiting({"reason": g.get("reason") or "abonnement au-delà du rythme de fond",
+                             "until": (now + timedelta(minutes=30)).isoformat()})
+    with connection() as conn:
+        n = conn.execute("""select count(*) n from system.model_calls where processor = %s and purpose like 'understand %%'
+                            and at > now() - interval '1 hour'""", (PROCESSOR,)).fetchone()["n"]
+    if n >= int(cfg["per_hour"]):
+        raise quota.Waiting({"reason": f"{n} révisions dans l'heure (rythme borné : {cfg['per_hour']})",
+                             "until": (now + timedelta(minutes=15)).isoformat()})
+    return {"model": _ROUTE["model"], **({"reasoning_effort": _ROUTE["effort"]} if _ROUTE.get("effort") else {})}
 
 
 def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: str = "recurring", tag: str | None = None,
@@ -1448,16 +1555,39 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
                 return {"status": "missing"}
             if not force and any(r["status"] != "active" for r in rows):
                 return {"status": "latent"}
-        title = _name(conn, base) + (f" — {aspect}" if aspect else "")
+        etype = rows[0]["entity_type"] if base != "owner" and "+" not in base else None
+        title = (f"Monsieur ↔ {_name(conn, base)}" if use_name == "bond" else _name(conn, base)) + (f" — {aspect}" if aspect else "")
         prev = current(conn, key)
         ev, gone = _gather(conn, use, target, prev)
         ents = _others(conn, ev, base) if use.links and base != "owner" and not aspect else []
     s = significance(use, ev, prev, gone)
     solid = int(sum(1 if r["ref"] == "derived" else r["w"] for r in ev if not r.get("clue")))
-    if not (s["due"] or force or s.get("ask")) or solid < min(use.first, 3):
+    investigated = bool(prev and prev.get("investigated"))
+    course = None
+    if not force and not dry_run:
+        from . import investigate
+        if investigate.course_active():
+            # 06/12/2026 (Monsieur: « Je valide le déclencheur … un mécanisme permanent d'évolution cognitive »): what the new
+            # evidence calls for — wait | refresh | investigate — decided once per state (code, then Walter Decision); a wait
+            # is weighed again only when significant evidence arrives after it
+            course = investigate.weigh(key, decide=decide, last=investigate.course_last(key))
+            investigate.course_record(key, course)
+            c = course["course"]
+            if c == "skip":
+                return {"status": "latent", "course": c, "why": course.get("why")}
+            if c == "wait" or (c == "refresh" and investigated):
+                # an Opus reading is never revised by the routine model: its new evidence stays searchable and counts for its
+                # next deep reading; a wait leaves the element as it is understood
+                return {"status": "waiting" if c == "wait" else "awaits_deep_reading", "course": c, "why": course.get("why"),
+                        "by": course.get("by")}
+            if c == "investigate":
+                q = investigate.queue_deep(key, course)
+                return {**q, "status": "to_deep", "deep": q.get("status"), "course": c}
+            if solid < min(use.first, 3):
+                return {"status": "not_due", "course": c, **s}
+    if course is None and (not (s["due"] or force or s.get("ask")) or solid < min(use.first, 3)):
         return {"status": "not_due", **s}
     rewrite = _rewrite(prev, ev)
-    investigated = bool(prev and prev.get("investigated"))
     if investigated and not force:   # owner 05/12/2026 « évite que Sol réanalyse le travail d'Opus »: what the Builder
         if dry_run:                  # investigated is reconsidered by the Builder (investigate.consider weighs it), never by the
             return {"status": "to_builder", **s}     # routine model; the new evidence keeps counting until then
@@ -1474,7 +1604,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
     if dry_run:
         return {"status": "dry_run", "tokens_in": _tokens(PROMPT + text), "evidence": len(ev), "rewrite": rewrite, **s}
     seen = max((r["seen"] for r in ev), default=None)
-    if prev and not force and not prev.get("unproven"):
+    if prev and not force and not prev.get("unproven") and course is None:     # the course already said « refresh »
         verdict = _worth(key, use, title, prev, ev, gone, cls, budget, decide or llm.decide, only_questions=not s["due"])
         if verdict != "deepen" and not s["due"]:      # no question answered: what arrived keeps its weight for the next look
             with connection() as conn:
@@ -1489,12 +1619,15 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
             return {"status": "put_off", "verdict": verdict, **s}
     def ask(more: bool):
         question = FACET_QUESTION.format(aspect=aspect, who=_name_of(base)) if aspect else \
-            OWNER_QUESTION if use_name == "entity" and target == "owner" else use.question
+            OWNER_QUESTION if use_name == "entity" and target == "owner" else \
+            BOND_QUESTION.format(who=_name_of(base)) if use_name == "bond" else \
+            PERSON_QUESTION.format(who=_name_of(base)) if use_name == "entity" and etype == "person" else use.question
         system = PROMPT.format(question=question, room=_room(ev), more_form=MORE_FORM if more else "",
                                more_rule=MORE_RULE if more else "", links_form=LINKS_FORM if ents else "", links_rule=LINKS_RULE if ents else "")
 
         def call():
-            out = (chat or llm.chat)([{"role": "system", "content": system}, {"role": "user", "content": text}], poste="memory_extraction",
+            route = {"poste": "memory_extraction"} if chat else routine_route()   # never a paid fallback (06/12/2026)
+            out = (chat or llm.chat)([{"role": "system", "content": system}, {"role": "user", "content": text}], **route,
                                      processor=PROCESSOR, privacy_class=cls, budget=budget, purpose=f"understand {use_name}",
                                      response_format={"type": "json_object"}, max_tokens=9000, timeout=400)
             raw = re.sub(r"^```(json)?|```$", "", (out.get("content") or "").strip())
