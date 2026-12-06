@@ -1446,7 +1446,7 @@ def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) 
     solid = int(sum(1 if r["ref"] == "derived" else r["w"] for r in ev if not r.get("clue")))
     row = {"key": key, "use": use_name, "type": imp.get("type") or ("owner" if base == "owner" else None), "exists": bool(prev),
            "deep_reading": (inv.get("at") or "")[:10] or None, "new": len(fresh), "since_last": len(since), "weight": weight,
-           "need": need, "gone": gone, "strong": strong, "situations": tot["situations"], "novelty": tot["novelty"],
+           "need": need, "gone": gone, "strong": strong, "importance": imp, "situations": tot["situations"], "novelty": tot["novelty"],
            "seen": seen.isoformat() if seen else None}
     if not since and not gone:
         return {**row, "course": "wait", "by": "code", "why": "rien de nouveau" + (" depuis la dernière attente" if waited else "")}
@@ -1484,7 +1484,41 @@ def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) 
     choice = max(pr, key=pr.get) if pr else got.get("choice") or "wait"         # the most likely course; a deep reading
     if choice == "investigate" and (pr.get("investigate") or 0) < 0.5:         # only when Decision is clearly for it
         choice = "refresh" if (pr.get("refresh") or 0) >= (pr.get("wait") or 0) else "wait"
-    return {**row, "course": choice, "by": "decision", "decision": got, "reused": reused, "state_chars": len(json.dumps(state, ensure_ascii=False))}
+    why = None
+    if choice == "investigate" and not strong:                                  # one important piece can be enough — but one
+        choice, why = "refresh", "aucun signal fort : la révision courante suffit"     # there must be
+    elif choice == "investigate" and not deep_scope(base, imp):                 # same scope as candidates(): Monsieur, people,
+        choice, why = "refresh", "hors du champ des lectures profondes"          # his own projects (never software, tools…)
+    return {**row, "course": choice, "by": "decision", **({"why": why, "decision_said": "investigate"} if why else {}),
+            "decision": got, "reused": reused, "state_chars": len(json.dumps(state, ensure_ascii=False))}
+
+
+def deep_scope(base: str, imp: dict) -> bool:
+    """What a deep reading may be spent on — the scope of candidates(): Monsieur himself, people, and projects that are
+    his (qualification standing owner/client). W.Alter's own software, tools, places… are kept up to date by the routine
+    revision (their reference is their documentation or their own source)."""
+    return base == "owner" or "+" in base or imp.get("type") == "person" or (
+        imp.get("nature") == "project" and imp.get("standing") in ("owner", "client"))
+
+
+def deep_plan(rows: list[dict], per_day: int | None = None) -> list[dict]:
+    """The « investigate » outcomes as one deep reading per element (its facets and relations go with it: a reading of an
+    element writes them too), most important first — family, then the years it spans, then how many strong signals — the
+    first `per_day` (the subscription's daily capacity) for today, the others later. OBSERVATION: nothing is queued."""
+    from . import understanding as U
+    per_day = settings()["per_day"] if per_day is None else per_day
+    by: dict[str, dict] = {}
+    for r in rows:
+        if r.get("course") != "investigate":
+            continue
+        base = U.facet(U.split(r["key"])[1])[0]
+        g = by.setdefault(base, {"element": "entity:" + base, "keys": [], "strong": set(), "imp": r.get("importance") or {}})
+        g["keys"].append(r["key"])
+        g["strong"] |= set(r.get("strong") or [])
+    order = sorted(by.values(), key=lambda g: (g["element"] != "entity:owner", not g["imp"].get("family"),
+                                               -(g["imp"].get("years_known") or 0), -len(g["strong"])))
+    return [{"element": g["element"], "keys": len(g["keys"]), "strong": sorted(g["strong"]),
+             "when": "aujourd'hui" if i < per_day else "plus tard (capacité)"} for i, g in enumerate(order)]
 
 
 def observe_course(keys: list[str] | None = None, *, max_calls: int = 300, decide=None, ask: bool = True) -> dict:
@@ -1502,7 +1536,7 @@ def observe_course(keys: list[str] | None = None, *, max_calls: int = 300, decid
     st = _course_state()
     d = _course_dir()
     log_path = d / f"observe-{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
-    calls, out = 0, collections.Counter()
+    calls, out, rows = 0, collections.Counter(), []
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as f:
         for k in keys:
@@ -1513,6 +1547,7 @@ def observe_course(keys: list[str] | None = None, *, max_calls: int = 300, decid
             if r.get("by") == "decision" and not r.get("reused"):
                 calls += 1
             out[r["course"]] += 1
+            rows.append(r)
             f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **r}, ensure_ascii=False, default=str) + "\n")
             if r["course"] in ("wait", "refresh", "investigate") and r.get("seen"):
                 st[k] = {"course": r["course"], "seen": r["seen"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -1520,7 +1555,9 @@ def observe_course(keys: list[str] | None = None, *, max_calls: int = 300, decid
     tmp.write_text(json.dumps(st, ensure_ascii=False))
     os.chmod(tmp, 0o600)
     tmp.replace(d / "state.json")
-    return {"keys": len(keys), "decision_calls": calls, "courses": dict(out), "log": str(log_path)}
+    plan = deep_plan(rows)
+    (d / "deep-plan.json").write_text(json.dumps(plan, ensure_ascii=False))
+    return {"keys": len(keys), "decision_calls": calls, "courses": dict(out), "deep_plan": plan, "log": str(log_path)}
 
 
 def _dev_busy(minutes: int) -> bool:

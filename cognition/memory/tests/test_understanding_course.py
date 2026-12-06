@@ -132,3 +132,31 @@ def test_observation_writes_its_log_and_state_and_changes_nothing(tmp_path, monk
         assert c.execute("select count(*) n from views.version").fetchone()["n"] == before
         assert c.execute("select count(*) n from processing.queue where processor = %s", (investigate.PROCESSOR,)).fetchone()["n"] == queued
     assert investigate.observe_course([key], decide=never, max_calls=0)["decision_calls"] == 0     # cap: no Decision at all
+
+
+def test_a_deep_reading_needs_a_strong_signal_and_stays_within_the_scope_of_deep_readings():
+    c = thing("component")                                          # W.Alter software: its reference is its documentation
+    key = understood(c)
+    x = item([c], "Le composant a changé de port")
+    changed(x, "supersede", "replaces")
+    r = investigate.weigh(key, decide=course("investigate"))
+    assert r["course"] == "refresh" and r["decision_said"] == "investigate" and "champ" in r["why"]
+    p = thing("person")
+    key = understood(p)
+    for i in range(12):
+        item([p], f"Nouvelle chose {i}")                             # weight enough, but nothing strong
+    r = investigate.weigh(key, decide=course("investigate"))
+    assert r["strong"] == [] and r["course"] == "refresh" and "signal fort" in r["why"]
+
+
+def test_the_deep_plan_is_one_reading_per_element_most_important_first_within_the_daily_capacity():
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    rows = [{"key": f"entity:{a}/santé", "course": "investigate", "strong": ["contradiction"], "importance": {"years_known": 2}},
+            {"key": f"entity:{a}/travail", "course": "investigate", "strong": ["changement"], "importance": {"years_known": 2}},
+            {"key": f"entity:{b}", "course": "investigate", "strong": ["contradiction"], "importance": {"family": True, "years_known": 1}},
+            {"key": "entity:owner/sport", "course": "investigate", "strong": ["changement"], "importance": {"owner": True}},
+            {"key": f"entity:{a}", "course": "refresh"}]
+    plan = investigate.deep_plan(rows, per_day=2)
+    assert [p["element"] for p in plan] == ["entity:owner", f"entity:{b}", f"entity:{a}"]
+    assert plan[2]["keys"] == 2 and plan[2]["strong"] == ["changement", "contradiction"]
+    assert [p["when"] for p in plan] == ["aujourd'hui", "aujourd'hui", "plus tard (capacité)"]
