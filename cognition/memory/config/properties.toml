@@ -1,0 +1,153 @@
+# Vocabulaire des propriétés d'entités (registre core.entities.attributes.properties, 06/12/2026).
+#
+# Une propriété est une lecture directe de ce que Memory sait déjà : chaque valeur cite sa source (une connaissance
+# et ses messages, le carnet d'adresses, l'arbre généalogique, l'ancienne fiche Kardex…). Ce n'est pas une seconde
+# vérité : la connaissance reste la preuve, la propriété en est l'index lisible.
+#
+# Extensible : ajouter une clé ici suffit (aucun code). Une clé inconnue reçue d'un modèle est gardée sous « x.<clé> »
+# (non normalisée, jamais perdue) jusqu'à ce qu'elle soit ajoutée ici.
+#
+#   label       ce que lit un humain ou un modèle
+#   types       types d'entités concernés (person, place, project, object, organization, group, service, tool…) ; "*" = tous
+#   nature      durable  : vraie une fois pour toutes ; deux valeurs différentes = contradiction signalée, jamais tranchée
+#               state    : vraie jusqu'à ce qu'une plus récente la remplace (l'ancienne reste, datée, dans « passé »)
+#               many     : plusieurs valeurs vraies ensemble (langues, surnoms…)
+#   sensitive   true : jamais transmise à un modèle cloud depuis une fiche (lisible par Monsieur localement)
+#   aliases     autres noms de la clé (modèles, sources)
+
+[naissance]
+label = "date de naissance"
+types = ["person"]
+nature = "durable"
+aliases = ["date_de_naissance", "birth", "born", "birthdate", "date_naissance"]
+
+[anniversaire]
+label = "anniversaire"
+types = ["person"]
+nature = "durable"
+aliases = ["birthday"]
+
+[lieu_naissance]
+label = "lieu de naissance"
+types = ["person"]
+nature = "durable"
+aliases = ["birth_place", "lieu_de_naissance"]
+
+[deces]
+label = "décès"
+types = ["person"]
+nature = "durable"
+aliases = ["died", "death"]
+
+[lieu_deces]
+label = "lieu de décès"
+types = ["person"]
+nature = "durable"
+aliases = ["death_place"]
+
+[sexe]
+label = "sexe"
+types = ["person"]
+nature = "durable"
+aliases = ["sex", "genre"]
+
+[localisation]
+label = "dernière localisation connue"
+types = ["person", "object"]
+nature = "state"
+aliases = ["location", "location_current", "lieu_actuel", "position"]
+
+[residence]
+label = "lieu de vie"
+types = ["person", "organization"]
+nature = "state"
+sensitive = false
+aliases = ["domicile", "ville", "city", "habite", "lieu_de_vie"]
+
+[pays]
+label = "pays"
+types = ["person", "organization", "place"]
+nature = "state"
+aliases = ["country"]
+
+[adresse]
+label = "adresse"
+types = ["person", "place", "organization"]
+nature = "state"
+sensitive = true
+aliases = ["address", "adresse_postale"]
+
+[acces]
+label = "code ou information d'accès (référence au coffre, jamais la valeur)"
+types = ["*"]
+nature = "many"
+sensitive = true
+aliases = ["code_acces", "digicode", "code_entree", "access_code"]
+
+[metier]
+label = "activité professionnelle"
+types = ["person"]
+nature = "state"
+aliases = ["occupation", "job", "profession", "travail", "emploi"]
+
+[employeur]
+label = "employeur ou organisation"
+types = ["person"]
+nature = "state"
+aliases = ["organization", "organisation", "entreprise"]
+
+[langues]
+label = "langues"
+types = ["person"]
+nature = "many"
+aliases = ["languages", "langue"]
+
+[nationalite]
+label = "nationalité"
+types = ["person"]
+nature = "many"
+aliases = ["nationality"]
+
+[surnoms]
+label = "surnoms et autres noms"
+types = ["*"]
+nature = "many"
+aliases = ["nickname", "surnom", "alias"]
+
+[situation]
+label = "situation de couple"
+types = ["person"]
+nature = "state"
+sensitive = true
+aliases = ["relationship_status", "statut_relation"]
+
+[interets]
+label = "centres d'intérêt"
+types = ["person"]
+nature = "many"
+aliases = ["interests", "hobbies", "loisirs"]
+
+[statut]
+label = "état"
+types = ["project", "object", "service", "organization"]
+nature = "state"
+aliases = ["status", "etat"]
+
+[url]
+label = "adresse web"
+types = ["project", "service", "organization", "tool"]
+nature = "many"
+aliases = ["site", "website", "lien"]
+
+[proprietaire]
+label = "à qui c'est"
+types = ["object", "place", "project"]
+nature = "state"
+aliases = ["owner", "possede_par"]
+
+[coordonnees]
+label = "coordonnées GPS"
+types = ["place"]
+nature = "durable"
+sensitive = true
+aliases = ["gps", "latlng"]

@@ -72,6 +72,13 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
             return {"text": "", "sources": [], "parts": {}, "missing": needs, "ms": 0}
         name = e["canonical_name"]
         from .entities import owner_id
+        from . import properties as _props, read_policy
+        props = _props.of(conn, entity_id)
+        cloud = max_privacy != "local_only" and not read_policy._reasoning_full()
+        prop_blocks = {   # 06/12/2026: the property registry (open-ended), and the location as a need of its own
+            "properties": ("Propriétés connues (sourcées, datées)", [(l, None) for l in _props.lines(props, cloud=cloud, past=2)], []),
+            "location": ("Localisation (dernière connue d'abord, puis les précédentes)",
+                         [(l, None) for l in _props.lines(props, cloud=cloud, keys=("localisation", "residence", "pays"), past=6)], [])}
         if entity_id == owner_id(conn):
             text, shown = _owner_view(conn, ref or "", budget, gate=message)
             return {"text": text, "sources": shown, "parts": {"analysis": len(shown)}, "missing": [] if shown else ["analysis"],
@@ -100,6 +107,8 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
                     _add(blocks, order, "analysis", _analysis(conn, entity_id, message if message is not None else ref))
                 elif n == "projects":
                     _add(blocks, order, "projects", _projects(conn, entity_id))
+                elif n == "location":       # a person's properties are in her identity block; her places in depth here
+                    _add(blocks, order, n, prop_blocks[n])
         else:
             _add(blocks, order, "identity", ("Quoi", _thing(conn, entity_id), []))
             for n in needs:
@@ -108,6 +117,10 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
                                                   _thing_state(conn, entity_id), []))
                 elif n == "analysis":
                     _add(blocks, order, "analysis", _analysis(conn, entity_id, message if message is not None else ref))
+                elif n in prop_blocks:
+                    _add(blocks, order, n, prop_blocks[n])
+            if "properties" not in needs and props:      # a thing's identity includes what it is known to be
+                _add(blocks, order, "properties", prop_blocks["properties"])
         from . import resolve
         try:
             desc = resolve.describe(conn, entity_id)
@@ -644,7 +657,8 @@ SCAN = 4000                             # candidates looked at before choosing (
 MORE, MORE_EACH = 2, 12                 # evidence the model may ask for once: requests, pieces each
 MESSAGES_WORTH = 6                      # so many messages weigh as one statement
 CARRIED = 40                            # evidence of the previous points shown again
-MAX_POINTS = 30                         # a ceiling; how many points the evidence can carry is said per object (_room)
+MAX_POINTS = 80                         # a guard against a runaway answer only (06/12/2026, owner: « 40 points / 6 questions ne
+                                        # doivent pas constituer un plafond global ») — depth follows the evidence (_room)
 DEEP = 4                                # an object documented far beyond ITEMS is read up to DEEP × ITEMS (resolution follows data)
 # Aspects in depth (03/12/2026, mission « Assimilation globale et compréhension cognitive personnelle », owner: « pas de taille
 # maximale arbitraire ») — an entity documented beyond one reading is not squeezed into one portrait: each aspect its portrait
@@ -659,6 +673,60 @@ OWNER_OLDER = ("identity", "life_pattern", "location_pattern", "stable_preferenc
                "relationship_pattern", "communication_style", "goal", "boundary")
 REWRITE_MIN = 12                        # new pieces of evidence at least, for a full rewriting
 POINT_KINDS = ("fait", "régularité", "évolution", "interprétation", "tension", "hypothèse")
+# 06/12/2026 (owner, phase 1: « sépare nature, provenance et qualification ») — a point carries three indications, never
+# folded into one: its QUALIFICATION (kind above: how certain and of what form — established fact, regularity, evolution,
+# interpretation, tension, hypothesis), its NATURE (what it is about: a preference, an intention, a decision…) and its
+# PROVENANCE (where the knowledge comes from). Until then the verification knew only the six kinds and turned preferences and
+# intentions into « fait ». A model gives nature and provenance; when it does not, they are read from the point's own
+# knowledge (its acts and who said it), without a model — and the verification never changes either.
+POINT_NATURES = ("fait de vie", "préférence", "intention", "décision", "engagement", "consigne", "valeur", "capacité", "émotion",
+                 "habitude", "relation", "état", "opinion")
+PROVENANCES = ("dit par Monsieur", "dit par un tiers", "observé", "mesuré", "rapporté par un agent", "interprété par Walter")
+_SAID = {"stated_owner": "dit par Monsieur", "stated_third_party": "dit par un tiers", "observed": "observé",
+         "agent_reported": "rapporté par un agent", "inferred": "interprété par Walter"}
+_MEASURED = ("flows.", "finances", "visits", "gps", "social.")
+_ACT_NATURE = {"preference": "préférence", "goal": "intention", "plan": "intention", "decision": "décision",
+               "proposal": "décision", "action": "engagement", "commitment": "engagement", "instruction": "consigne",
+               "constraint": "consigne", "state": "état", "opinion": "opinion", "fact": "fait de vie", "result": "fait de vie",
+               "experience": "fait de vie", "visit": "fait de vie"}
+
+
+def point_meta(conn, points: list[dict]) -> None:
+    """Nature and provenance of points that do not carry them yet, read from their own knowledge (no model). The nature is
+    the act most of its proofs share (half at least, or none is said); the provenances are every kind of source it rests on."""
+    from collections import Counter
+    need = [p for p in points if p.get("items") and (p.get("nature") not in POINT_NATURES or not p.get("provenance"))]
+    ids = sorted({i for p in need for i in p["items"]})
+    if not ids:
+        return
+    rows = {r["id"]: r for r in conn.execute(
+        """select item_id::text id, epistemic, kind, attributes->>'act' act, derived_by from core.derived_items
+           where item_id = any(%s::uuid[])""", (ids,))}
+    for p in need:
+        rs = [rows[i] for i in p["items"] if i in rows]
+        if not rs:
+            continue
+        if not p.get("provenance"):
+            said = Counter("mesuré" if str(r["derived_by"] or "").startswith(_MEASURED) else _SAID.get(r["epistemic"] or "")
+                           for r in rs)
+            said.pop(None, None)
+            if said:
+                p["provenance"] = [k for k, _ in said.most_common()]
+                p["meta_from"] = "connaissances"
+        if p.get("nature") not in POINT_NATURES:
+            acts = Counter(_ACT_NATURE.get(r["act"] or r["kind"] or "") for r in rs)
+            acts.pop(None, None)
+            if acts:
+                top, n = acts.most_common(1)[0]
+                if 2 * n >= len(rs):
+                    p["nature"] = top
+                    p["meta_from"] = "connaissances"
+
+
+def meta_said(p: dict) -> str:
+    """« fait · préférence · dit par Monsieur » — qualification, nature, provenance, each when known."""
+    return " · ".join(x for x in (p.get("kind"), p.get("nature") if p.get("nature") != p.get("kind") else None,
+                                  ", ".join(p.get("provenance") or [])[:80] or None) if x)
 # A connection a point makes (Builder investigations, owner 04/12/2026: « distingue les relations factuelles, les associations,
 # les régularités, les interprétations et les hypothèses causales » ; a link says why it exists, what it explains, how well
 # founded it is, and rests on its own proofs — « une connexion ne doit pas être créée parce qu'elle paraît séduisante »).
@@ -1756,8 +1824,20 @@ def _worth(key, use, title, prev, ev, gone, cls, budget, decide, *, only_questio
     return got["choice"] if (got.get("confidence") or 0) >= MIN_DECIDED else "none" if only_questions else "deepen"
 
 
-def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool = False, *, max_points: int = MAX_POINTS) -> tuple[list[dict], list[dict], int]:
-    """The points whose proofs are real; a previous point neither revised nor given up stays while its proofs hold."""
+LONG = 6000     # a runaway answer only; beyond it the cut is said in the text itself, never silent
+
+
+def _whole(x) -> str:
+    """A text as the model wrote it, whitespace collapsed: no silent cut (the 300-character limit cut 158 points,
+    audit 06/12/2026). Only a runaway text beyond LONG is shortened, and says so."""
+    t = " ".join(str(x or "").split())
+    return t if len(t) <= LONG else t[:LONG] + f" … [coupé à {LONG} caractères]"
+
+
+def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool = False, *, max_points: int | None = None) -> tuple[list[dict], list[dict], int]:
+    """The points whose proofs are real; a previous point neither revised nor given up stays while its proofs hold.
+    max_points None = no ceiling beyond the runaway guard: every verified point and every earlier point still proven stays."""
+    max_points = max_points or MAX_POINTS * 4
     points, dropped, used = [], 0, set()
     for p in data.get("points") or []:
         if not isinstance(p, dict) or not isinstance(p.get("text"), str) or not p["text"].strip():
@@ -1789,16 +1869,18 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
             used.add(src)
         old = refs[src]["point"] if src else None
         kind = p.get("kind") if p.get("kind") in use.kinds else "interprétation"
-        extra = {**({"detail": " ".join(p["detail"].split())[:1200]} if isinstance(p.get("detail"), str) and p["detail"].strip() else {}),
+        nature = p.get("nature") if p.get("nature") in POINT_NATURES else (old or {}).get("nature")
+        prov = [x for x in (p.get("provenance") if isinstance(p.get("provenance"), list) else [p.get("provenance")]) if x in PROVENANCES]
+        extra = {**({"nature": nature} if nature else {}), **({"provenance": prov} if prov else {}),**({"detail": _whole(p["detail"])} if isinstance(p.get("detail"), str) and p["detail"].strip() else {}),
                  **({"duration": p["duration"]} if p.get("duration") in DURATIONS else {}),
                  **({"aspect": " ".join(p["aspect"].split())[:40].lower()} if isinstance(p.get("aspect"), str) and p["aspect"].strip() else {})}
         conns = _connections(p.get("connects"), refs) or ((old or {}).get("connects") if old else None)
         if conns:
             extra["connects"] = conns
-        points.append({"text": " ".join(p["text"].split())[:300], "kind": kind if solid else "hypothèse", **({} if solid else {"clues_only": True}), **extra,
+        points.append({"text": _whole(p["text"]), "kind": kind if solid else "hypothèse", **({} if solid else {"clues_only": True}), **extra,
                        "items": sorted(items), "events": sorted(events_)[:20], "latest": max(dates) if dates else None,
                        "since": (old or {}).get("since") or datetime.now(timezone.utc).date().isoformat(),
-                       "change": "new" if not old else "kept" if old["text"] == " ".join(p["text"].split())[:300] else "revised"})
+                       "change": "new" if not old else "kept" if old["text"] == _whole(p["text"]) else "revised"})
     given_up = []
     for g in data.get("given_up") or []:
         if not isinstance(g, dict) or g.get("id") not in refs or "point" not in refs[g["id"]] or g["id"] in used:
@@ -1806,7 +1888,7 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
         proven = any(isinstance(x, str) and x in refs and "point" not in refs[x] and "question" not in refs[x] for x in g.get("refs") or [])
         if proven or (str(g.get("why") or "").lower().startswith("accessoire") and len(points) >= 3):   # its version keeps it
             used.add(g["id"])
-            given_up.append({"text": refs[g["id"]]["point"]["text"], "why": str(g.get("why") or "")[:200], **({} if proven else {"minor": True})})
+            given_up.append({"text": refs[g["id"]]["point"]["text"], "why": _whole(g.get("why")), **({} if proven else {"minor": True})})
     for k, r in refs.items():
         if "point" in r and k not in used and r["point"].get("items") and len(points) < max_points:
             points.append({**r["point"], "change": "kept"})
@@ -1848,7 +1930,7 @@ def _connections(raw, refs: dict) -> list[dict]:
             continue
         out.append({"to": target["to"], "label": target["label"][:160], "nature": nature,
                     "why": " ".join(str(c["why"]).split())[:400],
-                    **({"explains": " ".join(str(c["explains"]).split())[:300]} if str(c.get("explains") or "").strip() else {}),
+                    **({"explains": _whole(c["explains"])} if str(c.get("explains") or "").strip() else {}),
                     "basis": basis_of(c),
                     "items": sorted(items), "events": sorted(events_)[:10]})
     return out[:6]
@@ -1876,7 +1958,7 @@ def _texts(title, points, qs, n_ev, gaps, by_id, given_up, answered, closed_now,
     head = next((p["text"] for p in points), "")
     index = f"{title} — {head[:160]}"
     overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {n_ev} preuves lues)\n" + "\n".join(
-        f"- " + (f"({p['aspect']}) " if p.get("aspect") else "") + f"{p['text']} [{p['kind']}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
+        f"- " + (f"({p['aspect']}) " if p.get("aspect") else "") + f"{p['text']} [{meta_said(p)}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
         + (f", jusqu'au {p['latest']}" if p.get("latest") else "") + "]"
         + "".join(f"\n    ↔ {c['label']} ({c['nature']}, fondement {c['basis']}) : {c['why']}" + (f" — éclaire : {c['explains']}" if c.get("explains") else "")
                   for c in p.get("connects") or []) for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "") + (
@@ -1927,6 +2009,7 @@ def amend(key: str, change, *, reason: str, decided_by: str = "deterministic:und
                                  from core.derived_items where item_id = any(%s::uuid[])""", (items,)):
             by_id[r["id"]] = {"at": r["at"], "text": r["content"] or "",
                               "who": label(r["epistemic"], r["attributes"] or {}, r["stage"]) or "source non précisée"}
+        point_meta(conn, points)
         index, overview, _, details = _texts(row["title"], points, qs, refs.get("evidence") or 0, refs.get("gaps") or [], by_id,
                                              [], [], [], now)
         synthesis = f"# {row['title']} : ce qui a changé ({now:%d/%m/%Y})\n" + ("\n".join(f"- {n}" for n in notes) or "- rien")
@@ -2024,7 +2107,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     for q in data.get("open_questions") or []:     # a question rests on evidence, like a point: without any, none
         on = [refs[x]["id"] for x in (q.get("refs") or [] if isinstance(q, dict) else []) if isinstance(x, str) and refs.get(x, {}).get("id")]
         if on and isinstance(q.get("text"), str) and q["text"].strip():
-            t = q["text"].strip()[:300]
+            t = _whole(q["text"])
             e = log.setdefault(t, {"status": Q_OPEN, "since": today, "refs": []})
             e["refs"] = sorted(set(e.get("refs") or []) | set(on))[:8]
             if e["status"] != Q_OPEN:                    # asked again after being closed: open again, the closing kept
@@ -2037,7 +2120,7 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
         x = refs.get(a.get("id")) if isinstance(a, dict) and isinstance(a.get("id"), str) else None
         proofs = [r["id"] for r in (refs.get(i) or {} for i in a.get("refs") or [] if isinstance(i, str)) if r.get("id")] if x else []
         if x and "question" in x and proofs:
-            answered.append({"question": x["question"], "answer": str(a.get("answer") or "")[:300], "items": proofs[:6], "at": today})
+            answered.append({"question": x["question"], "answer": _whole(a.get("answer")), "items": proofs[:6], "at": today})
             log.setdefault(x["question"], {"since": today, "refs": []}).update(
                 status="répondue", answer=answered[-1]["answer"], items=proofs[:6], at=today)
     for c in data.get("closed_questions") or []:   # 05/12/2026: a question leaves only by being closed, with its reason
@@ -2047,8 +2130,8 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
         t = x.get("question") or str(c.get("id") or c.get("question") or "").strip()
         if t not in log or log[t]["status"] != Q_OPEN:
             continue
-        into = " ".join(str(c.get("into") or "").split())[:300]
-        log[t].update(status=c["status"], at=today, why=" ".join(str(c.get("why") or "").split())[:300], **({"into": into} if into else {}))
+        into = _whole(c.get("into"))
+        log[t].update(status=c["status"], at=today, why=_whole(c.get("why")), **({"into": into} if into else {}))
         if into and c["status"] in ("reformulée", "fusionnée"):
             e = log.setdefault(into, {"status": Q_OPEN, "since": today, "refs": []})
             e["refs"] = sorted(set(e.get("refs") or []) | set(log[t].get("refs") or []))[:8]
@@ -2061,6 +2144,8 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
     asked = {q: log[q].get("since") or today for q in qs}
     qrefs = {q: log[q].get("refs") or [] for q in qs}
     by_id = {r["id"]: r for r in ev}
+    with connection() as conn:
+        point_meta(conn, points)
     index, overview, synthesis, details = _texts(title, points, qs, len(ev), (extra or {}).get("gaps") or [], by_id, given_up,
                                                  answered, closed_now, now)
     with connection() as conn:

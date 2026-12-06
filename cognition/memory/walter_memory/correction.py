@@ -202,3 +202,61 @@ def correct(said: str, correction: str, *, target: str | None = None, kind: str 
                 out["dependents"] = [*out.get("dependents", []), other]
     out["correction"] = privacy.mask_secrets(correction)
     return out
+
+
+# ───────────────────────── learning while working (Monsieur, 06/12/2026) ─────────────────────────
+# « Walter enregistre ce qu'il découvre dans un original en référençant la preuve, sans attendre qu'on le lui demande. »
+# The engine (and any authorised agent) reads an original — a message, an e-mail, a document section — and finds a
+# durable fact Memory does not hold yet: learn() writes it as knowledge through the same gate as extraction (privacy
+# scrub, properties, history in core.derived_changes, revert by tag), with the original events as its proof. Its
+# reconciliation is the extraction's: the same deterministic rule first (same statement already known → a
+# confirmation, no second copy), else a new statement whose later conflicts the reconciliation pass settles.
+LEARN_KINDS = ("fact", "preference", "commitment", "decision", "goal", "constraint")
+
+
+def learn(statement: str, proof: list[str], *, kind: str = "fact", caller: str = "walter", note: str = "") -> dict:
+    """A durable fact found in an original → knowledge citing it. `proof` = event ids it was read in (at least one,
+    existing, not retracted); `statement` = one sentence that stands alone (who, what, when). Agent-reported: never
+    presented as the owner's word."""
+    statement = " ".join((statement or "").split())
+    if len(statement) < 12:
+        return {"status": "refused", "why": "une phrase autonome est nécessaire (qui, quoi, quand)"}
+    kind = kind if kind in LEARN_KINDS else "fact"
+    ids = [str(x).removeprefix("event:") for x in proof or [] if str(x).strip()]
+    if not ids:
+        return {"status": "refused", "why": "la preuve est obligatoire : les event_id de l'original lu"}
+    with connection() as conn:
+        rows = conn.execute("""select e.event_id::text id, e.occurred_at, e.privacy_class, e.source, e.thread_id,
+                                      e.event_type, l.entity_id::text actor
+                               from core.events e
+                               left join core.identity_links l on l.identity_id = e.actor_identity_id and l.status = 'confirmed'
+                               where e.event_id = any(%s::uuid[])
+                                 and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                                                 and r.payload->>'target_event_id' = e.event_id::text)""",
+                            (ids,)).fetchall()
+        found = {r["id"] for r in rows}
+        if missing := [i for i in ids if i not in found]:
+            return {"status": "refused", "why": "preuve introuvable ou retirée", "missing": missing}
+        at = max(r["occurred_at"] for r in rows)
+        cls = privacy.strictest(*(r["privacy_class"] or "cloud_allowed" for r in rows))
+        subjects = sorted({r["actor"] for r in rows if r["actor"] and r["event_type"] != "message.sent"})
+        key = f"learn:{hashlib.sha1(('|'.join(sorted(ids)) + '|' + statement).encode()).hexdigest()[:16]}"
+        st = {"kind": kind, "act": kind, "stage": None, "by_owner": False, "text": statement,
+              "epistemic_v": "agent_reported", "at": at}
+        row = {"kind": kind, "content": statement, "status": "derived", "derived_by": knowledge.PROCESSOR,
+               "processor_version": "learn-1", "model": None, "prompt_hash": None, "source_event_ids": sorted(found),
+               "source_refs": {"ref": key, "learned_by": caller},
+               "attributes": {"act": kind, "pipeline": "agent-learn", "learned_by": caller, "epistemic": "agent_reported",
+                              **({"note": note[:300]} if note else {})},
+               "valid_from": at, "confidence": 0.8, "privacy_class": cls, "generation": "g1",
+               "epistemic": "agent_reported", "stage": None, "scope": "durable", "valid_to": None,
+               "subject_entity_ids": subjects}
+        first = rows[0]
+        gate = knowledge.Gate(conn, generation="g1", tag=None, segment=None, where=f"{first['source']}/{first['thread_id']}")
+        cands = knowledge.candidates(conn, {**st, "subject": None}, [], ["g1", "g0"], 6)
+        det = knowledge.deterministic(st, cands) or ("new", None, "needs_reconciliation")
+        target = next((c for c in cands if c["item_id"] == det[1]), None)
+        r = knowledge.apply(gate, st, det[0], target, row=row, key=key, decided_by=f"agent:{caller}", confidence=0.8,
+                            note=det[2])
+    return {"status": "recorded", "op": r.get("op"), "item": r.get("item"), "rule": det[2], "privacy_class": cls,
+            "proof": sorted(found)}

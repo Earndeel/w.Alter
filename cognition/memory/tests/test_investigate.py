@@ -198,7 +198,10 @@ def test_every_point_and_connection_is_read_again_against_its_proofs_before_it_i
         u = understanding.current(c, key)
     assert [(p["text"], p["kind"]) for p in u["points"]] == [("Ils parlent souvent de leur projet commun.", "interprétation"),
                                                               ("Lu trop vite.", "fait")]
-    assert [(x["nature"], x["basis"]) for x in u["points"][0]["connects"]] == [("association", "fragile")]
+    # 06/12/2026: a weakened link keeps its nature unless the verifier names another with its reason (here it does),
+    # and its basis goes down one step; its former reason is kept
+    assert [(x["nature"], x["basis"] in ("partielle", "fragile")) for x in u["points"][0]["connects"]] \
+        == [("relation factuelle", True)]
     assert u["points"][1].get("connects") in (None, [])                       # its target was withdrawn
     assert u["investigated"]["verified"]["connects"]["retirer"] == 1
     monkeypatch.setattr(investigate, "session", lambda *a, **k: {"result": None, "trace": [], "meta": {}, "error": "timeout", "answer": None})

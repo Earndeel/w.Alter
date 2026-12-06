@@ -77,7 +77,8 @@ def test_cloud_card_carries_only_current_disclosable_knowledge():
     eid = _person()
     cloud = social.person_card(eid, "cloud_allowed")
     texts = {c["claim"]: c["confirmed"] for c in cloud["kardex"]["claims"]}
-    assert texts == {"Aime l'escalade": True, "Prépare un marathon": False}
+    # 06/12/2026 (phase 1): an old Kardex claim is never presented as confirmed — it is the old card's, never reviewed
+    assert texts == {"Aime l'escalade": False, "Prépare un marathon": False}
     assert "location_current" not in cloud["kardex"]["contact"]
     assert all(p.endswith("78") and "612345" not in p for a in cloud["accounts"] for p in a["phones"])
     assert cloud["audience"] == "cloud_model"

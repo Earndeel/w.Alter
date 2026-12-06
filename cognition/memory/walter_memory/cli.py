@@ -81,6 +81,9 @@ def main(argv=None) -> None:
     n = sub.add_parser("note", help="record a note.recorded event (a statement an agent was told)")
     n.add_argument("content"); n.add_argument("--source", default="claude"); n.add_argument("--context", default="")
     n.add_argument("--tag", action="append", default=[])
+    le = sub.add_parser("learn", help="record a durable fact an agent read in an original, citing it (correction.learn)")
+    le.add_argument("statement"); le.add_argument("--proof", action="append", required=True, help="event id (repeat)")
+    le.add_argument("--kind", default="fact"); le.add_argument("--caller", default="walter"); le.add_argument("--note", default="")
     co = sub.add_parser("correct", help="apply a correction Monsieur made in a conversation (correction.correct): his words "
                         "verbatim (--said) are checked against his messages; --target item:<id> | event:<id> | <view key>#<P3 or words>")
     co.add_argument("--said", required=True); co.add_argument("--correction", required=True)
@@ -322,6 +325,9 @@ def main(argv=None) -> None:
                                      captured_at=datetime.fromisoformat(a.captured) if a.captured else None,
                                      privacy_class=a.privacy)
             _print({k: row[k] for k in ("id", "created", "kind", "storage_zone", "privacy_class", "storage_key")})
+    elif a.cmd == "learn":
+        from . import correction
+        _print(correction.learn(a.statement, a.proof, kind=a.kind, caller=a.caller, note=a.note))
     elif a.cmd == "correct":
         from . import correction
         _print(correction.correct(a.said, a.correction, target=a.target, kind=a.kind))

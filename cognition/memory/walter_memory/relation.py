@@ -39,6 +39,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
 from . import projection as P
+from . import temporal
 from .db import connection
 
 PREFIXES = ("person:", "personne:", "relation:", "contact:")
@@ -53,9 +54,11 @@ SENSITIVE_TYPE = re.compile(r"(?i)(sex|dating|medical|health|sant|vice|cannabis|
                             r"boundar|personality|self_|astrolog|zodiac|sleep|caregiving|location|localisation|"
                             r"residence|accommodation|housing|living|contact_info|identity|âge|\bage\b|demograph|family|"
                             r"privacy|info_withheld|osint|nationality|origin)")
-WHO_CLAIM = {"person": "dit par la personne", "owner": "dit par Monsieur", "confirmed": "confirmé par Monsieur",
-             "public": "source publique", "inferred": "hypothèse, non vérifiée",
-             "observed": "observé dans les échanges"}
+# the old Kardex (Hermes era, frozen since 16/11/2026) says who said each claim; none was confirmed by Monsieur in
+# Memory: its « active » status is not a confirmation (audit 06/12/2026) — each line says it comes from that card
+WHO_CLAIM = {"person": "ancienne fiche Kardex : dit par la personne", "owner": "ancienne fiche Kardex : dit par Monsieur",
+             "confirmed": "ancienne fiche Kardex : marquée « confirmée » par Hermes, non revue", "public": "ancienne fiche Kardex : source publique",
+             "inferred": "ancienne fiche Kardex : hypothèse de Hermes", "observed": "ancienne fiche Kardex : observé"}
 WHO_ITEM = {"stated_owner": "dit par Monsieur", "stated_third_party": "dit par la personne", "observed": "vérifié par "
             "les données", "agent_reported": "rapporté par W.Alter", "inferred": "hypothèse, non vérifiée"}
 METRICS = {"msgs_per_day": ("messages par jour", "{:.1f}"), "median_reply_them_s": ("délai médian de sa réponse", "s"),
@@ -210,7 +213,7 @@ def _claims(conn, contact_id: int | None, audience: str, at: datetime | None, cl
 
 def _items(conn, eid: str, at: datetime | None, allowed: list[str], cloud: bool) -> dict:
     rows = conn.execute("""select d.item_id::text id, d.kind, d.content, d.status, d.epistemic, d.stage, d.derived_by,
-                                  d.privacy_class, coalesce(d.valid_from, d.created_at) said, d.valid_to, d.created_at,
+                                  d.privacy_class, d.attributes, d.attributes->>'act' act, coalesce(d.valid_from, d.created_at) said, d.valid_to, d.created_at,
                                   d.attributes->>'start' start_at, d.attributes->>'network' network,
                                   (d.attributes->>'messages')::int msgs, (d.attributes->>'owner_messages')::int own,
                                   d.attributes->>'agreed' agreed, d.lineage_id::text lineage,
@@ -221,7 +224,7 @@ def _items(conn, eid: str, at: datetime | None, allowed: list[str], cloud: bool)
                              and d.status in ('derived', 'verified', 'superseded', 'retracted')
                              and (%s::timestamptz is null or d.created_at <= %s)""", (eid, at, at)).fetchall()
     now = at or datetime.now(timezone.utc)
-    out = {"conversations": [], "plans": [], "statements": [], "history": [], "withheld": 0}
+    out = {"conversations": [], "plans": [], "statements": [], "past": [], "history": [], "withheld": 0}
     for r in rows:
         if r["privacy_class"] not in allowed:
             out["withheld"] += 1
@@ -237,10 +240,16 @@ def _items(conn, eid: str, at: datetime | None, allowed: list[str], cloud: bool)
         if cloud and _sensitive(r["content"] or ""):
             out["withheld"] += 1
             continue
+        a = r["attributes"] or {}
+        ph = temporal.phase(kind=r["kind"], act=r["act"], stage=r["stage"], attributes=a, valid_to=r["valid_to"], now=now)
         line = {"id": r["id"], "text": _redact(r["content"], cloud), "kind": r["kind"], "stage": r["stage"],
                 "who": WHO_ITEM.get(r["epistemic"] or "", "?"), "said": r["said"], "recorded": r["created_at"],
-                "start": _ts(r["start_at"]), "agreed": r["agreed"] in ("true", "True", "1")}
-        if gone or expired:
+                "start": _ts(r["start_at"]) or (_ts(a.get("due")) if a.get("due") else None),
+                "agreed": r["agreed"] in ("true", "True", "1"), "date": temporal.date_of(a), "phase": ph,
+                "due": _ts(a.get("due")) if a.get("due") else None}
+        if not (gone or expired) and ph == "past":
+            out["past"].append(line)        # an event or a plan behind its date: true, dated, not the present
+        elif gone or expired:
             out["history"].append({**line, "until": r["changed_at"] or r["valid_to"],
                                    "how": "expiré" if expired and not gone else
                                           "remplacé" if r["status"] == "superseded" else "retiré"})
@@ -290,7 +299,7 @@ def state(key_or_id: str, *, at: datetime | str | None = None, max_privacy: str 
         card = {}
         if e["kardex_contact_id"] is not None:
             fields = read_policy.CONTACT_FIELDS[audience]
-            card = dict(conn.execute(f"select {', '.join(fields)} from kardex.contacts where id = %s",
+            card = dict(conn.execute(f"select {', '.join(fields)}, updated_at as card_updated_at from kardex.contacts where id = %s",
                                      (e["kardex_contact_id"],)).fetchone() or {})
             if cloud:      # free text fields of the card: the same screen as claims
                 card = {k: v for k, v in card.items() if not (isinstance(v, str) and _sensitive(v))}
@@ -337,6 +346,8 @@ def state(key_or_id: str, *, at: datetime | str | None = None, max_privacy: str 
                               "event_date": _date(bd.get("year") or 2000, bd["month"], bd["day"])}]
         claims = _claims(conn, e["kardex_contact_id"], audience, at, cloud)
         items = _items(conn, eid, at, allowed, cloud)
+        from . import properties as _props
+        props = _props.of(conn, eid)
     # Kardex loops/actions/dates have no privacy class: screened like claims for a cloud reader
     hidden = 0
     if cloud:
@@ -359,6 +370,7 @@ def state(key_or_id: str, *, at: datetime | str | None = None, max_privacy: str 
            "deviations": [dict(d) for d in devs], "recent": recent, "contexts": contexts, "follow_up": follow,
            "withheld": claims["withheld"] + items["withheld"] + hidden + contexts["episodes_withheld"],
            "measures_now_only": at is not None,
+           "properties": props, "props_cloud": cloud and not read_policy._reasoning_full(),
            "ms": round((time.perf_counter() - t0) * 1000, 1)}
     return out
 
@@ -374,6 +386,10 @@ def _follow_up(loops, plans, dates, convs, now) -> list[dict]:
         elif due and due <= now + SOON:
             out.append({"why": f"échéance le {P._d(due)}", "text": x["text"], "origin": x["origin"]})
     for p in plans:
+        if p.get("phase") == "due_passed" and p.get("due"):
+            out.append({"why": f"échéance passée le {P._d(p['due'])}, tenu ou non inconnu", "text": p["text"],
+                        "origin": "plan"})
+            continue
         st = p.get("start")
         if not st:
             continue
@@ -398,8 +414,9 @@ def _follow_up(loops, plans, dates, convs, now) -> list[dict]:
 
 # ───────────────────────────── rendering ─────────────────────────────
 FLOOR = {"identity": 2, "relation": 3, "changes": 2, "exchanges": 2, "commitments": 2, "follow_up": 2,
-         "contexts": 1, "rhythm": 2, "history": 1}
-ORDER = ("identity", "relation", "follow_up", "commitments", "changes", "exchanges", "contexts", "rhythm", "history")
+         "contexts": 1, "rhythm": 2, "past": 1, "history": 1}
+ORDER = ("identity", "relation", "follow_up", "commitments", "changes", "exchanges", "contexts", "rhythm", "past",
+         "history")
 
 
 def _id(i: str) -> str:
@@ -408,7 +425,8 @@ def _id(i: str) -> str:
 
 def _l(x: dict, n: int = 110) -> str:
     sens = " · ne pas répéter à un tiers" if x.get("sensitive") else ""
-    return f"- « {P._short(x['text'] or '', n)} » ({P._d(x['said'])} · {x['who']}{sens} · {_id(x['id'])})"
+    on = f"[{x['date']}] " if x.get("date") and x.get("phase") == "past" else ""
+    return f"- {on}« {P._short(x['text'] or '', n)} » ({P._d(x['said'])} · {x['who']}{sens} · {_id(x['id'])})"
 
 
 def _pct(v) -> str:
@@ -427,13 +445,22 @@ def blocks(s: dict) -> dict:
     card = idt["card"]
     il = [(f"- joignable sur : {', '.join(idt['networks']) or 'aucun compte relié'}"
            + ("" if idt["kardex"] else " ; pas de fiche Kardex"), None)]
+    props = s.get("properties") or {}
+    if props:                     # what Memory establishes (properties: sourced, dated) comes before any old card
+        from . import properties as _props
+        il += [(l, None) for l in _props.lines(props, cloud=s.get("props_cloud", True))]
+    # the old card (Hermes era): dated, below Memory — a field Memory now holds a property for is not repeated
+    covered = {"location_current": "localisation", "occupation": "metier", "languages": "langues"}
     fields = [f"{lab} : {card[k]}" for k, lab in (("relationship_type", "relation (fiche)"),
                                                   ("relationship_status", "statut (fiche)"),
                                                   ("occupation", "activité"), ("languages", "langues"),
                                                   ("interests", "intérêts"), ("location_current", "lieu"))
-              if card.get(k)]
+              if card.get(k) and covered.get(k) not in props]
     if fields:
-        il.append((f"- fiche Kardex : {P._short(' ; '.join(str(f) for f in fields), 200)}", None))
+        upd = card.get("card_updated_at")
+        il.append((f"- ancienne fiche Kardex (Hermes, mise à jour le {P._d(upd) if upd else '?'}, jamais revue depuis ; "
+                   f"une information plus récente de Memory l'emporte) : {P._short(' ; '.join(str(f) for f in fields), 200)}",
+                   None))
     book = idt.get("book") or {}
     bits = [f"anniversaire {book['birthday']['day']:02d}/{book['birthday']['month']:02d}"
             + (f" {book['birthday']['year']}" if book["birthday"].get("year") else "")] if book.get("birthday") else []
@@ -536,6 +563,10 @@ def blocks(s: dict) -> dict:
         b["rhythm"] = ("Rythme mesuré", rh, ["- des mesures, cause inconnue : aucune conclusion sur la personne ou la "
                                              "relation"] + (["- mesures actuelles (pas d'historique à la date demandée)"]
                                                             if s.get("measures_now_only") else []))
+    pa = sorted(it.get("past") or [], key=lambda x: -(x.get("due") or x["said"]).timestamp())
+    if pa:
+        b["past"] = ("Événements passés (datés, toujours vrais, pas la situation actuelle)",
+                     [(_l(x, 100), x["id"]) for x in pa], [])
     hi = sorted(cl["history"] + it["history"], key=lambda x: -(x.get("until") or x["said"]).timestamp())
     if hi:
         b["history"] = ("Historique (informations remplacées, conservées)",

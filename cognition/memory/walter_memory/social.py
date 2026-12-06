@@ -49,13 +49,19 @@ single as (   -- single chats and their counterpart entity
     and l.entity_id not in (select entity_id from self_ent)
     and pe.canonical_name !~ '^@[a-z0-9_]*bot:beeper\\.local$'   -- bridge bots (e.g. @whatsappbot) are not the counterpart
   group by e.thread_id having count(distinct l.entity_id) = 1),
-msgs as (
-  select s.other, e.source_account, e.occurred_at, e.event_type = 'message.sent' as me, length(coalesce(e.content,'')) len,
-         lag(e.occurred_at) over w as prev_at, lag(e.event_type = 'message.sent') over w as prev_me
-  from core.events e join single s on s.thread_id = e.thread_id
-  where e.source = 'beeper' and e.event_type in ('message.sent','message.received')
-    and e.occurred_at >= now() - %(win)s::interval
-  window w as (partition by e.thread_id order by e.occurred_at))
+msgs as (    -- one message once: the same chat bridged through two accounts (two Instagram logins) is not two messages
+  select other, source_account, occurred_at, me, len,
+         lag(occurred_at) over w as prev_at, lag(me) over w as prev_me
+  from (select distinct on (coalesce(e.payload->'chat'->>'id', e.thread_id), e.occurred_at, e.event_type,
+                            md5(coalesce(e.content, '')))
+               s.other, coalesce(e.payload->'chat'->>'id', e.thread_id) chat, e.source_account, e.occurred_at,
+               e.event_type = 'message.sent' as me, length(coalesce(e.content, '')) len
+        from core.events e join single s on s.thread_id = e.thread_id
+        where e.source = 'beeper' and e.event_type in ('message.sent','message.received')
+          and e.occurred_at >= now() - %(win)s::interval
+        order by coalesce(e.payload->'chat'->>'id', e.thread_id), e.occurred_at, e.event_type,
+                 md5(coalesce(e.content, '')), e.source_account) d
+  window w as (partition by chat order by occurred_at))
 select other as entity_id, array_agg(distinct source_account) channels, count(*) messages,
        count(*) filter (where me) from_me, count(*) filter (where not me) from_them,
        count(*)::real / greatest(1, extract(epoch from (least(now(), max(occurred_at)) - greatest(min(occurred_at), now() - %(win)s::interval))) / 86400) msgs_per_day,
@@ -91,6 +97,9 @@ def compute_baselines() -> dict:
     return out
 
 
+SUPERSEDED = "superseded:dedupe-2026-12-06"   # deviations measured on doubled Beeper messages (two IG accounts)
+
+
 def detect_deviations(min_baseline_msgs: int = 30) -> int:
     """Compare the last 14 days with the 90-day baseline; record measurable changes only (no cause)."""
     checks = [  # metric, baseline column, threshold test, wording
@@ -117,6 +126,12 @@ def detect_deviations(min_baseline_msgs: int = 30) -> int:
                 if base is None or cur is None or base == 0:
                     continue
                 if test(base, cur):
+                    # a change is recorded when it appears, not again every day while it lasts
+                    if conn.execute("""select 1 from kardex.communication_deviations where entity_id = %s and metric = %s
+                                         and detected_on >= current_date - 14
+                                         and processor_version is distinct from %s""",
+                                    (r["entity_id"], metric, SUPERSEDED)).fetchone():
+                        continue
                     n += conn.execute("""insert into kardex.communication_deviations (entity_id, metric, baseline, current, ratio,
                                              baseline_window, current_window, sample_size, observation, processor_version)
                                          values (%s,%s,%s,%s,%s,'90d','14d',%s,%s,%s) on conflict do nothing""",
@@ -207,7 +222,12 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
             fields = read_policy.CONTACT_FIELDS[shown_as]
             c = conn.execute(f"select {', '.join(fields)} from kardex.contacts where id = %s",
                              (en["kardex_contact_id"],)).fetchone()
-            kardex = {"contact": c, "claims": read_policy.kardex_claims(conn, en["kardex_contact_id"], audience)}
+            upd = conn.execute("select updated_at from kardex.contacts where id = %s", (en["kardex_contact_id"],)).fetchone()
+            # the old Hermes card (frozen since 08/2026): kept, dated, never presented as confirmed (audit 06/12)
+            kardex = {"contact": c, "claims": read_policy.kardex_claims(conn, en["kardex_contact_id"], audience),
+                      "card_updated_at": upd["updated_at"] if upd else None, "legacy": True}
+        from . import properties as _props
+        props = _props.of(conn, entity_id)
         groups = conn.execute("""select g.canonical_name, g.attributes->>'network' network from core.relationships r
                                  join core.entities g on g.entity_id = r.object_id
                                  where r.subject_id = %s and r.predicate = 'member_of' limit 15""", (entity_id,)).fetchall()
@@ -244,7 +264,7 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
     return {"entity": {k: en[k] for k in ("entity_id", "entity_type", "canonical_name", "aliases", "kardex_contact_id")},
             "kin_to_owner": kin,
             "accounts": accounts, "relationship": metrics, "deviations": deviations, "knowledge": knowledge,
-            "kardex": kardex,
+            "kardex": kardex, "properties": props,
             "shared_groups": groups, "conversations": threads, "recent_interactions": recent,
             "media": {m["kind"]: m["n"] for m in media},
             "audience": audience}

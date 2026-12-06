@@ -11,6 +11,8 @@ provenance that is itself readable. Knowledge about people (Kardex) goes through
 """
 from __future__ import annotations
 
+import re
+
 import time
 
 from . import privacy
@@ -191,6 +193,10 @@ def kardex_claim_visible(claim: dict, audience: str, now=None, *, strict: bool =
     return True, None
 
 
+CONJECTURE = re.compile(r"personal|psych|trait|behavio|comportement|attach|emotion|caract|tempérament|temperament|mental",
+                        re.I)
+
+
 def kardex_claims(conn, contact_id: int, audience: str, limit: int = 15) -> list[dict]:
     """Claims about one contact that `audience` may see, best first, each with `confirmed`."""
     rows = conn.execute("""select c.claim, c.claim_type, c.status, c.valid_to, c.mention_policy, c.knowledge_origin,
@@ -205,9 +211,14 @@ def kardex_claims(conn, contact_id: int, audience: str, limit: int = 15) -> list
     for r in rows:
         ok, _ = kardex_claim_visible(r, audience)
         if ok:
+            # the old Hermes card (frozen since 08/2026, audit 06/12/2026): never presented as confirmed; a reading of
+            # someone's personality or behaviour is a conjecture of that era, never a fact
+            conj = bool(CONJECTURE.search(r["claim_type"] or ""))
             out.append({"claim": r["claim"], "mention_policy": r["mention_policy"], "sensitivity": r["sensitivity"],
-                        "knowledge_origin": r["knowledge_origin"],
-                        "confidence": r["confidence"], "confirmed": r["status"] in ("active", "confirmed")})
+                        "knowledge_origin": r["knowledge_origin"], "type": r["claim_type"],
+                        "confidence": r["confidence"], "confirmed": False,
+                        "origin": "ancienne fiche Kardex (Hermes, jamais revue)"
+                                  + (" — conjecture, non vérifiée" if conj else "")})
         if len(out) >= limit:
             break
     return out

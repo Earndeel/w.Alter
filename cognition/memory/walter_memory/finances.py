@@ -132,15 +132,45 @@ def _ids(rows: list[dict]) -> list[str]:
 
 
 def _people(conn) -> dict[str, list[str]]:
-    """folded full name → person entity ids (names of two words or more only)."""
+    """full name, as party() keys it (titles dropped, words in any order) → person entity ids (two words or more)."""
     idx = collections.defaultdict(set)
     for r in conn.execute("""select entity_id::text id, canonical_name, aliases from core.entities
                              where entity_type = 'person' and status = 'active'"""):
         for n in [r["canonical_name"], *(r["aliases"] or [])]:
-            f = fold(n)
+            f = party(n)[0]
             if f and " " in f:
                 idx[f].add(r["id"])
     return {k: sorted(v) for k, v in idx.items()}
+
+
+TITLES = {"m", "mr", "mme", "mle", "mlle", "monsieur", "madame", "mademoiselle", "dr", "me"}
+
+
+def party(cp: str) -> tuple[str, bool]:
+    """A transfer label → (key, joint). The bank writes one person several ways (« OLIVIER JOUVENCON », « MR JOUVENCON
+    OLIVIER », « M JOUVENCON OLIVIER »): titles dropped, words in any order → one key. « MR OU MME X » is a joint
+    account: its own key, flagged, never one person's (audit 06/12/2026)."""
+    f = re.sub(r"^\d+/", "", fold(cp))
+    w = re.sub(r"[^a-z ]+", " ", f).split()
+    joint = len(w) > 2 and w[0] in TITLES and w[1] == "ou" and w[2] in TITLES
+    w = w[3:] if joint else w[1:] if w and w[0] in TITLES else w
+    return ("joint:" if joint else "") + " ".join(sorted(w)), joint
+
+
+def _same_party(a: str, b: str) -> bool:
+    """« jouvencon j paul » and « jean jouvencon paul »: same words, an initial standing for one of them."""
+    if a.startswith("joint:") != b.startswith("joint:"):
+        return False
+    x, y = a.removeprefix("joint:").split(), b.removeprefix("joint:").split()
+    if len(x) != len(y) or len(x) < 2:
+        return False
+    rest = list(y)
+    for t in sorted(x, key=len, reverse=True):
+        hit = next((u for u in rest if u == t or (len(t) == 1 and u.startswith(t)) or (len(u) == 1 and t.startswith(u))), None)
+        if hit is None:
+            return False
+        rest.remove(hit)
+    return True
 
 
 def recurrences(rows: list[dict], end: datetime) -> list[dict]:
@@ -326,28 +356,47 @@ def build(dry_run: bool = False) -> dict:
             cps = collections.defaultdict(list)
             for r in rs:
                 if r["nature"] in ("virement_entrant", "virement_sortant") and r["cp"]:
-                    cps[fold(r["cp"])].append(r)
-            for ck, ms in cps.items():
+                    cps[party(r["cp"])[0]].append(r)
+            for k in sorted(cps, key=len):          # « j paul » joins « jean paul »: the shorter key into the fuller one
+                twin = next((o for o in cps if o != k and len(o) > len(k) and _same_party(k, o)), None)
+                if twin:
+                    cps[twin].extend(cps.pop(k))
+            for ck, ms in list(cps.items()):
+                ms.sort(key=lambda r: r["at"])
+                joint = ck.startswith("joint:")
+                labels = sorted({r["cp"] for r in ms})
                 sent = collections.defaultdict(float)
                 got = collections.defaultdict(float)
                 for r in ms:
                     (got if r["amount"] > 0 else sent)[r["cur"]] += abs(r["amount"])
                 if len(ms) < 2 and max([*sent.values(), *got.values()], default=0) < 100:
                     continue
-                ents = people.get(ck, [])
-                ents = ents if len(ents) == 1 else []
+                cands = people.get(ck.removeprefix("joint:"), [])
+                ents = cands if len(cands) == 1 else []
+                holders = ""
+                if joint and ents:            # a joint account: the named person and, if the tree says so, the spouse
+                    sp = [f for f in entities.family(conn, ents[0], 200) if f["kin"] in ("épouse", "époux", "conjoint", "conjointe")]
+                    ents = ents + [sp[0]["id"]] if len(sp) == 1 else ents
+                    nm = " ".join(w.capitalize() for w in party(ms[-1]["cp"])[0].removeprefix("joint:").split()[::-1])
+                    holders = (" Compte joint (« M. ou Mme ») : titulaires probables "
+                               + (f"{nm} et {sp[0]['name']} ({sp[0]['kin']} selon l'arbre)" if len(sp) == 1
+                                  else f"{nm} et son conjoint") + " ; les virements ne sont attribuables à aucun des deux "
+                               "en particulier.")
+                elif joint:
+                    holders = " Compte joint (« M. ou Mme ») : non attribuable à une seule personne."
                 name = ms[-1]["cp"]
-                txt = (f"Virements avec « {name} » ({inst}) : "
+                txt = (f"Virements avec « {name} » ({inst}"
+                       + (f" ; libellés : {', '.join('« ' + x + ' »' for x in labels)}" if len(labels) > 1 else "") + ") : "
                        + "; ".join(x for x in (
                            "envoyé " + ", ".join(money(v, c) for c, v in sent.items()) if sent else "",
                            "reçu " + ", ".join(money(v, c) for c, v in got.items()) if got else "") if x)
                        + f" — {len(ms)} virements du {day(ms[0]['at'])} au {day(ms[-1]['at'])}. "
-                       "Un virement ne dit rien à lui seul de la nature de la relation.")
+                       "Un virement ne dit rien à lui seul de la nature de la relation." + holders)
                 put("finance_counterparty", f"{slug}:counterparty:{ck}", txt,
                     {"institution": inst, "counterparty": name, "sent": {k: round(v, 2) for k, v in sent.items()},
                      "received": {k: round(v, 2) for k, v in got.items()}, "count": len(ms),
                      "first": ms[0]["at"], "last": ms[-1]["at"], "entity_match": bool(ents),
-                     "possible_matches": len(people.get(ck, []))},
+                     "possible_matches": len(cands), "joint": joint, "labels": labels},
                     _ids(ms), ms[0]["at"].replace(hour=0, minute=0, second=0, microsecond=0), ents)
 
             # ── foreign-currency spending spans ──
