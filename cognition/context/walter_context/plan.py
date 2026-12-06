@@ -43,6 +43,11 @@ ENTITY_NEEDS = {
     "relationship": "the relationship over time: rhythm, who initiates, changes, its history",
     "analysis": "Walter's current understanding of them (a sourced synthesis, an interpretation, not a fact)",
     "projects": "the projects or work they are involved in with Monsieur, and their state",
+    # 06/12/2026 (owner, phase 1): open-ended — whatever Memory's property registry holds, sourced and dated
+    "properties": "its known properties: birth date, birthday, age, nationality, languages, nicknames, job, residence, status, "
+                  "address… each sourced and dated, contradictions between sources said as such",
+    "location": "where it is or was last known to be, with the date and source, and the places before; an old value is never "
+                "presented as the current one",
 }
 ENTITY_KEYS = ("ref", "kind", "status", "entity_id", "name", "type", "by", "needs", "candidates", "confidence")
 

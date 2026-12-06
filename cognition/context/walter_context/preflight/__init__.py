@@ -622,6 +622,11 @@ DEFAULT_NEEDS = (                     # without Decision's answer: the dimension
      ("relationship", "analysis", "recent")),
     (re.compile(r"(?i)\b(projets?|o[uù] en est|avancement|livr|commande|site|vid[ée]o)\b"), ("projects", "commitments")),
     (re.compile(r"(?i)\b(qui est|c'est qui|tu connais)\b"), ("identity",)),
+    # 06/12/2026 (phase 1): where someone is, and what is known of them (birthday, age, address, nationality…)
+    (re.compile(r"(?i)\b(o[uù] (est|sont|vit|vivent|habite|habitent|se trouve|se trouvent|[ée]tai(t|ent))|localisation|"
+                r"en ce moment [àa]|il est [àa]|elle est [àa]|o[uù] en voyage)\b"), ("location", "recent")),
+    (re.compile(r"(?i)\b(anniversaire|n[ée]e? le|date de naissance|quel [âa]ge|son [âa]ge|adresse|nationalit[ée]|langues?|"
+                r"surnom|m[ée]tier|travaille (chez|o[uù]|comme)|profession)\b"), ("properties",)),
     (re.compile(r"(?i)\b(m'a (dit|[ée]crit|envoy[ée]|r[ée]pondu)|a r[ée]pondu|a dit|derni(er|[eè]re)s? (message|nouvelle)s?)\b"),
      ("recent",)),
 )
