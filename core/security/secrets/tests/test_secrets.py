@@ -256,6 +256,23 @@ def test_vault_retries_a_locked_vault_once(monkeypatch):
     assert v._bw('list', 'items') == '[]' and seen == ['dead-not-live', 'fresh-not-live']
 
 
+def test_vault_renews_when_the_cli_logged_itself_out(monkeypatch):
+    """06/12/2026: after a reboot the CLI dropped its account at the first call ("You are not logged in."); the cached
+    session was still recent, so every grant failed for hours. A logged-out CLI is renewed like a locked one."""
+    from walter_secrets import vault as vmod
+    v = vmod.Vault()
+    stales = []
+    def session(stale=None):
+        stales.append(stale)
+        return 'fresh-not-live' if stale else 'dead-not-live'
+    monkeypatch.setattr(v, '_session', session)
+    def run(argv, **kw):
+        ok = kw['env']['BW_SESSION'] == 'fresh-not-live'
+        return subprocess.CompletedProcess(argv, 0 if ok else 1, stdout='[]' if ok else '', stderr='' if ok else 'You are not logged in.')
+    monkeypatch.setattr(vmod.subprocess, 'run', run)
+    assert v._bw('list', 'items') == '[]' and stales[0] is None and stales[1]
+
+
 def test_bw_runs_with_pinned_data_directory_whatever_the_cwd(tmp_path, monkeypatch):
     """A unit without HOME started in another module's directory must not get its own copy of the vault."""
     from walter_secrets import settings, unlock

@@ -52,6 +52,16 @@ class SecretError(RuntimeError):
     pass
 
 
+# A session bw refuses: superseded by another unlock ("Vault is locked") or a CLI logged out on its own (06/12/2026: after
+# a reboot the CLI dropped its account at the first call, "You are not logged in"; every grant failed until renewed).
+# Both are renewed once through bw-unlock, which logs in again from the bootstrap when the CLI is unauthenticated.
+_REFUSED = ("locked", "not logged in", "unauthenticated")
+
+
+def _refused(text: str) -> bool:
+    return any(w in text.lower() for w in _REFUSED)
+
+
 class Vault:
     def __init__(self):
         self._lock = threading.RLock()
@@ -76,7 +86,7 @@ class Vault:
             r = subprocess.run(["bw", *args, "--nointeraction"], capture_output=True, text=True, timeout=timeout, env=env)
             if not r.returncode:
                 return r.stdout
-            if attempt == 1 and "locked" in (r.stderr + r.stdout).lower():
+            if attempt == 1 and _refused(r.stderr + r.stdout):
                 # a dead cached session (another `bw unlock` superseded it): renew once and retry
                 from .unlock import fingerprint
                 session = self._session(stale=fingerprint(session))
@@ -93,7 +103,7 @@ class Vault:
                                timeout=timeout, env=env)
             if not r.returncode:
                 return r.stdout
-            if attempt == 1 and "locked" in (r.stderr + r.stdout).lower():
+            if attempt == 1 and _refused(r.stderr + r.stdout):
                 from .unlock import fingerprint
                 session = self._session(stale=fingerprint(session))
                 continue
