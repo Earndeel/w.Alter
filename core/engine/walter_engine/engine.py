@@ -1155,8 +1155,20 @@ class Engine:
             if src.get("kind") == "subagent-settled" and not a.pending_trigger:
                 a.pending_trigger = {"kind": "info.arrived", "text": it["text"][:600]}
 
-    async def _call_model(self, a: Agent, messages: list[dict], tools: list[dict] | None) -> Answer:
+    def _model_for(self, a: Agent) -> str:
+        """The poste a call asks walter-llm for. A sub-agent follows the same L1/L2/L3 as the main engine (Monsieur,
+        06/12/2026: « Une délégation ne doit pas automatiquement mobiliser Opus. Decision évalue la complexité de la
+        sous-tâche et Router sélectionne la ressource adaptée. »): its own turn's Decision, read on the mission, gives
+        the level; a specialist poste its parent named (coding…: the best of that board, untiered) serves only a
+        mission judged L3, an L1/L2 one takes the general tier at that level (`auto` = the plan's task and level)."""
         model = a.model or self.s.model
+        if a.parent_sid and a.model and "/" not in a.model and a.model not in ("auto", "walter", "general"):
+            if (((a.last or {}).get("plan") or {}).get("model_level")) in ("L1", "L2"):
+                return "auto"
+        return model
+
+    async def _call_model(self, a: Agent, messages: list[dict], tools: list[dict] | None) -> Answer:
+        model = self._model_for(a)
         extra = {"reasoning_effort": a.effort} if a.effort else None
         ev = a.notify
         call = asyncio.ensure_future(self.llm.chat(messages=messages, tools=tools, model=model, run_id=a.run_id,

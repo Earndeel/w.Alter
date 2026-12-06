@@ -481,7 +481,8 @@ EventsOrder = _choices("newest", "oldest")
 @mcp.tool()
 def memory_events(text: str = "", source: str = "", event_type: str = "", thread_id: str = "", since: str = "",
                   until: str = "", order: EventsOrder = "newest", event_id: str = "", limit: int = 20,
-                  cursor: str = "") -> str:
+                  cursor: str = "", person: str = "", direction: str = "", count: bool = False,
+                  group_by: str = "") -> str:
     """Read W.Alter's canonical event history (what actually happened: messages, conversations with W.Alter,
     e-mails, calendar, files...). Exact substring search on content; filters: source = one source (beeper, gmail,
     calendar, vault, walter, claude_code, codex…) or a group: "people" = the owner's conversations with others (every
@@ -494,16 +495,23 @@ def memory_events(text: str = "", source: str = "", event_type: str = "", thread
     "event:…") returns that one event in full, with `typed_ref` and `reply_to_event_id` when the replied message is
     readable. A truncated conversation answers `cursor`: pass it back as is to read the next page. A message with files carries `attachments` [{object_id, kind, mime, name, derived_kind,
     text}] — e.g. a voice note's transcript, a PDF's text (vault_get for the bytes, vault_search(thread=…) for all the
-    files of a conversation). Use memory_search for synthesised knowledge, this for the original record. Rows follow
+    files of a conversation). person = a name or entity id (their messages + the owner's in their direct
+    conversations); direction = sent (by the owner) | received. count=true answers numbers only, computed in SQL with
+    the same filters (count, first, last, and per group_by = comma list of year, month, week, day, source, type,
+    thread, direction, author): use it for « combien… », never read messages to count them.
+    Use memory_search for synthesised knowledge, this for the original record. Rows follow
     Walter Memory's privacy policy for cloud readers (the owner's cloud ceiling); credentials are never exposed."""
     o = {"newest": "desc", "desc": "desc", "oldest": "asc", "asc": "asc"}.get(str(order or "newest").strip().lower())
     if not o:
         return json.dumps({"error": "order: newest (or desc) | oldest (or asc)"})
     args = ["events", "--limit", str(max(1, min(int(limit), 200))), "--cloud-safe", "--order", o]
     for flag, value in (("--text", text), ("--source", source), ("--type", event_type), ("--thread", thread_id),
-                        ("--since", since), ("--until", until), ("--id", event_id), ("--cursor", cursor)):
+                        ("--since", since), ("--until", until), ("--id", event_id), ("--cursor", cursor),
+                        ("--person", person), ("--direction", direction), ("--group-by", group_by)):
         if value:
             args += [flag, value]
+    if count:
+        return _walter_memory(*args, "--count", timeout=60)
     if not event_id:   # one event asked (limit=1, « the very first… »): its text whole, within the answer budget
         args += ["--compact", "16000" if int(limit) <= 1 else "500"]
     return _walter_memory(*args, timeout=60)

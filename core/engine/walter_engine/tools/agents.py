@@ -3,8 +3,11 @@
 A sub-agent is a session of its own (its journal, its context window, its Python kernel), run by the same engine
 under the same policy: it is judged under its root session's door with the `child` preset (never above its parent:
 no outgoing message of its own), files its runs under its parent's current run (correlation, costs, cancellation
-follow the tree), and can delegate in turn until `max_depth`. Its model is a Walter Router poste (`coding`,
-`general`, `document`…) or the engine's default; walter-llm plans and executes it.
+follow the tree), and can delegate in turn until `max_depth`. Its model is the engine's default (`auto`: its own
+turn's Decision, read on the mission, gives task and level L1/L2/L3) or a specialist Walter Router poste its parent
+named (`coding`, `document`…), served only for a mission judged L3 (06/12/2026, Engine._model_for); walter-llm plans
+and executes it. Its context is its own: the mission it is given plus Context's pack for that mission, never the
+parent's conversation.
 
 A module can have its own agent (2026-11-21, the Router first): `agent: "<module id>"` gives the sub-agent that
 module's identity — declared in the module's `contracts/maintenance.json` (`agent.identity`, a file of the module,
@@ -152,8 +155,10 @@ def register(reg) -> None:
     s = {"type": "string"}
     reg.add(Tool("subagent",
                  "Delegate a self-contained task to a sub-agent with its own context (it does not see this "
-                 "conversation: write everything it needs in prompt). model = a Walter Router poste (coding, general, "
-                 "document, summarization; omitted = Walter's choice). agent = a module whose own agent should do "
+                 "conversation: write everything it needs in prompt). Omit model as a rule: Decision reads the mission and "
+                 "gives it its level (L1/L2/L3, as for you), the Router picks the model. model = a specialist Walter "
+                 "Router poste (coding, document, writing…) only when the mission needs that speciality; it serves "
+                 "a mission judged L3, an L1/L2 one keeps the general tier. agent = a module whose own agent should do "
                  "it — \"router\": the Router itself, Walter's sub-agent that maintains the Walter Router (models per "
                  "poste, subscriptions, rankings, prices): it understands the module, diagnoses, explains, advises, "
                  "repairs. run_in_background=true returns at once; you are woken with its answer.",
