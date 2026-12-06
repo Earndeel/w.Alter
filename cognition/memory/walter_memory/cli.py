@@ -134,8 +134,10 @@ def main(argv=None) -> None:
     ini.add_argument("--max-blocks", type=int); ini.add_argument("--readers"); ini.add_argument("--sources"); ini.add_argument("--reread", help="model prefix whose first block pass is read again")
     iv = sub.add_parser("investigate", help="Builder investigations of understanding (investigate.py): brief <key> (what it starts "
                         "from), run <key> (one now, read-only, Opus on the owner's subscription), consider <key>, due (run the "
-                        "most important queued one if capacity allows), status")
-    iv.add_argument("action", choices=["brief", "run", "verify", "consider", "candidates", "due", "status"]); iv.add_argument("key", nargs="?")
+                        "most important queued one if capacity allows), status, course [key] (OBSERVATION 06/12: wait | refresh | investigate for "
+                        "one key, or the queue + candidates; --dry = code only, no Decision call; nothing applied)")
+    iv.add_argument("action", choices=["brief", "run", "verify", "consider", "candidates", "due", "status", "course"]); iv.add_argument("key", nargs="?")
+    iv.add_argument("--max-calls", type=int, default=300, help="course: Decision calls at most in this run")
     iv.add_argument("--answer-file", help="verify: a saved investigation (run --out) to verify against its proofs and store")
     iv.add_argument("--base-version", type=int, help="verify: the understanding version that investigation started from")
     iv.add_argument("--account"); iv.add_argument("--model"); iv.add_argument("--effort")
@@ -506,6 +508,9 @@ def main(argv=None) -> None:
             _print(investigate.consider(a.key, reason="requested"))
         elif a.action == "candidates":
             _print(investigate.candidates())
+        elif a.action == "course":
+            _print(investigate.weigh(a.key, ask=not a.dry, last=investigate._course_state().get(a.key)) if a.key
+                   else investigate.observe_course(max_calls=a.max_calls, ask=not a.dry))
         elif a.action == "due":
             _print(investigate.run_due(dry=a.dry))
         else:
