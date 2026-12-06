@@ -72,7 +72,7 @@ MODEL_LEVELS = ("L1", "L2", "L3")          # Walter Router's text tiers (not the
 FAST_PATHS = ("short_reply", "trivial")
 # dates (18/11 evening): a period carries `end` (and `past_end` with its other reading), `approx` when the words give
 # no exact bounds; a length of time that names no day carries `duration` (ISO 8601) instead of `date`
-OBSERVATIONS = {"dates": ("text", "date", "end", "past", "past_end", "time", "ambiguous", "approx", "duration", "found"),
+OBSERVATIONS = {"dates": ("text", "date", "end", "past", "past_end", "time", "ambiguous", "approx", "duration", "found", "corrected"),
                 "people": ("text", "found"),
                 "places": ("text", "found"), "amounts": ("text", "found")}          # places, amounts: v4
 # v4: the owner's own situation the answer depends on (fetched by Context: `location` → the position block, the

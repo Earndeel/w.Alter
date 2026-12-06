@@ -36,7 +36,7 @@ DOMAIN_MODULES = {"relations": ["memory"], "agenda": ["memory"], "profile": ["me
                   "decisions": ["memory"], "goals": ["memory"],
                   "walter": ["walter"]}      # lot 3d: W.Alter's own D2 (its organisation and every module's D1)
 NO_MEMORY_DOMAINS = {"projects", "walter"}     # domains that alone do not open the owner's memory at L1/L2
-SUBJECT_DEPTH = {"L0": None, "L1": "index", "L2": "overview", "L3": "synthesis", "L4": "synthesis"}
+SUBJECT_DEPTH = {"L0": None, "L1": "index", "L2": "overview", "L3": "overview", "L4": "overview"}   # + changes at L3/L4
 PACK = pack_settings()
 DEDUPE = dedupe_settings()                       # payload lot 1 (23/11): said once
 MEMORY_BUDGET = PACK["memory_budget"]           # L3 / L4 sections of Memory's context assembly
@@ -213,6 +213,10 @@ def session_state(plan: ContextPlan, message: str, session_key: str | None, socl
         source, _, thread = session_key.split("/", 2)
         source = {"claude-code": "claude_code"}.get(source, source)
     budget = {k: 0 for k in ("profile", "people", "records", "knowledge", "evidence", "views")} | NOT_HERE | STATE_BUDGET
+    if plan is not None and _memory_budget(plan) is not None:
+        # 05/12/2026 (Monsieur, doublons entre blocs): the period synthesis, the projections and the hint sections are
+        # the memory block's; computed here too, « Synthèse de la période — journée du 05/12 » came twice in one pack
+        budget |= {k: 0 for k in ("periods", "state", "family", "dates", "money")}
     if plan is not None and not continues(plan):
         # observation 2026-11-27: a new subject received the previous subject's working state (2.6 k tokens). A level
         # is a retrieval depth, not a duty to fill every block: the session's working state comes when the message
@@ -250,7 +254,7 @@ def _age(built_at, at: datetime) -> str:
         f"construite il y a {round(s / 3600)} h" if s < 172800 else f"construite il y a {round(s / 86400)} j")
 
 
-def subject(plan: ContextPlan, at: datetime | None = None) -> Block | None:
+def subject(plan: ContextPlan, at: datetime | None = None, message: str = "") -> Block | None:
     """The thread's view at the plan's depth. The plan's horizon is passed as MemoryViewQuery.max_age_s (instant /
     day); a stale view (newer exchanges than its build, or older than asked) is shown with its age and marked « peut
     être périmé », never as current: Memory has no declared rebuild-on-read, the model reads the logs if it matters."""
@@ -259,8 +263,23 @@ def subject(plan: ContextPlan, at: datetime | None = None) -> Block | None:
     if not depth or not key or not key.startswith("subject:"):
         return None
     from walter_memory import views
+    budget = PACK["subject_tokens_by_level"].get(plan.level, PACK["subject_tokens"])
+    if depth != "index":
+        # 05/12/2026: a subject that is an understanding is served by its points (closest to the message first), the
+        # connections that bear on the message (qualified) and, at L3/L4, what changed lately — its stored `synthesis`
+        # depth holds only those changes, so asking it alone gave L3/L4 less than L2
+        try:
+            from walter_memory import understanding
+            from walter_memory.db import connection
+            with connection() as conn:
+                s = understanding.served_understanding(conn, views.key_of(key), message, budget,
+                                                       changes=plan.level in ("L3", "L4"))
+        except Exception:  # noqa: BLE001 — the stored view below still serves
+            s = None
+        if s:
+            return Block("subject:understanding", 3, f"Sujet {key} :\n{s['text']}", sources=s["sources"])
     ages = [PACK["horizon_max_age_s"][h] for h in plan.horizons if h in PACK["horizon_max_age_s"]]
-    q = {"depth": depth, "max_tokens": PACK["subject_tokens"], **({"max_age_s": int(min(ages))} if ages else {})}
+    q = {"depth": depth, "max_tokens": budget, **({"max_age_s": int(min(ages))} if ages else {})}
     r = views.read({**q, "key": "g1:" + key})     # V1 view, rebuilt from knowledge
     if "error" in r:
         r = views.read({**q, "key": key})
@@ -429,11 +448,12 @@ def _memory_budget(plan: ContextPlan) -> dict | None:
     return None
 
 
-RECORDS_HEAD = "## Décisions et règles consignées"
+RECORDS_HEAD = "## Registres de W.Alter"   # Memory's records title (renamed 05/12/2026: a register, not his consignes)
 
 
 def _memory_block(message: str, budget: dict, *, recent_hours: float | None = None,
-                  before_rerank=None, domains=None, conversation=None, partial: dict | None = None) -> list[Block] | None:
+                  before_rerank=None, domains=None, conversation=None, partial: dict | None = None,
+                  period: tuple | None = None) -> list[Block] | None:
     """Memory's assembly for the message, as blocks: the curated records it matched (decisions register, consignes
     written in the records) become the `records` block, cut first over the budget like the records block itself, and
     the rest stays `memory`. Until 27/11 they were one block: at L0 the records (600 tokens, partly unrelated: a
@@ -449,6 +469,8 @@ def _memory_block(message: str, budget: dict, *, recent_hours: float | None = No
         kw["conversation"] = conversation
     if partial is not None:       # 02/12: what is ready is kept if the whole is late (partial_memory)
         kw["partial"] = partial
+    if period:                    # 05/12: the past span the message is about (period_of)
+        kw["period"] = period
     return _memory_blocks(context.get_context(message, budget=budget, include_profile=False, **kw))
 
 
@@ -502,6 +524,40 @@ def chronological(plan: ContextPlan) -> float | None:
     return float(max(hours[h] for h in horizons))
 
 
+# A year written in the message, not an amount (« 2000 € ») nor part of a longer number or a version.
+_YEAR = re.compile(r"(?<![\d.,/vV-])(19[5-9]\d|20\d\d)(?![\d.,]\d|\s?(?:€|\$|%|euros?|eur\b|k\b|ko\b|mo\b|go\b|tokens?))")
+
+
+def period_of(plan: ContextPlan | None, message: str, at: "datetime | None" = None) -> tuple[str, str] | None:
+    """The past span the message is about, (first day, day after the last) in ISO, for Memory to search the originals
+    inside it and lead with the knowledge dated inside it (05/12/2026, Monsieur: « l'exploitation réelle des horizons
+    temporels »). From the plan's dates (their past reading when the words leave a choice); when the plan read none,
+    the years the message writes (« entre 2014 et 2021 » had no date observation). Only a span wholly in the past: a
+    coming day is not a memory span, and today's exchanges are read in order (chronological)."""
+    from datetime import date, datetime, timedelta, timezone
+    today = (at or datetime.now(timezone.utc)).date()
+    spans = []
+    for d in ((plan.observations or {}).get("dates") or []) if plan else []:
+        a, z = d.get("date"), d.get("end") or d.get("date")
+        if a and str(a)[:10] >= today.isoformat() and d.get("past"):
+            a, z = d["past"], d.get("past_end") or d["past"]
+        if a:
+            spans.append((str(a)[:10], str(z or a)[:10]))
+    if not spans:
+        years = sorted({int(y) for y in _YEAR.findall(message or "") if int(y) <= today.year})
+        if years:
+            spans = [(f"{years[0]}-01-01", f"{years[-1]}-12-31")]
+    spans = [(a, z) for a, z in spans if z < today.isoformat()]
+    if not spans:
+        return None
+    try:
+        until = date.fromisoformat(max(z for _, z in spans)) + timedelta(days=1)
+        since = date.fromisoformat(min(a for a, _ in spans))
+    except ValueError:
+        return None
+    return since.isoformat(), until.isoformat()
+
+
 def conversation_of(plan: ContextPlan | None, session_key: str | None) -> tuple[str, str] | None:
     """(source, thread) of the session's conversation when the message carries it on (continues(); plan None = the
     prefetch, used only once the plan says so), for Memory to recognise a portée from the previous messages (28/11).
@@ -515,8 +571,10 @@ def conversation_of(plan: ContextPlan | None, session_key: str | None) -> tuple[
 def memory(plan: ContextPlan, message: str, session_key: str | None = None,
            partial: dict | None = None) -> list[Block] | None:
     budget = _memory_budget(plan)
-    return _memory_block(message, budget, recent_hours=chronological(plan), domains=list(plan.domains),
-                         conversation=conversation_of(plan, session_key), partial=partial) if budget is not None else None
+    hours = chronological(plan)
+    return _memory_block(message, budget, recent_hours=hours, domains=list(plan.domains),
+                         conversation=conversation_of(plan, session_key), partial=partial,
+                         period=None if hours else period_of(plan, message)) if budget is not None else None
 
 
 def records(plan: ContextPlan, message: str) -> Block | None:
@@ -531,7 +589,9 @@ def records(plan: ContextPlan, message: str) -> Block | None:
     if "memory" not in caps and not unsure:       # a lone word (« test ») names nothing to look up
         return None
     from walter_memory import context
-    r = context.get_context(message, budget={**RECORDS_BUDGET, **NOT_HERE}, include_profile=False)
+    span = period_of(plan, message)       # 05/12/2026: a past span asked → the registers written then only
+    r = context.get_context(message, budget={**RECORDS_BUDGET, **NOT_HERE}, include_profile=False,
+                            **({"period": span} if span else {}))
     if not r.get("text"):
         return None
     return Block("records", 4, r["text"], sources=(r.get("trace") or {}).get("sections", {}).get("records", {}).get("refs", []))
@@ -870,7 +930,7 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
         steps.append(("position", lambda: position(plan)))
     if plan.level != "L0":
         steps += [("board", lambda: board(plan)), ("session_state", lambda: session_state(plan, message, session_key, socle_rules)),
-                  ("subject", lambda: subject(plan))]
+                  ("subject", lambda: subject(plan, message=message))]
     steps += [("tasks", lambda: tasks(plan, session_key=session_key)), ("experience", lambda: experience(plan, message))]
     mem_partial: dict = {}
     if _gets_memory(plan):
@@ -921,4 +981,22 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
         for b in blocks:            # the entity views replace Memory's fixed cards: a person is shown once
             if b.id == "memory":
                 b.text = _without_section(b.text, PEOPLE_TITLE)
+    _hold_discreet(blocks, message)
     return blocks, notes
+
+
+# Blocks Memory's get_context already held back (its sections) or that are not memory content.
+DISCREET_DONE = {"memory", "records", "session_state", "now", "recent_exchanges", "capabilities", "tool_cards", "position"}
+
+
+def _hold_discreet(blocks: list[Block], message: str) -> None:
+    """His intimate sphere in every other block (subject and entity views, people, board, tasks, experience): shown
+    only when the message touches it (05/12/2026, Monsieur: « Les règles de confidentialité doivent s'appliquer à
+    l'ensemble des blocs de Context, pas uniquement au portrait »). Lines held are counted in the block's text."""
+    try:
+        from walter_memory import privacy
+    except Exception:  # noqa: BLE001 — Memory unreachable: the blocks it would filter are not there either
+        return
+    for b in blocks:
+        if b.text and b.id.split(":", 1)[0] not in DISCREET_DONE:
+            b.text, _ = privacy.hold_discreet(b.text, message)

@@ -44,7 +44,9 @@ def test_depth_and_memory_follow_the_level(sources):
     assert ("view", "overview") in sources and not any(c[0] == "memory" and c[1] for c in sources if isinstance(c, tuple))
     sources.clear()
     blocks, _ = retrieval.gather(plan("L4"), "tout ce qu'on a décidé")
-    assert ("view", "synthesis") in sources and ("memory", 1200) in sources
+    # 05/12/2026: L4 reads the subject's points at overview and adds what changed (served_understanding), never the
+    # changes alone (the former synthesis depth); this fake Memory has no understanding, so the view's overview comes
+    assert ("view", "overview") in sources and ("memory", 1200) in sources
     p = pack(plan("L4"), blocks)
     assert [b.layer for b in p.blocks] == sorted(b.layer for b in p.blocks)
     s = p.summary()

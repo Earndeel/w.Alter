@@ -481,6 +481,29 @@ def owner_today() -> str | None:
         return None
 
 
+_YEAR = re.compile(r"(?<!\d)(1[89]\d\d|2[01]\d\d)(?!\d)")
+
+
+def written_year(item: dict, text: str) -> dict:
+    """A year written in the passage is the year of its reading (05/12/2026: « mars 2015 » was read as March 2027): when
+    the passage names exactly one year and the reading falls in another one, the reading's days are moved to it."""
+    years = set(_YEAR.findall(text or ""))
+    if len(years) != 1:
+        return item
+    y = years.pop()
+    out, moved = dict(item), False
+    for f in ("date", "end", "past", "past_end"):
+        v = out.get(f)
+        if isinstance(v, str) and re.match(r"^\d{4}-\d{2}", v) and v[:4] != y:
+            day = v[4:]
+            if day[:6] == "-02-29" and not (int(y) % 4 == 0 and (int(y) % 100 or int(y) % 400 == 0)):
+                day = "-02-28" + day[6:]
+            out[f], moved = y + day, True
+    if moved:
+        out["corrected"] = "year_written"
+    return out
+
+
 def observations(signals: dict, message: str) -> dict:
     """What the message itself says, apart from the judgements: dates (as written + the calendar day Walter reads)
     and people named. Kept only when the passage is really in the message (the extraction reads the whole state)
@@ -498,7 +521,10 @@ def observations(signals: dict, message: str) -> dict:
             if key == "dates" and not sp.get("date") and not sp.get("duration"):
                 continue                            # « 14h » alone names no day: nothing to place
             seen.add(text.lower())
-            items.append({f: sp[f] for f in fields if sp.get(f) is not None})
+            item = {f: sp[f] for f in fields if sp.get(f) is not None}
+            if key == "dates":
+                item = written_year(item, text)
+            items.append(item)
         if items:
             out[key] = items
     return out

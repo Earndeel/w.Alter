@@ -201,6 +201,9 @@
                 ],
                 "minimum": 0,
                 "maximum": 1
+              },
+              "corrected": {
+                "type": "string"
               }
             }
           }

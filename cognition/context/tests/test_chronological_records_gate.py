@@ -39,7 +39,7 @@ def test_chronological_only_for_a_light_plan_about_what_just_happened():
 
 def test_records_are_their_own_block_and_go_before_the_tool_card(monkeypatch):
     calls = []
-    text = ("## Décisions et règles consignées (texte en vigueur, daté)\n" + "- [2026-10-04] règle sans rapport\n" * 80
+    text = ("## Registres de W.Alter : décisions consignées et notes des agents (texte en vigueur, daté)\n" + "- [2026-10-04] règle sans rapport\n" * 80
             + "\n## Mémoire pertinente\n- fait utile (2026-11-27)")
     fake_memory(monkeypatch, text, calls)
     blocks = retrieval.memory(plan(personal=()), "question")

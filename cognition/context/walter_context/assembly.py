@@ -159,9 +159,52 @@ def enforce(p: Pack, budget: int, order: list[str], min_tokens: int, outside: li
     return p
 
 
+DEDUPE_MIN_CHARS = 60        # a line this long said by an earlier block is not said again
+
+
+def dedupe(p: Pack) -> Pack:
+    """A line an earlier (more stable) injected block already says is left out of the later one, with the lines
+    indented under it; a heading left with nothing under it goes too (05/12/2026, Monsieur: doublons entre blocs —
+    the same period synthesis came twice, a consigne in the session state and again in the memory). Generic: whole
+    lines compared, whitespace collapsed; short lines (titles, « - rien ») are never touched. Recorded in the cuts."""
+    seen: set[str] = set()
+    norm = lambda line: " ".join(line.split())        # noqa: E731
+    for i, b in enumerate(p.blocks):
+        if not (b.injected and b.text):
+            continue
+        out, dropped, skip_indent = [], 0, None
+        for line in b.text.splitlines():
+            if skip_indent is not None and line.strip() and len(line) - len(line.lstrip()) > skip_indent:
+                dropped += 1
+                continue
+            skip_indent = None
+            key = norm(line)
+            if len(key) >= DEDUPE_MIN_CHARS and not key.startswith("#") and key in seen:
+                dropped += 1
+                skip_indent = len(line) - len(line.lstrip())
+                continue
+            out.append(line)
+        if dropped:
+            kept = []                                  # a heading with nothing left under it goes too
+            for j, line in enumerate(out):
+                if line.lstrip().startswith("#"):
+                    depth = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+                    nxt = next((l for l in out[j + 1:] if l.strip()), None)
+                    if nxt is None or (nxt.lstrip().startswith("#")
+                                       and len(nxt.lstrip()) - len(nxt.lstrip().lstrip("#")) <= depth):
+                        continue
+                kept.append(line)
+            text = "\n".join(kept).strip()
+            p.cuts.append({"block": b.id, "action": "deduped", "lines": dropped, "from": b.tokens,
+                           "to": len(text) // 4 + 1 if text else 0})
+            p.blocks[i] = replace(b, text=text)
+        seen |= {norm(l) for l in p.blocks[i].text.splitlines()}
+    return p
+
+
 def pack(plan: ContextPlan, blocks: list[Block], notes: list[str] | None = None, budget: int | None = None) -> Pack:
     """The pack for this plan, within [pack].budget[level] (or `budget` when given)."""
     s = pack_settings()
-    p = Pack(plan, sorted(blocks, key=lambda b: b.layer), list(notes or []))
+    p = dedupe(Pack(plan, sorted(blocks, key=lambda b: b.layer), list(notes or [])))
     return enforce(p, budget if budget is not None else s["budget"][plan.level], s["cut_order"], s["min_block_tokens"],
                    s.get("outside_budget", ()))
