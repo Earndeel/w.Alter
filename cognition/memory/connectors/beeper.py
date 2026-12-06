@@ -18,6 +18,7 @@ Usage: beeper.py [--backfill-pages N] [--media N] [--chats N]
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -32,7 +33,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from walter_memory import events, ingestion, objects  # noqa: E402
 from walter_memory.db import connection  # noqa: E402
-from walter_beeper import BeeperClient  # noqa: E402
+from walter_beeper import BeeperAPIError, BeeperClient  # noqa: E402
 
 CONNECTOR = "beeper"
 MEDIA_QUEUE = "beeper_media"
@@ -97,7 +98,8 @@ def to_events(chat: dict, msgs: list[dict], people: dict) -> tuple[list[dict], l
                     "payload": {"chat": chat_info, "native_message_id": m['id'], "sender_name": m.get("senderName"), "message_type": m.get("type"),
                                 "attachments": atts, "mentions": m.get("mentions") or [], "links": m.get("links") or [],
                                 "edited_at": m.get("editedTimestamp"), "is_deleted": bool(m.get("isDeleted")),
-                                "sort_key": m.get("sortKey")}})
+                                "sort_key": m.get("sortKey"),
+                                **({"reply_unavailable": True} if m.get("_reply_unavailable") else {})}})
         if m.get("editedTimestamp"):
             out.append({**base, "event_type": "message.edited", "source_id": f"{sid}|edit|{m['editedTimestamp']}",
                         "occurred_at": m["editedTimestamp"], "content": text, "actor": actor,
@@ -157,9 +159,16 @@ def canonical_messages(chat: dict, msgs: list[dict], scope: str, *, conn) -> lis
     if not scope or not msgs:
         return msgs
     def stamp(m):return datetime.fromisoformat(m['timestamp'].replace('Z','+00:00'))
-    for m in msgs:
-        if not str(m.get('sortKey') or '').isdigit() or int(m['sortKey']) <= 0:
-            raise ValueError('No positive server message order key; retain job for retry')
+    # Beeper gives history it fetched afterwards (an old chat resynced) a NEGATIVE local order key: not a server
+    # identity (one message was seen under -158198 and 339985). Those are identified by chat + instant + side +
+    # sender + text, never by that key, and reuse any event already stored for the same message (27/11: 87 messages
+    # were refused here and never reached Memory).
+    unordered=[m for m in msgs if not _positive(m.get('sortKey'))]
+    if unordered:
+        resolved=_unordered_messages(chat,unordered,scope,conn=conn,stamp=stamp)
+        ordered=[m for m in msgs if _positive(m.get('sortKey'))]
+        done={m['id']:m for m in resolved+(canonical_messages(chat,ordered,scope,conn=conn) if ordered else [])}
+        return [done[m['id']] for m in msgs]
     streams = ['@identity:'+chat['id']+'|'+str(m['sortKey']) for m in msgs]
     known = {r['stream']:r['cursor'] for r in conn.execute(
         "select stream,cursor from ingestion.checkpoints where connector=%s and stream=any(%s)",
@@ -180,6 +189,10 @@ def canonical_messages(chat: dict, msgs: list[dict], scope: str, *, conn) -> lis
                          or (kind=='message.sent' and r['is_self']))]
         if candidates and not consistent:
             raise ValueError('Message order identity conflict; no merge performed')
+        if not candidates:
+            twin=_same_message(conn,chat['id'],m,kind,stamp(m),unordered_only=True)
+            if twin:
+                consistent=[twin]
         previous=known.get(stream)
         if previous and (previous['timestamp']!=m['timestamp'] or previous['sender']!=m.get('senderID') or previous['kind']!=kind):
             # Compare instants as well (one API can format UTC with a different suffix).
@@ -219,6 +232,45 @@ def canonical_messages(chat: dict, msgs: list[dict], scope: str, *, conn) -> lis
     return out
 
 
+def _positive(k) -> bool:
+    return str(k or '').isdigit() and int(k) > 0
+
+
+def _same_message(conn, chat_id: str, m: dict, kind: str, at, *, unordered_only: bool = False):
+    """The event already stored for this message, found by chat + instant + side + sender + text (one at most)."""
+    rows=conn.execute("""select e.source_id,e.content,e.payload->>'sort_key' sk,i.external_id sender,i.is_self
+        from core.events e left join core.source_identities i on i.identity_id=e.actor_identity_id
+        where e.source='beeper' and e.thread_id=%s and e.occurred_at=%s and e.event_type=%s""",
+        (chat_id,at,kind)).fetchall()
+    if unordered_only:
+        rows=[r for r in rows if not _positive(r['sk'])]
+    text=html.unescape(m['text']) if m.get('text') else None
+    fit=[r for r in rows if (not r['sender'] or r['sender']==m.get('senderID') or (kind=='message.sent' and r['is_self']))
+         and (r['content'] or None)==(text or None)]
+    return fit[0] if len(fit)==1 else None
+
+
+def _unordered_messages(chat: dict, msgs: list[dict], scope: str, *, conn, stamp) -> list[dict]:
+    out=[]
+    for m in msgs:
+        kind='message.sent' if m.get('isSender') else 'message.received'
+        local='@local:'+scope+':'+chat['id']+'|'+m['id']
+        previous=ingestion.get_checkpoint(CONNECTOR,local) or {}
+        twin=_same_message(conn,chat['id'],m,kind,stamp(m))
+        digest=hashlib.sha256(((m.get('text') or '')+'|'+(m.get('senderID') or '')).encode()).hexdigest()[:12]
+        sid=previous.get('source_id') or (twin or {}).get('source_id') or f"{chat['id']}|at:{m['timestamp']}|{digest}"
+        projection={'source_id':sid,'sort_key':str(m.get('sortKey')),'timestamp':m['timestamp'],
+                    'sender':m.get('senderID'),'kind':kind,'unordered':True}
+        ingestion.set_checkpoint(CONNECTOR,local,projection,conn=conn)
+        out.append({**m,'_canonical_source_id':sid})
+    by_local={m['id']:m['_canonical_source_id'] for m in out}
+    for m in out:
+        if m.get('linkedMessageID'):
+            m['_canonical_reply_to']=(by_local.get(m['linkedMessageID']) or ingestion.get_checkpoint(
+                CONNECTOR,'@local:'+scope+':'+chat['id']+'|'+m['linkedMessageID']).get('source_id'))
+    return out
+
+
 def prepare_replies(bp, chat: dict, msgs: list[dict]) -> list[dict]:
     local={m['id'] for m in msgs}
     out=[]
@@ -226,7 +278,14 @@ def prepare_replies(bp, chat: dict, msgs: list[dict]) -> list[dict]:
         m=dict(message)
         linked=m.get('linkedMessageID')
         if linked and linked not in local and hasattr(bp,'message'):
-            m['_reply_message']=bp.message(chat['id'],linked)
+            try:
+                m['_reply_message']=bp.message(chat['id'],linked)
+            except BeeperAPIError as exc:
+                # the quoted message is gone or out of reach (404): the reply itself must still be stored
+                # (28/11–06/12 two chats stayed blocked: 120 jobs dead, their new messages never read)
+                if getattr(exc,'status',None)!=404:
+                    raise
+                m['_reply_unavailable']=linked
         out.append(m)
     return out
 

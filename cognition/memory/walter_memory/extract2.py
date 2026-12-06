@@ -72,6 +72,13 @@ EXTERNAL_NOTE = ("Ici l'assistant n'est pas W.Alter mais {name}, un assistant ex
                  "ni une décision de Monsieur. Ce qui compte : ce que Monsieur dit de lui, de sa vie, de ses proches, de ses "
                  "projets, de ses choix et de ses goûts, et ce que ses questions révèlent durablement (centres d'intérêt, "
                  "préoccupations, situations vécues), dit comme tel (« Monsieur s'est renseigné sur … »).")
+CHAT_TYPES = ("single", "group")    # 06/12/2026 (Monsieur): group conversations are read too, each message by its author
+GROUP_NOTE = ("Ici c'est une conversation de GROUPE « {title} » (participants vus : {people}), pas un échange à deux. Chaque "
+              "ligne dit qui parle ; « (répond à X) » dit à qui un message répond. Ce qu'une personne dit vaut pour elle (author = "
+              "contact = l'auteur du message cité) ou pour la personne qu'elle nomme : jamais pour tous les participants. "
+              "who = le nom exact de la personne dont parle l'énoncé (ou monsieur) ; « contact » = l'auteur du message cité. "
+              "Une expérience collective (sortie, voyage, fête, projet commun) nomme seulement les participants que les messages "
+              "attestent. Un lien entre deux autres personnes (famille_de, ami_de, travaille_avec…) seulement s'il est dit.")
 AWAIT_TEXT = timedelta(minutes=10)    # a voice note without its transcript yet is waited for this long
 KINDS = ("fact", "decision", "preference", "goal", "constraint", "commitment", "correction")
 OWNER_KINDS = {"decision", "preference", "goal", "constraint", "correction"}
@@ -392,7 +399,7 @@ def on_bus_events(evs: list[dict]) -> int:
         if contact and contacts_on() and contacts_start(conn):
             single = {r["id"] for r in conn.execute(
                 """select event_id::text id from core.events where event_id = any(%s::uuid[])
-                   and payload->'chat'->>'type' = 'single'""", ([c for c in contact if c],)).fetchall()}
+                   and payload->'chat'->>'type' = any(%s)""", ([c for c in contact if c], list(CHAT_TYPES))).fetchall()}
         for ev in evs:
             p = ev.get("payload") or {}
             if p.get("event_type") not in MESSAGE_TYPES or not p.get("thread_id"):
@@ -455,7 +462,8 @@ def pending_events(conn, source: str, thread_id: str, start: datetime | None) ->
                e.payload->>'model' as model, e.payload->>'cwd' as cwd, e.source, e.source_id, e.object_refs,
                e.actor_identity_id::text as actor, e.payload->'chat'->>'type' as chat_type,
                e.payload->'attachments' as files, e.payload->>'subject' as subject, e.payload->>'from' as mail_from,
-               e.payload->'labels' as labels
+               e.payload->'labels' as labels, e.payload->>'sender_name' as sender_name,
+               e.payload->'chat'->>'title' as chat_title, e.reply_to, e.payload->'mentions' as mentions
         from core.events e
         where e.source = %s and e.thread_id = %s and e.event_type = any(%s)
           and (%s::timestamptz is null or e.ingested_at >= %s::timestamptz)
@@ -473,7 +481,7 @@ def contact_messages(conn, rows: list[dict], now: datetime | None = None) -> lis
     text is not derived yet and arrived less than AWAIT_TEXT ago sets `awaiting` (the reader holds from there)."""
     from . import events as ev_mod
     rows = [mail_message(dict(r)) if r.get("source") in MAIL_SOURCES else dict(r) for r in rows
-            if r.get("chat_type") == "single" or r.get("source") in MAIL_SOURCES]
+            if r.get("chat_type") in CHAT_TYPES or r.get("source") in MAIL_SOURCES]
     if not rows:
         return []
     now = now or datetime.now(timezone.utc)
@@ -491,7 +499,8 @@ def contact_messages(conn, rows: list[dict], now: datetime | None = None) -> lis
             r["speaker"], r["speaker_id"] = "Monsieur", None
         else:
             w = who.get(r.get("actor") or "") or {}
-            r["speaker"], r["speaker_id"] = w.get("name") or r.get("sender_name") or "Contact", w.get("entity_id")
+            r["speaker"], r["speaker_id"] = (w.get("name") or (r.get("sender_name") if not str(r.get("sender_name") or "")
+                                             .startswith("@") else None) or "Contact"), w.get("entity_id")
         files = readable.get(str(r["event_id"]), [])
         said = [ev_mod.attachment_line(a) for a in files if a.get("text")]
         if said:
@@ -530,7 +539,8 @@ def _context(conn, source: str, thread_id: str, before) -> list[dict]:
                                   e.payload->>'cwd' as cwd, e.source, e.source_id, e.object_refs,
                                   e.actor_identity_id::text as actor, e.payload->'chat'->>'type' as chat_type,
                                   e.payload->'attachments' as files, e.payload->>'subject' as subject,
-                                  e.payload->>'from' as mail_from, e.payload->'labels' as labels from core.events e
+                                  e.payload->>'from' as mail_from, e.payload->'labels' as labels, e.payload->>'sender_name' as sender_name,
+               e.payload->'chat'->>'title' as chat_title, e.reply_to, e.payload->'mentions' as mentions from core.events e
                            where e.source = %s and e.thread_id = %s and e.event_type = any(%s)
                              and e.occurred_at < %s and e.privacy_class = 'cloud_allowed'
                            order by e.occurred_at desc limit 20""",
@@ -773,7 +783,16 @@ def validate(item: dict, seg: list[dict], known: dict[str, dict], *, chan: str =
     about_entities: list[str] = []
     if chan == "contact":                         # whom the statement is about: the contact by its entity, not a name
         w_ = (item.get("who") or "").strip()
-        contact = next((m for m in seg if m["event_type"] == "message.received" and m.get("speaker_id")), None)
+        authors = {m.get("speaker") for m in cited if m["event_type"] == "message.received" and m.get("speaker")}
+        group = any(m.get("chat_type") == "group" for m in seg)
+        if group:                                 # a group: « contact » is the cited message's author, when there is one
+            contact = next((m for m in cited if m["event_type"] == "message.received"), None) if len(authors) == 1 else None
+            if w_.lower() in ("contact", "") and (not contact or not contact.get("speaker_id")):
+                # one author not linked to an entity: named; several authors: nobody is assumed
+                w_ = next(iter(authors), "") if len(authors) == 1 else ""
+                contact = None
+        else:
+            contact = next((m for m in seg if m["event_type"] == "message.received" and m.get("speaker_id")), None)
         if w_.lower() in ("contact", "") and contact:
             subject, about_entities = f"person:{contact['speaker']}", [contact["speaker_id"]]
             domain = domain if domain in ("relation", "test") else "relation"
@@ -782,6 +801,9 @@ def validate(item: dict, seg: list[dict], known: dict[str, dict], *, chan: str =
         elif w_:
             subject = f"person:{w_[:80]}"
             domain = domain if domain == "test" else "relation"
+            named = next((m for m in seg if m.get("speaker") == w_ and m.get("speaker_id")), None)
+            if named:                             # a participant named by the model: his entity, by his own messages
+                about_entities = [named["speaker_id"]]
     elif domain == "relation" and not subject and isinstance(item.get("person"), str) and item["person"].strip():
         # what the assistant or the owner says about someone (an analysis of exchanges, 20/11): filed under that
         # person, resolved to its entity only on an unambiguous name (entities.cited), never under « other »
@@ -852,7 +874,8 @@ def _line(i: int, m: dict, prefix: str = "") -> str:
     who = "Monsieur" if m["event_type"] == "message.sent" else m.get("speaker") or EXTERNAL_ASSISTANTS.get(m.get("source") or "", "W.Alter")
     from .views import INJECTED
     text = RUNTIME_NOTES.sub("", INJECTED.sub("", m["content"] or "")).strip()[:MSG_CHARS]
-    return f"{prefix}{i}. [{who} · {m['occurred_at']:%Y-%m-%d %H:%M}] {text}"
+    to = f" (répond à {m['reply_who']})" if m.get("reply_who") else ""
+    return f"{prefix}{i}. [{who} · {m['occurred_at']:%Y-%m-%d %H:%M}]{to} {text}"
 
 
 def _projects(conn, gens: list[str]) -> list[str]:
@@ -899,10 +922,29 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         known="\n".join(f"{k}. [{r['kind']}{'/' + r['state'] if r['state'] and r['state'] != 'stated' else ''}] {r['content']}"
                         for k, r in known.items()) or "(aucune)",
         transcript="\n".join(_line(i + 1, m) for i, m in enumerate(seg)))
+    group = chan == "contact" and any(m.get("chat_type") == "group" for m in seg)
+    if group:
+        said_by = {m.get("source_id"): ("Monsieur" if m["event_type"] == "message.sent" else m.get("speaker"))
+                   for m in context + seg}
+        for m in context + seg:
+            m["reply_who"] = said_by.get(m.get("reply_to")) if m.get("reply_to") else None
+        fields.update(context="\n".join(_line(i + 1, m, "C") for i, m in enumerate(context)) or "(début de conversation)",
+                      transcript="\n".join(_line(i + 1, m) for i, m in enumerate(seg)))
     if chan == "contact":
         name = next((m["speaker"] for m in seg + context if m["event_type"] == "message.received"
                      and m.get("speaker")), "le contact")
         tpl, prompt_hash = prompt_for("contact")
+        if group:
+            people = sorted({m["speaker"] for m in context + seg if m["event_type"] == "message.received" and m.get("speaker")})
+            title = next((m.get("chat_title") for m in seg if m.get("chat_title")), None) or "sans titre"
+            tpl = tpl.replace("conversation privée entre Monsieur (le propriétaire) et son contact {contact}",
+                              "conversation de groupe entre Monsieur (le propriétaire) et d'autres personnes", 1) \
+                     .replace("{context}", GROUP_NOTE.format(title=title.replace("{", "(").replace("}", ")"),
+                                                             people=", ".join(people[:20]).replace("{", "(").replace("}", ")") or "?")
+                              + "\n\n{context}", 1)
+            name = "l'auteur du message"
+            prompt_hash = f"{prompt_hash}+group"
+
         if source in MAIL_SOURCES:
             tpl = tpl.replace("{context}", MAIL_NOTE + "\n\n{context}", 1)
             prompt_hash = f"{prompt_hash}+{source}"
@@ -1370,11 +1412,11 @@ def reconcile(window: timedelta = timedelta(days=3)) -> dict:
             rows += conn.execute("""
                 select e.source, e.thread_id, max(e.occurred_at) as last_at, count(*) as n from core.events e
                 where e.source = any(%s) and e.event_type = any(%s) and e.ingested_at >= greatest(%s, %s)
-                  and e.thread_id is not null and e.payload->'chat'->>'type' = 'single'
+                  and e.thread_id is not null and e.payload->'chat'->>'type' = any(%s)
                   and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)
                   and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
                                   and r.payload->>'target_event_id' = e.event_id::text)
-                group by 1, 2""", (list(CONTACT_SOURCES), list(MESSAGE_TYPES), since, cs, PROCESSOR)).fetchall()
+                group by 1, 2""", (list(CONTACT_SOURCES), list(MESSAGE_TYPES), since, cs, list(CHAT_TYPES), PROCESSOR)).fetchall()
         known = {(r["source"], r["thread_id"]) for r in conn.execute(
             "select source, thread_id from extraction.threads where processor = %s and status in ('dirty','working')",
             (PROCESSOR,)).fetchall()}
@@ -1686,7 +1728,7 @@ def _history_ids(conn, source: str, events: int, threads: int, classes: list[str
     first within each, `threads` conversations at once. Another source (an external assistant's export): oldest first.
     classes: only messages of these privacy classes (a stricter reader: the rest waits for a reader allowed to read it)."""
     base = """from core.events e where e.source = %(src)s and e.event_type = any(%(types)s) and e.thread_id is not null
-              and (not %(contact)s or (e.payload->'chat'->>'type' = 'single' and e.ingested_at < %(start)s))
+              and (not %(contact)s or (e.payload->'chat'->>'type' = any(%(chat_types)s) and e.ingested_at < %(start)s))
               and (%(classes)s::text[] is null or e.privacy_class = any(%(classes)s::text[]))
               and not exists (select 1 from extraction.covered cv where cv.processor = %(proc)s and cv.event_id = e.event_id)
               and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
@@ -1695,7 +1737,8 @@ def _history_ids(conn, source: str, events: int, threads: int, classes: list[str
     start = contacts_start(conn) if contact else None
     if contact and start is None:
         return []
-    args = {"src": source, "types": list(MESSAGE_TYPES), "contact": contact, "start": start, "proc": PROCESSOR, "classes": classes}
+    args = {"src": source, "types": list(MESSAGE_TYPES), "contact": contact, "start": start, "proc": PROCESSOR, "classes": classes,
+            "chat_types": list(CHAT_TYPES)}
     if not contact:
         return [str(r["event_id"]) for r in conn.execute(
             f"select e.event_id {base} order by e.occurred_at, e.event_id limit %(n)s", {**args, "n": events}).fetchall()]
@@ -1830,9 +1873,9 @@ def _history_counts() -> dict:
                                   where cv.processor = %(proc)s and cv.event_id = e.event_id)) read
                                 from core.events e where e.source = %(src)s and e.event_type = any(%(types)s)
                                   and e.thread_id is not null
-                                  and (not %(contact)s or (e.payload->'chat'->>'type' = 'single' and e.ingested_at < %(start)s))""",
+                                  and (not %(contact)s or (e.payload->'chat'->>'type' = any(%(chat_types)s) and e.ingested_at < %(start)s))""",
                              {"proc": PROCESSOR, "src": source, "types": list(MESSAGE_TYPES), "contact": contact,
-                              "start": start}).fetchone()
+                              "start": start, "chat_types": list(CHAT_TYPES)}).fetchone()
             out["sources"][source] = {"messages": r["total"], "read": r["read"], "left": r["total"] - r["read"]}
     return out["sources"]
 
