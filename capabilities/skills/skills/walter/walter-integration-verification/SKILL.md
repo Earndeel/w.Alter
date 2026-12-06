@@ -202,3 +202,36 @@ Send three synthetic `POST http://127.0.0.1:8897/preflight` requests with `Conte
 3. For an Antigravity quota refusal, run `walter-router subscriptions show google-ai-pro` and inspect both `meter` and `windows` for utilization and reset timestamps. A short window can be at 100% while the weekly meter is well below its cap. If a true exhaustion gets only a 15-minute hold, inspect `SUBSCRIPTIONS`, `_reset_of`, and `until_for` in `walter_memory/quota.py`: check both the `antigravity` → `google-ai-pro` mapping and whether reset lookup reads individual windows as well as the aggregate meter. Use the reported future reset of the exhausted window plus five minutes; preserve the 15-minute fallback when there is no usable reset. Do not hard-code the observed timestamp or force retries to test the hold.
 4. Cover the nested exhausted-window case in `tests/test_assimilation.py`. Run `timeout 900 walter-python -m pytest -q tests/test_assimilation.py tests/test_extract2.py` without piping away the exit status. If unrelated tests fail, rerun those selectors on the unchanged baseline under the same runtime before calling them pre-existing; preserve unrelated working-tree edits. Read the live Router meter and check `quota.real_limit` and `quota.until_for` with a locally constructed `QuotaExhausted` error and current UTC time; this exercises hold calculation without making an extraction call.
 5. If you changed worker code and the restart is authorized, restart `walter-memory-pipeline.service`, check `systemctl is-active walter-memory-pipeline.service`, and read `journalctl -u walter-memory-pipeline.service --since '-5 min' --no-pager`. Recheck `system.model_calls` over a fresh interval: report errors, total calls, and the last error timestamp in UTC. Distinguish zero errors with successful calls from zero traffic during a hold, and do not claim post-reset recovery until observed. Return the Guardian verdict in the requested JSON format.
+
+## Isoler un timeout de Memory Autopilot
+
+1. Lis `/walter/cognition/memory/README.md` et le runbook du module. Localise les rapports avec `L=$(walter instance path logs memory-autopilot)` et compare `latest.json` aux derniers `run-*.json`. Relève `summary`, `checks.walter_memory` et `checks.recall_probes` : des sondes groupées autour de 20 s et un `health` autour de 60 s signalent les plafonds du superviseur, pas la durée réelle des opérations. Compare aux derniers runs réussis pour repérer une marge déjà faible.
+2. Reteste le rappel indépendamment du bilan global. Depuis `/walter/cognition/memory`, lance `walter-python -c 'import time; from walter_memory import client; t=time.monotonic(); r=client.call("recall", {"query":"Walter Router choix du modèle par tâche","budget":"low","max_tokens":1024}, caller="memory-autopilot", timeout=110); print(round(time.monotonic()-t,1),r.get("status"),r.get("code"),len(r.get("records") or []))'`. Garde le client officiel : il gère l’accès à la passerelle sans exposer le jeton. Si le rappel revient mais que `time timeout 90 /usr/local/bin/walter-memory health` expire encore, diagnostique `health` séparément.
+3. Vérifie la pression avec `free -m` et `cat /proc/pressure/io`. Ne prends pas l’état Docker `healthy` pour une preuve de latence acceptable. Inspecte les attentes Postgres avec `docker exec walter-pg psql -U walter -d postgres -Atc 'select count(*), datname, state, wait_event_type, wait_event from pg_stat_activity group by 2,3,4,5 order by 1 desc'`. Ici, `postgres` est une base de maintenance, pas un rôle valide ; `-u postgres` côté Docker ne change pas cela. N’affiche pas l’environnement complet du conteneur pour chercher les identifiants.
+4. Profile avant de modifier le code ou les délais. Depuis `/walter/cognition/memory`, exécute ce profilage local, hors du timer ; il n’affiche ni SQL ni paramètres :
+
+```sh
+time timeout 180 walter-python - <<'PY'
+import sys, time
+import psycopg
+from walter_memory import health
+
+original = psycopg.Cursor.execute
+
+def timed(self, *args, **kwargs):
+    caller = sys._getframe(1)
+    start = time.monotonic()
+    try:
+        return original(self, *args, **kwargs)
+    finally:
+        elapsed = time.monotonic() - start
+        if elapsed >= 1:
+            print(f'{elapsed:.1f}s {caller.f_code.co_filename}:{caller.f_lineno} {caller.f_code.co_name}', flush=True)
+
+psycopg.Cursor.execute = timed
+health.check()
+PY
+```
+
+Si `walter_memory/purge.py` domine, suis `verify()` → `ledger()` / `present()` et mesure les cardinalités avec `docker exec walter-pg psql -U walter -d walter -Atc 'select kind, count(*) from system.purge_ledger group by 1'`. Inspecte les index et commence par `EXPLAIN` sur les lectures lentes ; réserve `EXPLAIN ANALYZE` (qui exécute la requête) à une fenêtre adaptée avec un délai borné. Ne désactive pas la vérification de purge pour faire passer le contrôle.
+5. Après toute correction, vérifie séparément que `walter-memory health` finit avec de la marge sous 60 s, puis qu’un nouveau rapport Autopilot, daté après la correction, montre le succès de `checks.walter_memory` et des trois sondes au délai normal. Un rappel manuel réussi ne suffit pas à déclarer le guardian réparé.
