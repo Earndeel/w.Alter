@@ -151,7 +151,8 @@ def chat(messages: list[dict], *, model: str | None = None, poste: str | None = 
         messages = red
     t0 = time.perf_counter()
     try:
-        headers = {"Authorization": f"Bearer {_gateway_token()}", **_channel_headers()}
+        headers = {"Authorization": f"Bearer {_gateway_token()}", **_channel_headers(),
+                   "X-Walter-Budget": budget}   # a label for the Router's spend kinds (backfill = historical work)
         if poste:   # the router decides the reasoning level of the route
             params.pop("reasoning", None)
         else:       # a named model: exactly that one (Router-validated), the paid floor of this budget applies

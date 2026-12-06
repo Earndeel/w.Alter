@@ -78,7 +78,10 @@ GROUP_NOTE = ("Ici c'est une conversation de GROUPE « {title} » (participants 
               "contact = l'auteur du message cité) ou pour la personne qu'elle nomme : jamais pour tous les participants. "
               "who = le nom exact de la personne dont parle l'énoncé (ou monsieur) ; « contact » = l'auteur du message cité. "
               "Une expérience collective (sortie, voyage, fête, projet commun) nomme seulement les participants que les messages "
-              "attestent. Un lien entre deux autres personnes (famille_de, ami_de, travaille_avec…) seulement s'il est dit.")
+              "attestent. Un lien entre deux autres personnes (famille_de, ami_de, travaille_avec…) seulement s'il est dit. "
+              "Monsieur s'appelle {owner} : quand un autre participant parle de « {first} » à la troisième personne (le présente, "
+              "le recommande, le cite), il s'agit de Monsieur (who = monsieur), même si ce participant porte le même prénom ; "
+              "un énoncé n'est pas sur l'auteur du message simplement parce qu'ils ont le même prénom.")
 AWAIT_TEXT = timedelta(minutes=10)    # a voice note without its transcript yet is waited for this long
 KINDS = ("fact", "decision", "preference", "goal", "constraint", "commitment", "correction")
 OWNER_KINDS = {"decision", "preference", "goal", "constraint", "correction"}
@@ -936,10 +939,17 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         tpl, prompt_hash = prompt_for("contact")
         if group:
             people = sorted({m["speaker"] for m in context + seg if m["event_type"] == "message.received" and m.get("speaker")})
+            with connection() as conn:
+                from . import entities as _entities
+                oid = _entities.owner_id(conn)
+                owner_name = (conn.execute("select canonical_name n from core.entities where entity_id = %s", (oid,))
+                              .fetchone() or {}).get("n") if oid else None
+            owner_name = (owner_name or "Monsieur").replace("{", "(").replace("}", ")")
             title = next((m.get("chat_title") for m in seg if m.get("chat_title")), None) or "sans titre"
             tpl = tpl.replace("conversation privée entre Monsieur (le propriétaire) et son contact {contact}",
                               "conversation de groupe entre Monsieur (le propriétaire) et d'autres personnes", 1) \
                      .replace("{context}", GROUP_NOTE.format(title=title.replace("{", "(").replace("}", ")"),
+                                                             owner=owner_name, first=owner_name.split()[0],
                                                              people=", ".join(people[:20]).replace("{", "(").replace("}", ")") or "?")
                               + "\n\n{context}", 1)
             name = "l'auteur du message"
