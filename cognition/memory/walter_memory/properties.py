@@ -160,7 +160,7 @@ def _settle(entries: list[dict], nat: str) -> list[dict]:
 
 def put(gate, entity_id: str, key: str, value, *, source: str, ref: str, events=(), said_by: str | None = None,
         stated_at=None, on=None, precision: str | None = None, display: str | None = None, note: str | None = None,
-        entity: str | None = None) -> str:
+        entity: str | None = None, basis: str | None = None) -> str:
     """One value of one property of one entity, from one source → 'applied' | 'unchanged' | 'skipped'."""
     key = key if key.startswith("x.") or key in vocab() else key_of(key)
     if not key or value in (None, "", [], {}):
@@ -186,17 +186,23 @@ def put(gate, entity_id: str, key: str, value, *, source: str, ref: str, events=
             changed = True
         if same.get("source") == "kardex_legacy" and source != "kardex_legacy":
             same["confirmed_by"], changed = source, True        # Memory confirms what the old card said
+        if ref in (same.get("refs") or [])[:1]:                  # its own source read again: how it is known may sharpen
+            for f, v in (("precision", precision), ("note", note), ("basis", basis)):
+                if v and same.get(f) != v:
+                    same[f], changed = v, True
         if not changed:
             return "unchanged"
     else:
         e = {"value": str(value), "source": source, "refs": [ref], "events": [str(x) for x in events][:6],
              "said_by": said_by, "stated_at": _iso(stated_at), "on": _iso(on), "acquired_at": now,
              "last_confirmed": _iso(stated_at), "precision": precision, "display": display, "note": note,
-             "entity": entity}
+             "entity": entity, "basis": basis}
         entries.append({k: v for k, v in e.items() if v not in (None, [], "")})
     props[key] = _settle(entries, nature(key))
     attrs["properties"] = props
-    h = hashlib.sha1(json.dumps([entity_id, key, nv, ref, _iso(stated_at)], default=str).encode()).hexdigest()[:16]
+    # how a value is known (basis) is part of the write: a requalified reading is a new write, not a replay
+    h = hashlib.sha1(json.dumps([entity_id, key, nv, ref, _iso(stated_at), *([basis] if basis else [])],
+                                default=str).encode()).hexdigest()[:16]
     return gate.alter("entities", entity_id, {"attributes": attrs}, op="attribute", key=f"prop:{h}",
                       verdict="enriches", decided_by=DECIDED, reason=f"propriété {key} ({source})")
 
@@ -305,7 +311,7 @@ def readings(conn, item: dict, people: list[dict], places: list[dict], self_id: 
         d = _date(int(m["d"]), MONTHS[m["m"].lower()], int(m["y"]))
         if who and d:
             out.append({"entity": who, "key": "naissance", "value": d.isoformat(),
-                        "display": f"{d.day} {MONTH_NAMES[d.month]} {d.year}", "precision": "jour"})
+                        "display": f"{d.day} {MONTH_NAMES[d.month]} {d.year}", "precision": "jour", "basis": "dit"})
             out.append({"entity": who, "key": "anniversaire", "value": d.strftime("%m-%d"),
                         "display": f"{d.day} {MONTH_NAMES[d.month]}", "precision": "jour et mois"})
     for m in BORN_YEAR.finditer(text):
@@ -318,9 +324,12 @@ def readings(conn, item: dict, people: list[dict], places: list[dict], self_id: 
         y, n = int(m["y"]), int(m["n"])
         d = _date(int(m["d"]), MONTHS[m["m"].lower()], y - n)
         if who and d and 0 < n < 120:
+            # the day and month are said; the year is a deduction from the age (Monsieur 06/12/2026: « distinguer le
+            # jour et le mois déclarés de l'année déduite » — usable, but it stays a deduction)
             out.append({"entity": who, "key": "naissance", "value": d.isoformat(),
-                        "display": f"{d.day} {MONTH_NAMES[d.month]} {d.year}", "precision": "jour",
-                        "note": f"calculé : {n} ans le {int(m['d'])} {m['m']} {y}"})
+                        "display": f"{d.day} {MONTH_NAMES[d.month]} {d.year}",
+                        "precision": "jour et mois dits, année déduite", "basis": "déduction",
+                        "note": f"année déduite de « {n} ans le {int(m['d'])} {m['m']} {y} »"})
             out.append({"entity": who, "key": "anniversaire", "value": d.strftime("%m-%d"),
                         "display": f"{d.day} {MONTH_NAMES[d.month]}", "precision": "jour et mois"})
     # where a person is / lives: only toward a place Memory knows and the statement names
@@ -450,7 +459,8 @@ def observe(gate, item_id: str) -> dict:
                 r = put(gate, g["entity"], g["key"], g["value"], source="memory", ref=item_id,
                         events=[str(x) for x in (it["source_event_ids"] or [])][:4],
                         said_by=WHO_SAID.get(it["epistemic"] or "", it["epistemic"]), stated_at=when,
-                        precision=g.get("precision"), display=g.get("display"), note=g.get("note"), entity=g.get("place"))
+                        precision=g.get("precision"), display=g.get("display"), note=g.get("note"), entity=g.get("place"),
+                        basis=g.get("basis"))
                 out["set"] += r == "applied"
     except Exception as e:                  # a property never stops a write of knowledge
         log.warning("properties.observe %s: %s", item_id, e)
