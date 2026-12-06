@@ -1,5 +1,8 @@
 {
+ "archived_at": "2026-12-06T04:13:37+00:00",
+ "archived_reason": "not read for 40 days",
  "content_since": "2026-08-12T18:16:50Z",
+ "domain": "computer-use",
  "hermes": {
   "path": "/root/.hermes/skills/.archive/remote-computer-use",
   "sha": "fbcafc4e2795c940a45647ec278661c0d198b86c1fdc983e624b228012bc665a",
@@ -8,6 +11,7 @@
  "imported_at": "2026-10-09T17:16:22+00:00",
  "origin": "hermes-archive-restored",
  "owner": "walter",
+ "reserve": true,
  "restore_reason": "used >= 10 times by Monsieur's sessions (walter_logs) before Hermes' curator absorbed it",
  "store_sha": "fbcafc4e2795c940a45647ec278661c0d198b86c1fdc983e624b228012bc665a"
 }
