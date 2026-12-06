@@ -163,6 +163,12 @@ def pack_settings(path: str | Path | None = None) -> dict:
     if not isinstance(outside, list) or not all(isinstance(x, str) for x in outside):
         raise ValueError("[pack].outside_budget: a list of block ids")
     out["outside_budget"] = list(outside)
+    # optional (05/12): the subject's budget per level (absent = subject_tokens at every level). A ceiling, not a target
+    sub = raw.get("subject_tokens_by_level", {})
+    if not isinstance(sub, dict) or not set(sub) <= {"L1", "L2", "L3", "L4"} or not all(
+            isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in sub.values()):
+        raise ValueError("[pack].subject_tokens_by_level: a positive token budget per level")
+    out["subject_tokens_by_level"] = dict(sub)
     if set(out["budget"]) != {"L0", "L1", "L2", "L3", "L4"} or not all(
             isinstance(v, int) and v > 0 for v in out["budget"].values()):
         raise ValueError("[pack].budget: a positive token budget for each of L0..L4")
