@@ -337,7 +337,11 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
         for proc in ORDER:
             if proc == "memory.understanding" and organic.paused("understanding"):
                 continue                      # keys stay queued, taken up when the stage is active again
-            for row in processing.due(proc, now):
+            rows = processing.due(proc, now)
+            if proc == "memory.understanding":      # Monsieur's order of priorities (06/12/2026), not the queue's dates
+                from . import understanding
+                rows = understanding.ordered(processing.due(proc, now, limit=2000))
+            for row in rows:
                 if time.monotonic() - t0 > max_seconds:
                     return out
                 o = out.setdefault(proc, {"keys": 0, "changed": 0, "errors": 0})

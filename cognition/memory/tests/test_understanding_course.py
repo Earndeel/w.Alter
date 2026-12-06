@@ -135,9 +135,11 @@ def test_observation_writes_its_log_and_state_and_changes_nothing(tmp_path, monk
 
 
 def test_a_deep_reading_needs_a_strong_signal_and_stays_within_the_scope_of_deep_readings():
-    c = thing("component")                                          # W.Alter software: its reference is its documentation
+    c = thing("component")                                          # W.Alter software: no routine understanding at all
+    assert investigate.weigh(f"entity:{c}", decide=never)["course"] == "skip"   # (06/12: its documentation is its reference)
+    c = thing("place")                                              # a place: kept current by the routine revision
     key = understood(c)
-    x = item([c], "Le composant a changé de port")
+    x = item([c], "Le lieu a changé d'adresse")
     changed(x, "supersede", "replaces")
     r = investigate.weigh(key, decide=course("investigate"))
     assert r["course"] == "refresh" and r["decision_said"] == "investigate" and "champ" in r["why"]
