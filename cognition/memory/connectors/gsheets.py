@@ -51,6 +51,15 @@ def _get(url: str, **params) -> dict:
     return {}
 
 
+def modified(sid: str) -> str | None:
+    """Its last modification in Drive (one call): an unchanged sheet is not read again (06/12/2026, Monsieur: « évite
+    les réimports complets lorsque seules quelques données ont changé »)."""
+    try:
+        return _get("https://www.googleapis.com/drive/v3/files/" + sid, fields="modifiedTime").get("modifiedTime")
+    except httpx.HTTPError:
+        return None
+
+
 def read_sheet(sid: str) -> dict:
     meta = _get(API + sid, fields="properties(title),sheets.properties.title")
     tabs = []
@@ -72,9 +81,8 @@ def _cell(v) -> str:
 def record(sheet: dict, name: str, why: str, modified: str | None) -> str:
     import notion
     out = [f"# Google Sheets — « {sheet['title']} » ({name})", "",
-           f"Copie en lecture seule d'un tableau Google Sheets de Monsieur, lue le "
-           f"{notion.day(datetime.now(timezone.utc).isoformat())}"
-           + (f" (modifié dans Drive le {notion.day(modified)})" if modified else "") + ". "
+           "Copie en lecture seule d'un tableau Google Sheets de Monsieur"
+           + (f", modifié dans Drive le {notion.day(modified)}" if modified else "") + ". "
            + (why + ". " if why else "") + "Le tableau fait foi ; la première ligne non vide de chaque onglet sert "
            "d'en-tête. Un tableau peut être une recherche, un brouillon ou un travail : il ne dit pas à lui seul ce que "
            "Monsieur possède, fait ou préfère.", ""]
@@ -105,19 +113,26 @@ def record(sheet: dict, name: str, why: str, modified: str | None) -> str:
     return "\n".join(out)
 
 
-def run(dry_run: bool) -> dict:
+def run(dry_run: bool, changed_only: bool = False) -> dict:
     from walter_memory import documents, ingestion
     inst = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, check=True).stdout.strip()
     specs = json.loads((Path(inst) / "config" / "memory" / "sheets.json").read_text())
     out_dir = Path(inst) / "state" / "memory" / "tableaux"
     summary = {}
     sheets = []
+    unchanged = 0
     for s in specs:
+        s = {**s, "modified": modified(s["id"]) or s.get("modified")}
+        if changed_only and s["modified"] and ingestion.get_checkpoint(CONNECTOR, s["id"]).get("modified") == s["modified"]:
+            unchanged += 1
+            continue
         sh = read_sheet(s["id"])
         sheets.append((s, sh))
         summary[s["name"]] = {t["title"]: len(t["rows"]) for t in sh["tabs"]}
     if dry_run:
-        return {"sheets": summary, "dry_run": True}
+        return {"sheets": summary, "unchanged": unchanged, "dry_run": True}
+    if not sheets:
+        return {"sheets": {}, "unchanged": unchanged}
     out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(out_dir, 0o700)
     for s, sh in sheets:
@@ -132,15 +147,18 @@ def run(dry_run: bool) -> dict:
     from walter_memory.db import connection
     with connection() as conn:
         for s, sh in sheets:
-            ingestion.set_checkpoint(CONNECTOR, s["id"], {"tabs": summary[s["name"]]}, conn=conn)
+            ingestion.set_checkpoint(CONNECTOR, s["id"], {"tabs": summary[s["name"]], "modified": s["modified"]}, conn=conn)
     ingestion.mark_success(CONNECTOR)
-    return {"sheets": summary, "documents": {k: v for k, v in synced.items() if isinstance(v, (int, str))}}
+    return {"sheets": summary, "unchanged": unchanged, "documents": {k: v for k, v in synced.items() if isinstance(v, (int, str))}}
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dry-run", action="store_true")
-    print(json.dumps(run(ap.parse_args().dry_run), ensure_ascii=False, indent=1, default=str))
+    ap.add_argument("--changed-only", action="store_true", help="read only the sheets Drive says were modified since the "
+                    "last read; the scheduled sync uses it")
+    a = ap.parse_args()
+    print(json.dumps(run(a.dry_run, a.changed_only), ensure_ascii=False, indent=1, default=str))
 
 
 if __name__ == "__main__":

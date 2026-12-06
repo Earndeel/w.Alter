@@ -10,6 +10,18 @@ listing the subjects (order numbers and credentials masked) — searchable, cite
 A subject says an order was placed or shipped: not that the object is still owned (inventory stays with its own
 sources; the bank statement and the inventory can be crossed with it later).
 
+06/12/2026 (Monsieur validated « Gmail en quatre couches »): the same reader covers the whole mailbox, still by
+headers only, so nothing Gmail holds is out of Walter's sight:
+1. references — every e-mail that is not human correspondence gets a line (date, sender, subject, its Gmail id; the
+   original opens at https://mail.google.com/mail/u/0/#all/<id>);
+2. index — those lines are searchable through the documents door; security and code messages never keep their subject:
+   « code ou message de sécurité de <expéditeur> à <heure> » only;
+3. deterministic classification — Gmail searches for orders, shipping, invoices, bookings and administrations, then
+   rules on the subject and Gmail's own categories for accounts and subscriptions, social notifications, newsletters
+   and the rest. A subscription e-mail says it existed then, not that it is still active;
+4. model extraction stays with the human correspondence (gmail.py + gmail_filter → events → l3.extract): e-mails already
+   kept as events are not listed again here.
+
 Usage: gmail_commerce.py [--dry-run]        (grant google-memory, gmail.readonly)
 """
 from __future__ import annotations
@@ -43,7 +55,39 @@ KINDS = {
                       "interieur.gouv.fr OR diplomatie.gouv.fr) -in:sent"),
 }
 TITLES = {"commandes": "Commandes", "livraisons": "Expéditions et livraisons", "factures": "Factures et reçus",
-          "reservations": "Réservations et voyages", "administratif": "Courriers d'administrations"}
+          "reservations": "Réservations et voyages", "administratif": "Courriers d'administrations",
+          "securite": "Codes et messages de sécurité", "abonnements": "Comptes et abonnements",
+          "reseaux": "Notifications des réseaux sociaux", "promotions": "Lettres d'information et promotions",
+          "autres": "Autres e-mails automatiques"}
+CAVEAT = {
+    "commandes": "Une commande ne dit pas que l'objet est encore possédé.",
+    "livraisons": "Une expédition ne dit pas que l'objet est encore possédé.",
+    "reservations": "Une réservation ne dit pas que le voyage a eu lieu.",
+    "abonnements": "Un e-mail de compte ou d'abonnement dit qu'il existait à cette date, pas qu'il est encore actif.",
+    "securite": "Le contenu et l'objet de ces messages ne sont jamais copiés : seulement l'expéditeur et l'heure.",
+}
+# rules on the headers of the mail no Gmail search above named (06/12/2026), first match wins; security comes first
+import gmail_filter  # noqa: E402
+SECURITY = re.compile(r"(?i)(mot de passe|password|réinitialis|reset|nouvelle connexion|new (sign[- ]in|login|device)|"
+                      r"connexion (à|a) votre compte|alerte de sécurité|security alert|vérifi\w* (votre|ton) (adresse|e-?mail|"
+                      r"identité)|verify your (email|account|identity)|two[- ]factor|2fa|double authentification)")
+ACCOUNT = re.compile(r"(?i)(abonnement|subscription|renouvel|renewal|essai gratuit|free trial|trial|bienvenue|welcome|"
+                     r"votre compte|your account|membership|adhésion|résiliation|cancel(l)?ation|plan |forfait)")
+NEWSLETTER = re.compile(r"(?i)(newsletter|news@|info@|marketing|promo|digest|hello@|team@)")
+
+
+def classify(m: dict) -> str:
+    """The kind of an e-mail no Gmail search named, from its headers only."""
+    subj, labels = m.get("subject") or "", m.get("labels") or []
+    if gmail_filter.OTP.search(subj) or SECURITY.search(subj):
+        return "securite"
+    if ACCOUNT.search(subj):
+        return "abonnements"
+    if "CATEGORY_SOCIAL" in labels:
+        return "reseaux"
+    if "CATEGORY_PROMOTIONS" in labels or NEWSLETTER.search(m.get("domain", "") + " " + (m.get("sender") or "")):
+        return "promotions"
+    return "autres"
 MOIS = ["", "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
         "novembre", "décembre"]
 NUMBER = re.compile(r"(?<![\w-])[#nN°]*\s?[A-Z]{0,4}[-\s]?\d[\d\s-]{5,}\d\b")
@@ -89,20 +133,22 @@ def record(kind: str, year: int, msgs: list[dict]) -> str:
     for m in msgs:
         groups[(sender_key(m), m["at"].month)].append(m)
     out = [f"# Gmail — {TITLES[kind]} {year} (en-têtes seulement)", "",
-           f"Expéditeur, date et objet des e-mails « {TITLES[kind].lower()} » reçus par Monsieur en {year}, lus le "
-           f"{datetime.now(timezone.utc):%d/%m/%Y}. Les corps ne sont pas lus ; numéros de commande masqués. Une "
-           "commande ou une expédition ne dit pas que l'objet est encore possédé ; une réservation ne dit pas que le "
-           "voyage a eu lieu.", ""]
+           f"Expéditeur, date et objet des e-mails « {TITLES[kind].lower()} » reçus par Monsieur en {year}. Les "
+           "corps ne sont pas lus ; numéros et identifiants masqués. L'original s'ouvre dans Gmail à "
+           "https://mail.google.com/mail/u/0/#all/<identifiant gmail>. " + CAVEAT.get(kind, ""), ""]
     for (key, month), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         names = sorted({m["sender"] for m in ms})
         out.append(f"## {names[0]} — {MOIS[month]} {year} ({kind} {key})")
         seen = set()
         for m in sorted(ms, key=lambda m: m["at"]):
+            if kind == "securite":      # never the subject: a code or a reset link may sit in it
+                out.append(f"- {m['at']:%d/%m %H:%M} : code ou message de sécurité (gmail {m['id']})")
+                continue
             s = subject(m["subject"])
             if (m["at"].date(), s) in seen:
                 continue
             seen.add((m["at"].date(), s))
-            out.append(f"- {m['at']:%d/%m} : {s}")
+            out.append(f"- {m['at']:%d/%m} : {s} (gmail {m['id']})")
         out.append("")
     return "\n".join(out)
 
@@ -110,44 +156,71 @@ def record(kind: str, year: int, msgs: list[dict]) -> str:
 def run(dry_run: bool) -> dict:
     from google_api import Google
     from walter_memory import documents, ingestion
+    from walter_memory.db import connection
     g = Google()
     ids = {k: list_ids(g, q) for k, q in KINDS.items()}
     kind_of: dict[str, str] = {}
     for k in KINDS:                    # one message in one kind: the first that names it (order before shipping…)
         for i in ids[k]:
             kind_of.setdefault(i, k)
-    summary = {"messages": len(kind_of), "by_kind": {k: sum(v == k for v in kind_of.values()) for k in KINDS}}
+    # the rest of the mailbox (06/12/2026): every e-mail not kept as human correspondence gets its reference
+    with connection() as conn:
+        kept = {r["source_id"] for r in conn.execute("select source_id from core.events where source = 'gmail'")}
+    rest = [i for i in list_ids(g, "-in:chats -in:spam -in:trash") if i not in kind_of and i not in kept]
+    summary = {"messages": len(kind_of) + len(rest), "kept_as_correspondence": len(kept)}
     if dry_run:
-        return {**summary, "dry_run": True}
+        return {**summary, "searched_kinds": len(kind_of), "rest": len(rest), "dry_run": True}
     inst = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, check=True).stdout.strip()
     cache = Path(inst) / "cache" / "memory" / "gmail_commerce.json"   # headers already read: never fetched twice
     cache.parent.mkdir(parents=True, exist_ok=True)
     seen = json.loads(cache.read_text()) if cache.exists() else {}
-    for i in kind_of:
-        if i not in seen:
-            m = headers(g, i)
-            seen[i] = {**m, "at": m["at"].isoformat()}
-            if len(seen) % 200 == 0:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(i: str):
+        try:
+            return i, headers(g, i)
+        except Exception:              # noqa: BLE001 — a message deleted meanwhile: the next run lists it no more
+            return i, None
+    todo = [i for i in dict.fromkeys([*kind_of, *rest]) if i not in seen]
+    # ~0.4 s of latency per call from the VM: 8 at a time (≈ 20 / s, under Gmail's 50 metadata reads / s per user)
+    with ThreadPoolExecutor(8) as pool:
+        for n, (i, m) in enumerate(pool.map(one, todo), 1):
+            if m:
+                seen[i] = {**m, "at": m["at"].isoformat()}
+            if n % 1000 == 0:
                 cache.write_text(json.dumps(seen)); os.chmod(cache, 0o600)
     cache.write_text(json.dumps(seen)); os.chmod(cache, 0o600)
+    for i in rest:
+        if i in seen:
+            kind_of[i] = classify(seen[i])
     by: dict[tuple, list[dict]] = defaultdict(list)
     for i, k in kind_of.items():
+        if i not in seen:
+            continue
         m = dict(seen[i], at=datetime.fromisoformat(seen[i]["at"]))
         if "SPAM" in m.get("labels", []) or "TRASH" in m.get("labels", []):
             continue
+        if k != "securite" and (gmail_filter.OTP.search(m["subject"] or "") or SECURITY.search(m["subject"] or "")):
+            k = "securite"             # a code mail an order search also matched: never its subject
         by[(k, m["at"].year)].append(m)
+    summary["by_kind"] = {k: sum(len(v) for (kk, _), v in by.items() if kk == k) for k in TITLES}
     out_dir = Path(inst) / "state" / "memory" / "achats"
     out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(out_dir, 0o700)
-    for (k, y), ms in by.items():
+    written = 0
+    for (k, y), ms in by.items():       # 06/12/2026: a year file is rewritten only when its content changed
         md = out_dir / f"gmail-{k}-{y}.md"
-        md.write_text(record(k, y, ms), encoding="utf-8")
+        text = record(k, y, ms)
+        if md.exists() and md.read_text(encoding="utf-8") == text:
+            continue
+        md.write_text(text, encoding="utf-8")
         os.chmod(md, 0o600)
-    synced = documents.sync()
+        written += 1
+    synced = documents.sync() if written else {}
     ingestion.register_connector(CONNECTOR, "documents", "import",
                                  "Gmail purchases, deliveries, invoices, bookings, administrations: headers only")
     ingestion.mark_success(CONNECTOR)
-    return {**summary, "files": len(by), "documents": {k: v for k, v in synced.items() if isinstance(v, (int, str))}}
+    return {**summary, "files": len(by), "rewritten": written, "documents": {k: v for k, v in synced.items() if isinstance(v, (int, str))}}
 
 
 def main() -> None:

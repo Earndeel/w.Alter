@@ -198,7 +198,7 @@ def record(cards: list[dict]) -> str:
     return "\n".join(out)
 
 
-def run(dry_run: bool) -> dict:
+def run(dry_run: bool, changed_only: bool = False) -> dict:
     from walter_memory import documents, entities, events, ingestion
     from walter_memory.db import connection
     cards, errors = [], {}
@@ -211,6 +211,12 @@ def run(dry_run: bool) -> dict:
     summary = {"shared_keys_dropped": shared, "cards": len(cards), "by_book": {b: sum(c["book"] == b for c in cards) for b in ("google", "mac")},
                "with_phone": sum(bool(phones(c)) for c in cards), "with_email": sum(bool(c["emails"]) for c in cards),
                "birthdays": sum(bool(c["birthday"]) for c in cards), "errors": errors}
+    # 06/12/2026 (Monsieur: « évite les réimports complets lorsque seules quelques données ont changé »): the two books
+    # are read (a few seconds), but nothing is written or reconciled when no card changed since the last complete run
+    digest = entities._digest(sorted(json.dumps(c, sort_keys=True, default=str) for c in cards))
+    if changed_only and not errors and ingestion.get_checkpoint(CONNECTOR, "all").get("digest") == digest:
+        return {**summary, "unchanged": True}
+    summary["digest"] = digest if not errors else None
     if dry_run or not cards:
         return {**summary, "dry_run": dry_run}
     inst = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, check=True).stdout.strip()
@@ -281,7 +287,10 @@ def run(dry_run: bool) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dry-run", action="store_true")
-    print(json.dumps(run(ap.parse_args().dry_run), ensure_ascii=False, indent=1, default=str))
+    ap.add_argument("--changed-only", action="store_true", help="write nothing when no card changed since the last "
+                    "complete run; the scheduled sync uses it")
+    a = ap.parse_args()
+    print(json.dumps(run(a.dry_run, a.changed_only), ensure_ascii=False, indent=1, default=str))
 
 
 if __name__ == "__main__":
