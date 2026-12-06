@@ -209,8 +209,10 @@ def _analysis(conn, entity_id: str, ref: str | None = None):
         return f", preuves jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}/{p['latest'][:4]}" if p.get("latest") else ""
     pts, held = _discreet_gate(u["points"], ref)
     corr = _corrections(conn, pts[:10])
-    lines = [(f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} "
-              f"preuve(s){when(p)}]{_flag(p, corr)}", f"entity:{entity_id}") for p in pts[:10]]
+    conns = relevant_connections(pts[:10], ref)
+    lines = [("\n".join([f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} "
+                          f"preuve(s){when(p)}]{_flag(p, corr)}", *(_connect_line(c) for c in conns.get(i, []))]),
+              f"entity:{entity_id}") for i, p in enumerate(pts[:10])]
     age = (datetime.now(timezone.utc) - u["at"]).days
     tail = _held(held, f"memory_view(entity:{entity_id})")
     tail += [f"- question encore ouverte (n'y réponds pas sans preuve ; à poser si elle change la réponse) : {q}" for q in u["open_questions"][:3]]
@@ -226,23 +228,35 @@ WHO_SAYS = {"stated_owner": "dit par lui", "observed": "observé", "stated_third
 def _provenance(conn, points: list[dict]) -> dict:
     """{item id: (epistemic, confirmed)} of the evidence the points cite — so the owner's view tells what he said from what
     is observed, reported or inferred (mission 03/12/2026: « toujours distinguer observé / déclaré / confirmé / déduit »)."""
-    ids = list({str(i) for p in points for i in (p.get("items") or [])})
+    ids = _uuids(i for p in points for i in (p.get("items") or []))
     if not ids:
         return {}
-    return {str(r["id"]): (r["epistemic"], r["status"] == "verified") for r in conn.execute(
-        "select item_id::text id, epistemic, status from core.derived_items where item_id::text = any(%s)", (ids,))}
+    return {str(r["id"]): (r["epistemic"], r["status"] == "verified") for r in conn.execute(   # uuid[]: the primary key's index
+        "select item_id::text id, epistemic, status from core.derived_items where item_id = any(%s::uuid[])", (ids,))}
 
 
 def _corrections(conn, points: list[dict]) -> dict:
     """{item id: what Monsieur said instead} for the evidence of these points that one of his corrections replaced or
     contested (correction.correct) — shown next to the point until the understanding is reconsidered."""
-    ids = list({str(i) for p in points for i in (p.get("items") or [])})
+    ids = _uuids(i for p in points for i in (p.get("items") or []))
     if not ids:
         return {}
     return {r["id"]: r["said"] for r in conn.execute("""
         select o.item_id::text id, n.content said from core.derived_items o
-        join core.derived_items n on n.item_id::text = coalesce(o.attributes->>'superseded_by', o.attributes->>'contested_by')
-        where o.item_id::text = any(%s) and n.derived_by = 'owner.correction'""", (ids,))}
+        join core.derived_items n on n.item_id = case when coalesce(o.attributes->>'superseded_by', o.attributes->>'contested_by')
+                                                         ~ '^[0-9a-f-]{36}$'
+                                                    then coalesce(o.attributes->>'superseded_by', o.attributes->>'contested_by')::uuid end
+        where o.item_id = any(%s::uuid[]) and n.derived_by = 'owner.correction'""", (ids,))}
+
+
+_UUID_FULL = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _uuids(values) -> list[str]:
+    """Distinct well-formed item ids (lower case), so a lookup can use the primary key's index: comparing
+    `item_id::text` made Postgres read the whole table (05/12/2026: 156 ms a lookup instead of 0.1, about twenty per
+    owner view, which made the portrait miss the pack's deadline)."""
+    return sorted({str(v).lower() for v in values if v and _UUID_FULL.match(str(v).lower())})
 
 
 def _flag(p: dict, corr: dict) -> str:
@@ -288,6 +302,108 @@ def _closest_aspect(text: str | None, aspects: list[tuple[str, dict]]):
     return None
 
 
+# Connections shown with a point (05/12/2026, Monsieur: « ne transmets pas systématiquement toutes les connexions d'un
+# point ; sélectionne celles qui éclairent réellement la demande ; une connexion fragile reste qualifiée comme telle »).
+CONNECT_SIM = 0.30            # local embeddings: a connection this close to the message bears on it
+CONNECT_MAX = 6               # connections served with one view, all points together
+BASIS_SAID = {"solide": "fondement solide", "partielle": "fondement partiel",
+              "fragile": "hypothèse fragile, pas un fait établi"}
+
+
+def _connect_line(c: dict, indent: str = "    ") -> str:
+    basis = BASIS_SAID.get(c.get("basis") or "", f"fondement {c.get('basis') or 'non qualifié'}")
+    return (f"{indent}↔ {c.get('label') or c.get('to') or 'lien'} ({c.get('nature') or 'lien'}, {basis}) : {c.get('why') or ''}"
+            + (f" — éclaire : {c['explains']}" if c.get("explains") else ""))
+
+
+def relevant_connections(points: list[dict], message: str | None, limit: int = CONNECT_MAX) -> dict[int, list[dict]]:
+    """{index of a point: its connections that bear on the message}, at most `limit` in all. Ranked by meaning (local
+    embeddings, no model call) and shared words; a message that names no particular thing (« qui suis-je ? ») gets
+    the solid and partial connections of the first points only — a fragile one is served only when the message
+    reaches it."""
+    cands = [(i, j, c) for i, p in enumerate(points) for j, c in enumerate(p.get("connects") or [])
+             if isinstance(c, dict) and (c.get("why") or c.get("label"))]
+    if not cands or limit <= 0:
+        return {}
+    words = {w for w in re.findall(r"\w{4,}", (message or "").lower())} - OWNER_STOP
+    text = lambda c: f"{c.get('label') or ''} {c.get('to') or ''} {c.get('why') or ''} {c.get('explains') or ''}"  # noqa: E731
+    score = [0.0] * len(cands)
+    if words:
+        for k, (_, _, c) in enumerate(cands):
+            score[k] += 0.1 * len(words & set(re.findall(r"\w{4,}", text(c).lower())))
+        try:
+            import numpy as np
+            from . import search
+            m = np.asarray(search.embed([message[:1500], *(text(c)[:600] for _, _, c in cands)]), dtype=float)
+            sims = m[1:] @ m[0] / (np.linalg.norm(m[1:], axis=1) * np.linalg.norm(m[0]) + 1e-9)
+            score = [a + float(b) for a, b in zip(score, sims)]
+        except Exception:  # noqa: BLE001 — no embeddings: shared words alone decide
+            pass
+        keep = [(sc, k) for k, sc in enumerate(score) if sc >= CONNECT_SIM]
+    else:
+        keep = [(1.0 - 0.01 * i, k) for k, (i, _, c) in enumerate(cands) if c.get("basis") in ("solide", "partielle") and i < 4]
+    out: dict[int, list[dict]] = {}
+    for _, k in sorted(keep, reverse=True)[:limit]:
+        i, _, c = cands[k]
+        if len(out.get(i, [])) < 2:                       # two at most under one point
+            out.setdefault(i, []).append(c)
+    return out
+
+
+def served_understanding(conn, key: str, message: str | None, budget: int, *, changes: bool = True,
+                         gate: str | None = None) -> dict | None:
+    """An understanding as Context serves it for a message (05/12/2026: the L3/L4 subject used to be asked at depth
+    `synthesis`, which only holds what changed since the previous version): its points, closest to the message first,
+    each with its kind and evidence, the connections that bear on the message (qualified), what changed lately and its
+    open questions — within `budget` tokens. Points of his intimate sphere only when the message touches it.
+    → {"text", "sources", "points", "connections"} or None when the key has no understanding readable here."""
+    u = current(conn, key)
+    if not u or not privacy.cloud_readable(u["cls"]) or not u["points"]:
+        return None
+    pts, held = _discreet_gate(u["points"], gate if gate is not None else message)
+    words = {w for w in re.findall(r"\w{4,}", (message or "").lower())} - OWNER_STOP
+    if words:
+        order = sorted(range(len(pts)), key=lambda i: -len(words & set(re.findall(
+            r"\w{4,}", f"{pts[i].get('aspect') or ''} {pts[i]['text']}".lower()))))
+        pts = [pts[i] for i in order]
+    prov, corr = _provenance(conn, pts[:12]), _corrections(conn, pts[:12])
+    conns = relevant_connections(pts[:12], message)
+    title = u.get("title") or key
+    lines = [f"{title} — ce que Walter en comprend ({u['at']:%d/%m/%Y}, {u['evidence']} preuves lues"
+             + (", une preuve a changé depuis)" if u["stale"] else ")")]
+    used, shown, n_conn = _tokens(lines[0]), [], 0
+    for i, p in enumerate(pts[:12]):
+        line = (f"- {'(' + p['aspect'] + ') ' if p.get('aspect') else ''}{p['text']} [{p.get('kind', 'interprétation')}, "
+                f"{_proof(p, prov)}" + (f", jusqu'au {p['latest']}" if p.get("latest") else "") + f"]{_flag(p, corr)}")
+        extra = [_connect_line(c) for c in conns.get(i, [])]
+        cost = _tokens(line) + sum(_tokens(x) for x in extra)
+        if used + cost > budget:
+            break
+        lines += [line, *extra]
+        used += cost
+        n_conn += len(extra)
+        shown += [f"item:{x}" for x in (p.get("items") or [])[:2]]
+    if changes:
+        syn = conn.execute("""select content from views.version where view_key = %s and depth = 'synthesis'
+                              order by version desc limit 1""", (key,)).fetchone()
+        body = [l for l in ((syn or {}).get("content") or "").split("\n")[1:] if l.strip() and l.strip() != "- rien"]
+        if body:
+            ch = ["Ce qui a changé à la dernière lecture :", *body[:4]]
+            if used + sum(_tokens(x) for x in ch) <= budget:
+                lines += ch
+                used += sum(_tokens(x) for x in ch)
+    for q in u["open_questions"][:2]:
+        line = f"- question encore ouverte (ne pas y répondre sans preuve) : {q}"
+        if used + _tokens(line) <= budget:
+            lines.append(line)
+            used += _tokens(line)
+    lines += _held(held, f"memory_view({key})")
+    if len(pts) > 12 or used >= budget:
+        lines.append(f"- détail et preuves : memory_view(\"{key}\", depth=\"details\") ; originaux : memory_events")
+    return {"text": "\n".join(lines), "sources": [key, *dict.fromkeys(shown)][:30], "points": min(len(pts), 12),
+            "connections": n_conn}
+
+
 def _gaps(conn, portrait: dict | None, aspect: dict | None) -> list[str]:
     """What Walter does not know yet, for the owner's view: the open questions of what is shown and the history not yet
     read (an absence there is not a proof)."""
@@ -323,9 +439,11 @@ def _owner_view(conn, ref: str, budget: int, gate: str | None = None) -> tuple[s
             pts = sorted(pts, key=lambda p: -len(words & set(re.findall(r"\w{4,}", f"{p.get('aspect') or ''} {p['text']}".lower()))))
         lines = [f"### Qui il est (portrait de Walter du {portrait['at']:%d/%m/%Y}, {portrait['evidence']} éléments"
                  + (", une preuve a changé depuis)" if portrait["stale"] else ")")]
-        for p in pts[:8 if not asked else 4]:
-            line = (f"- {p.get('aspect') + ' : ' if p.get('aspect') else ''}{p['text']} [{p.get('kind', 'interprétation')}, "
-                    f"{_proof(p, prov)}]{_flag(p, corr)}")
+        head_pts = pts[:8 if not asked else 4]
+        head_conns = relevant_connections(head_pts, gate, limit=CONNECT_MAX // 2)
+        for i, p in enumerate(head_pts):
+            line = "\n".join([(f"- {p.get('aspect') + ' : ' if p.get('aspect') else ''}{p['text']} [{p.get('kind', 'interprétation')}, "
+                                f"{_proof(p, prov)}]{_flag(p, corr)}"), *(_connect_line(c) for c in head_conns.get(i, []))])
             if used + _tokens(line) > max(budget, 300) // 2:
                 break
             lines.append(line)
@@ -372,8 +490,12 @@ def _owner_view(conn, ref: str, budget: int, gate: str | None = None) -> tuple[s
                 aspect, f = best
                 prov.update(_provenance(conn, f["points"]))
                 deep = [f"### {aspect.capitalize()}, en profondeur (analyse de Walter du {f['at']:%d/%m/%Y}, {f['evidence']} éléments)"]
-                for p in sorted(_discreet_gate(f["points"], gate)[0], key=lambda p: -len(words & set(re.findall(r"\w{4,}", p["text"].lower()))))[:6]:
-                    line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}]{_flag(p, _corrections(conn, [p]))}"
+                deep_pts = sorted(_discreet_gate(f["points"], gate)[0], key=lambda p: -len(words & set(re.findall(r"\w{4,}", p["text"].lower()))))[:6]
+                deep_conns = relevant_connections(deep_pts, gate)
+                deep_corr = _corrections(conn, deep_pts)
+                for k, p in enumerate(deep_pts):
+                    line = "\n".join([f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}]{_flag(p, deep_corr)}",
+                                       *(_connect_line(c) for c in deep_conns.get(k, []))])
                     if used + _tokens(line) > max(budget, 300) * 3 // 4:
                         break
                     deep.append(line)
@@ -395,8 +517,9 @@ def _owner_view(conn, ref: str, budget: int, gate: str | None = None) -> tuple[s
         lines = [head]
         cpts = _discreet_gate(c["points"], gate)[0]
         prov = _provenance(conn, cpts[:each])
+        ccorr = _corrections(conn, cpts[:each])
         for p in cpts[:each]:
-            line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]" + _flag(p, _corrections(conn, [p]))
+            line = f"- {p['text']} [{p.get('kind', 'interprétation')}, {_proof(p, prov)}" + (f", jusqu'au {p['latest'][8:10]}/{p['latest'][5:7]}" if p.get("latest") else "") + "]" + _flag(p, ccorr)
             if used + _tokens(line) > max(budget, 300):
                 break
             lines.append(line)

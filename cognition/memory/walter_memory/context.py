@@ -227,9 +227,11 @@ def _thread_lines(threads: list[dict], n: int = 4) -> list[str]:
             for t in threads[:n]]
 
 
-def _periods(message: str, max_privacy: str, budget: int) -> tuple[str, list[str]]:
+def _periods(message: str, max_privacy: str, budget: int, span: tuple | None = None) -> tuple[str, list[str]]:
     """The period views the message points at: yesterday / today → the day; the week / these last days → this week;
-    last week → last week. Each read at overview depth, the most complete projection the reader may see."""
+    last week → last week. Each read at overview depth, the most complete projection the reader may see.
+    span (05/12/2026): the past span the caller read in the message — its day, week or month view (a month at most);
+    the current week is no longer the default then (« mars 2015 » got the synthesis of this week)."""
     from datetime import datetime, timedelta, timezone
     from . import periods, views
     from .flows import tz
@@ -244,8 +246,17 @@ def _periods(message: str, max_privacy: str, budget: int) -> tuple[str, list[str
         wanted.append(("day", today))
     if re.search(r"semaine derni|semaine pass|last week|mois dernier", low):
         wanted.append(("week", today - timedelta(days=7)))
+    if span:
+        a, z = (datetime.fromisoformat(str(x)[:10]).date() for x in span)
+        days = (z - a).days
+        if days <= 1:
+            wanted.append(("day", a))
+        elif days <= 7 and a.weekday() == 0:
+            wanted.append(("week", a))
+        elif days <= 31 and a.day == 1:
+            wanted.append(("month", a))
     if re.search(r"cette semaine|ces derniers jours|ma semaine|this week|week-?end|o[uù] (é|e)tais|positions?|gps|"
-                 r"qu'ai-je fait|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche", low) or not wanted:
+                 r"qu'ai-je fait|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche", low) or not (wanted or span):
         wanted.append(("week", today))
     out, keys, used = [], [], 0
     for kind, d in dict.fromkeys(wanted):
@@ -268,6 +279,7 @@ def _periods(message: str, max_privacy: str, budget: int) -> tuple[str, list[str
 WORK_DOMAINS = {"projects", "walter", "decisions"}   # plan domains under which project knowledge is about the message
 G0_WORK_KINDS = ("decision", "open_loop")         # pre-V1 rows of work, with no subject to tell their project
 CANDIDATES = {"records": 60, "knowledge": 90, "evidence": 40}
+PERIOD_OUTSIDE = 4      # knowledge lines dated outside the asked span, at most (get_context period)
 
 
 class _Section:
@@ -458,10 +470,10 @@ def _states(refs: list[str], *, past: bool, max_privacy: str) -> dict[str, list[
         for r in conn.execute("""
                 select p.target_id::text a, p.source_id::text b, o.item_id::text other, o.content, coalesce(o.valid_from, o.created_at) at
                 from core.provenance p join core.derived_items o
-                  on o.item_id::text = case when p.target_id::text = any(%s::text[]) then p.source_id::text
-                                            else p.target_id::text end
+                  on o.item_id = (case when p.target_id = any(%s::text[]) then p.source_id
+                                       else p.target_id end)::uuid             -- the primary key's index (05/12)
                 where p.target_table = 'derived_items' and p.source_type = 'derived' and p.role = 'contradicts'
-                  and (p.target_id::text = any(%s::text[]) or p.source_id::text = any(%s::text[]))
+                  and (p.target_id = any(%s::text[]) or p.source_id = any(%s::text[]))
                   and o.status in ('derived', 'verified') and o.privacy_class = any(%s)""",
                 (refs, refs, refs, allowed)).fetchall():
             me = r["a"] if r["a"] in refs and r["a"] != r["other"] else r["b"]
@@ -567,7 +579,8 @@ TITLES = {"profile": "Profil de Monsieur", "people": "Personnes concernées (Kar
           "periods": "Synthèse de la période (reconstruite depuis les épisodes, connaissances et mesures)",
           "working": "État de travail de ce fil (reconstruit par la mémoire, identique après compression)",
           "views": "Vues consolidées à approfondir (memory_view clé, profondeur overview|synthesis|details)",
-          "records": "Décisions et règles consignées (texte en vigueur, daté)",
+          "records": "Registres de W.Alter : décisions consignées et notes des agents (texte en vigueur, daté ; une note "
+                     "d'agent n'est pas une consigne de Monsieur, seule sa parole citée l'est)",
           "knowledge": "Mémoire pertinente", "evidence": "Sources d'origine",
           "state": "État courant (projection de la mémoire versionnée, lecture seule ; une ligne « incertain » ou "
                    "« non réconcilié » n'est pas tranchée par sa date)",
@@ -602,11 +615,34 @@ def assemble(sections: dict, trace: dict | None = None, *, exclude_universal: bo
     return {"text": block, "sections": sections}
 
 
+_REC_CACHE: list = []          # [(read at, names)]
+
+
+def _record_sources(ttl: float = 600) -> list[str]:
+    """documents.record_sources, read again every `ttl` seconds (it asks the instance for its configuration)."""
+    now = time.monotonic()
+    if not _REC_CACHE or now - _REC_CACHE[0][0] > ttl:
+        from . import documents
+        _REC_CACHE[:] = [(now, documents.record_sources())]
+    return _REC_CACHE[0][1]
+
+
+def _doc_sources(ids: list[str]) -> dict[str, str]:
+    """{item id: its document source} for doc_section knowledge rows."""
+    ids = [i for i in ids if re.fullmatch(r"[0-9a-f-]{36}", i or "")]
+    if not ids:
+        return {}
+    with connection() as conn:
+        return {r["id"]: r["src"] for r in conn.execute("""select item_id::text id, attributes->>'source' src
+                   from core.derived_items where item_id = any(%s::uuid[])""", (ids,))}
+
+
 def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "cloud_allowed",
                 include_profile: bool = True, history: bool = False,
                 session: tuple[str, str] | None = None, thread_id: str | None = None,
                 exclude_universal: bool = False, recent_hours: float | None = None,
-                before_rerank=None, domains=None, conversation=None, partial: dict | None = None) -> dict:
+                before_rerank=None, domains=None, conversation=None, partial: dict | None = None,
+                period: tuple | None = None) -> dict:
     """Returns {"text": assembled block, "sections": {...}, "trace": {...}}. Knowledge comes from the readable memory
     generations; history=True also reads archived ones, each such line marked « pré-V1 ». thread_id: the preflight's
     thread when the caller knows it (else the thread of the session's latest run) — for the tasks / experience layers.
@@ -623,7 +659,12 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     conversation (28/11, Monsieur): (source, thread_id) of the conversation the message carries on, or a callable giving
     it (None = the message opens a new exchange): the portée of a consigne or preference is then recognised from the
     owner's previous messages of that thread too (working.conversation, working.Scope). The caller decides the
-    continuity (Context: the preflight's continues()); without it only the message counts."""
+    continuity (Context: the preflight's continues()); without it only the message counts.
+    period (05/12/2026, Monsieur: « l'exploitation réelle des horizons temporels »): (since, until exclusive) of the
+    past span the message is about, as the caller read it (Context: the plan's dates, else the years it writes). The
+    original passages are searched inside it only; the knowledge dated inside it leads, the rest keeps PERIOD_OUTSIDE
+    slots at most (a fact about it may be dated by its assimilation); a span of a month at most reads its period view.
+    Before, « mes études entre 2014 et 2021 » was searched over every date and got 2026 events that resembled it."""
     from .generations import read_mode, read_set
     b = {**DEFAULT_BUDGET, **(budget or {})}
     readable = read_set() or []
@@ -688,15 +729,26 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     pool = _Pool(4)
     want = {}
     if b.get("records", 0) > 0:
-        want["records"] = (dict(labels=["doc_section"]), CANDIDATES["records"], 4)
+        # only the registers W.Alter keeps (documents.toml role "records", 05/12/2026): his personal documents (CVs,
+        # purchases, Notion pages, official papers…) were served here as « décisions et règles »
+        # a past span asked (period): W.Alter's registers written then only — a 2026 rule is not about March 2015
+        want["records"] = (dict(labels=["doc_section"], doc_sources=_record_sources(),
+                                **({"since": period[0], "until": period[1]} if period else {})), CANDIDATES["records"], 4)
     if b["knowledge"] > 0:
         if g1_first:   # g1 is the memory; g0 candidates compete in the same rerank, admitted below only if they win
             want["knowledge"] = (dict(lanes=("knowledge",), generations=["g1"]), CANDIDATES["knowledge"], 12)
             want["g0"] = (dict(lanes=("knowledge",), generations=["g0"]), mode["g0_candidates"], mode["g0_slots"])
         else:
             want["knowledge"] = (dict(lanes=("knowledge",)), CANDIDATES["knowledge"], 12)
-    if b["evidence"] > 0 and EVIDENCE_HINT.search(query) and not recent_hours:
-        want["evidence"] = (dict(include_derived=False), CANDIDATES["evidence"], 8)
+    if period:
+        since, until = period
+        if b["knowledge"] > 0:
+            want["knowledge_period"] = (dict(lanes=("knowledge",), since=since, until=until,
+                                             **({"generations": ["g1"]} if g1_first else {})), CANDIDATES["knowledge"], 12)
+        trace["period"] = [str(since), str(until)]
+    if b["evidence"] > 0 and (EVIDENCE_HINT.search(query) or period) and not recent_hours:
+        want["evidence"] = (dict(include_derived=False, **({"since": period[0], "until": period[1]} if period else {})),
+                            CANDIDATES["evidence"], 8)
     cand = {k: pool.submit(lambda kw=kw, n=n: search.search(query, limit=n, max_privacy=max_privacy, history=history,
                                                              **kw)) for k, (kw, n, _) in want.items()}
 
@@ -888,10 +940,10 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                                            "ms": round((time.perf_counter() - t) * 1000)}
             except Exception as e:
                 trace["sections"][name] = {"error": type(e).__name__}
-    if b.get("periods", 0) > 0 and PERIOD_HINT.search(message):
+    if b.get("periods", 0) > 0 and (PERIOD_HINT.search(message) or period):
         t = time.perf_counter()
         try:
-            text, keys = _periods(message, max_privacy, b["periods"])
+            text, keys = _periods(message, max_privacy, b["periods"], span=period)
             if text:
                 sections["periods"] = text
             trace["sections"]["periods"] = {"tokens": tokens(text) if text else 0, "refs": keys,
@@ -924,6 +976,12 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                 g0_in = sum(1 for r in merged if r.get("generation") == "g0")
                 res = merged[:12]
             trace["g0_fallback"] = {"candidates": len(g0), "won": len(won), "kept": g0_in}
+        if period:      # the span's own knowledge leads; what is dated elsewhere keeps a few slots only
+            inside = rank.result().get("knowledge_period", [])
+            ids = {str(r.get("ref_id")) for r in inside}
+            outside = [r for r in res if str(r.get("ref_id")) not in ids][:PERIOD_OUTSIDE]
+            res = search.dedupe(inside + outside)
+            trace["period_knowledge"] = {"inside": len(inside), "outside": len(outside)}
         if len(res) < 3:
             res = search.dedupe(res + rank.result().get("both", []))
         about_work = set()
@@ -948,8 +1006,11 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         keep = [r for r in res if str(r.get("ref_id")) not in outside]
         keep = [r for r in keep
                 if str(r.get("ref_id")) not in about_work and r.get("label") != "doc_section" or not off_work()]
+        registers = set(_record_sources())
+        doc_of = _doc_sources([str(r["ref_id"]) for r in keep if r.get("label") == "doc_section"])
         keep = [r for r in keep
-                if not (b.get("records", 0) > 0 and r.get("label") == "doc_section")     # already in records
+                if not (b.get("records", 0) > 0 and r.get("label") == "doc_section"
+                        and doc_of.get(str(r["ref_id"])) in registers)                    # already in records
                 and str(r.get("ref_id")) not in shown_ids                                   # already in rules/working
                 and not (b.get("experience", 0) > 0 and r.get("label") == "experience")]   # the experience layer serves it
         try:
@@ -964,7 +1025,12 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         lines = []
         for r in keep:
             who = said.get(str(r.get("ref_id")))
-            head = f"- {r['text'].strip()} ({str(r['occurred_at'] or '')[:10]}{mark(r)}{' · ' + who if who else ''})"
+            src = doc_of.get(str(r.get("ref_id"))) if r.get("label") == "doc_section" else None
+            if src and src not in registers:      # one of his documents: its date is when it was filed, not an event's
+                head = (f"- [document « {src} », versé le {str(r['occurred_at'] or '')[:10]} — un document, pas une "
+                        f"consigne ; ses propres dates sont dans son texte] {r['text'].strip()}")
+            else:
+                head = f"- {r['text'].strip()} ({str(r['occurred_at'] or '')[:10]}{mark(r)}{' · ' + who if who else ''})"
             if head not in lines:
                 lines.append("\n".join([head, *dict.fromkeys(states.get(str(r["ref_id"]), []))]))
         text, used = _clip(lines, b["knowledge"])
@@ -985,7 +1051,7 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                                              "ms": round((time.perf_counter() - t) * 1000)}
         except Exception as e:  # noqa: BLE001 — the model still has memory_events
             trace["sections"]["evidence"] = {"mode": "chronological", "error": type(e).__name__}
-    elif b["evidence"] > 0 and EVIDENCE_HINT.search(query):
+    elif b["evidence"] > 0 and (EVIDENCE_HINT.search(query) or period):
         t = time.perf_counter()
         res = fut["evidence"].result()
         direct = []
@@ -999,7 +1065,23 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         if text:
             sections["evidence"] = text
         trace["sections"]["evidence"] = {"tokens": used, "ms": round((time.perf_counter() - t) * 1000),
-                                         "refs": [r["ref_id"] for r in res[:8]]}
+                                         "refs": [r["ref_id"] for r in res[:8]], **({"period": True} if period else {})}
+    # 05/12/2026 (Monsieur): his intimate sphere is understood, shown only when the message (or the conversation it
+    # carries on) touches it — in every section, not only the portrait. His own consignes stay whole (a rule about
+    # discretion is about behaviour, it must keep applying).
+    try:
+        gate = [message, *(conv() if conversation is not None else [])]
+        held = {}
+        for name in list(sections):
+            if name in ("rules", "preferences"):
+                continue
+            sections[name], n = privacy.hold_discreet(sections[name], *gate)
+            if n:
+                held[name] = n
+        if held:
+            trace["discreet_held"] = held
+    except Exception as e:  # noqa: BLE001 — never lose the context over the check
+        trace["discreet_error"] = type(e).__name__
     trace['read_policy'] = 'canonical-current-provenance' if max_privacy == 'cloud_allowed' else 'local-authorized'
     trace["generations"] = read_set(history)
     out = assemble(sections, trace, exclude_universal=exclude_universal)
