@@ -1,0 +1,11 @@
+{
+ "base_sha": "e75bbebf3275b909839eace1d9c9123404a2b8b495be07880b7e0a22d56fe0b6",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-06T04:13:25.486193+00:00",
+ "domain": "walter",
+ "kind": "patch",
+ "reason": "Ajoute une procédure spécifique aux alertes Memory Autopilot : distinguer la récupération du rappel d’un bilan de santé encore bloqué, utiliser le bon rôle Postgres et attribuer la latence à une requête sans exposer ses paramètres. Le rappel est revenu en 5,2 s alors que `health` dépassait encore 90 s ; le profilage a attribué environ 93 s sur 103 à deux requêtes de `purge.verify()`. La session ne montre ni correction validée ni retour au vert du guardian. [session walter/vm/b3fc4714-2cb0-4a9f-b07e-9e21b7f53d31]",
+ "runtime": "learner",
+ "session_id": "walter/vm/b3fc4714-2cb0-4a9f-b07e-9e21b7f53d31",
+ "target": "walter-integration-verification"
+}
