@@ -512,3 +512,31 @@ def discreet(*texts: str | None) -> bool:
     """True when a text belongs to his intimate sphere (see DISCREET)."""
     t = " ".join(x for x in texts if x)
     return bool(t) and bool(DISCREET.search(t) or CATEGORY_PATTERNS["intimate"].search(t))
+
+
+HELD_NOTE = ("- ({n} ligne(s) de vie intime/affective non montrée(s) : pas en jeu dans ce message ; memory_view / "
+             "memory_search les donnent si la demande en a réellement besoin)")
+
+
+def hold_discreet(text: str, *gate: str | None) -> tuple[str, int]:
+    """(text, lines held): every line of his intimate sphere (with the lines indented under it) is left out when the
+    gate (the message, the conversation it carries on) does not touch that sphere. Monsieur 05/12/2026: « Les règles
+    de confidentialité doivent s'appliquer à l'ensemble des blocs de Context, pas uniquement au portrait. » Headings
+    stay; the note says how many lines were held and where to read them."""
+    if not text or discreet(*gate):
+        return text, 0
+    out, held, under = [], 0, None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if under is not None and line.strip() and indent > under:
+            held += 1
+            continue
+        under = None
+        if not line.lstrip().startswith("#") and discreet(line):
+            held += 1
+            under = indent
+            continue
+        out.append(line)
+    if held:
+        out.append(HELD_NOTE.format(n=held))
+    return "\n".join(out), held

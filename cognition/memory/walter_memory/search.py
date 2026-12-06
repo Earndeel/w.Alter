@@ -310,7 +310,8 @@ LABEL_WEIGHT = {"summary": 0.5, "open_loop": 0.5}
 def search_lanes(query: str, *, lanes: tuple[str, ...] = ("knowledge", "evidence"), limit: int = 10,
                  sources: list[str] | None = None, labels: list[str] | None = None, since: Any = None,
                  until: Any = None, thread_id: str | None = None, max_privacy: str = "local_only",
-                 candidates: int = 60, generations: list[str] | None = None) -> dict[str, list[dict]]:
+                 candidates: int = 60, generations: list[str] | None = None,
+                 doc_sources: list[str] | None = None) -> dict[str, list[dict]]:
     """Hybrid search (FTS + vectors fused by RRF) per lane, each lane ranked on its own. For cloud callers every row
     is checked against its canonical owner (read_policy) before the cut, so a filtered row doesn't shorten the list."""
     where, args = ["not c.hidden", "c.dup_of is null", "c.privacy_class = any(%s)"], [privacy.allowed_classes(max_privacy)]
@@ -324,6 +325,9 @@ def search_lanes(query: str, *, lanes: tuple[str, ...] = ("knowledge", "evidence
         where.append("c.occurred_at < %s"); args.append(until)
     if thread_id:
         where.append("c.thread_id = %s"); args.append(thread_id)
+    if doc_sources is not None:   # documents.record_sources (05/12): the knowledge rows of these document sources only
+        where.append("""exists (select 1 from core.derived_items dd where dd.item_id = c.ref_id
+                                and dd.attributes->>'source' = any(%s))"""); args.append(doc_sources)
     if generations is not None:   # memory generations (P1.0): interpretations of the readable generations; evidence always
         where.append("(c.generation is null or c.generation = any(%s))"); args.append(generations)
     qv = vec(embed([query])[0])
@@ -402,7 +406,7 @@ def search(query: str, *, limit: int = 10, sources: list[str] | None = None, lab
            since: Any = None, until: Any = None, thread_id: str | None = None, include_derived: bool = True,
            max_privacy: str = "local_only", rerank: bool = False, candidates: int = 60,
            lanes: tuple[str, ...] | None = None, history: bool = False,
-           generations: list[str] | None = None) -> list[dict]:
+           generations: list[str] | None = None, doc_sources: list[str] | None = None) -> list[dict]:
     """Both lanes fused by score (or the given lanes), optionally reranked. Derived knowledge comes from the readable
     memory generations; history=True reads every generation (pre-V1 interpretations included, labelled);
     `generations` narrows the read set (Context's g1_first read: one pool per generation)."""
@@ -414,7 +418,7 @@ def search(query: str, *, limit: int = 10, sources: list[str] | None = None, lab
     lanes = lanes or (("knowledge", "evidence") if include_derived else ("evidence",))
     per_lane = search_lanes(query, lanes=lanes, limit=max(limit, candidates if rerank else limit), sources=sources,
                             labels=labels, since=since, until=until, thread_id=thread_id, max_privacy=max_privacy,
-                            candidates=max(10, candidates // len(lanes)), generations=gens)
+                            candidates=max(10, candidates // len(lanes)), generations=gens, doc_sources=doc_sources)
     results = sorted((r for rows in per_lane.values() for r in rows), key=lambda r: r["score"], reverse=True)
     if rerank and results:
         results = _rerank(query, results, limit)

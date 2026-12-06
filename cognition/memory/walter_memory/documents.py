@@ -67,6 +67,18 @@ def _raise_unavailable(stats: dict) -> dict:
     return stats
 
 
+ROLES = ("records", "document")
+
+
+def record_sources() -> list[str]:
+    """The sources declared `role = "records"`: the registers W.Alter keeps (decisions, agents' notes, his rules and
+    identity files). Every other source is his documents (05/12/2026)."""
+    try:
+        return [s["name"] for s in config() if s.get("role") == "records"]
+    except Exception:  # noqa: BLE001 — no configuration readable: no register rather than every document as one
+        return []
+
+
 def config() -> list[dict]:
     try:
         path = subprocess.run(["walter", "instance", "config", "memory", "documents.toml"], capture_output=True,
@@ -84,6 +96,8 @@ def config() -> list[dict]:
             if src["name"] in names:
                 raise ValueError("source names must be unique")
             names.add(src["name"])
+            if src.get("role", "document") not in ROLES:
+                raise ValueError(f"source {src['name']}: role is one of {ROLES}")
             if src.get("split", "h2") not in ("file", "h2") or src.get("privacy", "cloud_allowed") not in privacy.ORDER:
                 raise ValueError("invalid source split or privacy class")
             excluded = src.get("exclude", [])
