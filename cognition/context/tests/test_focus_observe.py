@@ -34,6 +34,19 @@ def test_each_element_its_own_depth_ceiling_and_exclusion(monkeypatch):
     assert "not chosen ≠ forbidden" in out["open"]
     low = F.elements(sig, msg, {"level": "L2"})                          # the level is the ceiling of the whole
     assert {e["served"] for e in low["elements"]} == {"overview"}
+    assert not any("served_if_exact_kept" in e for e in low["elements"])
+
+
+def test_a_word_for_word_element_keeps_its_originals_under_a_low_level_in_the_comparison(monkeypatch):
+    fake_memory(monkeypatch, {})
+    msg = "Cite le message exact de Hani sur Sagora."
+    plan = {"level": "L1", "entities": [{"ref": "Hani", "entity_id": "e1", "status": "certain", "type": "person",
+                                         "name": "Hani"}]}
+    out = F.elements({"context.focus": sp("Hani", "Sagora"), "context.focus_exact": sp("message exact de Hani")}, msg, plan)
+    by = {e["text"]: e for e in out["elements"]}
+    assert by["Hani"]["served"] == "index"                   # today's rule: capped by L1
+    assert by["Hani"]["served_if_exact_kept"] == "sources"   # compared: its originals only
+    assert "served_if_exact_kept" not in by["Sagora"]                          # the rest keeps the ceiling
 
 
 def test_entities_dates_and_spans_not_in_the_message(monkeypatch):

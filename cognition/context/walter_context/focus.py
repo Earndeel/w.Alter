@@ -13,7 +13,8 @@ reuses Memory: the entities Memory already resolved for the plan, the dates the 
 a pack until Monsieur activates it.
 
 Three scales stay apart: the plan's level L0–L4 is the ceiling of the whole (an element's depth is served at most at
-the level's depth), the Router's L1–L3 is the model's power, decision.effort the engine's budget.
+the level's depth), the Router's L1–L3 is the model's power, decision.effort the engine's budget. Observed beside it
+(06/12): `served_if_exact_kept` = an element asked word for word keeps its own originals under any level.
 """
 from __future__ import annotations
 
@@ -131,7 +132,12 @@ def elements(signals: dict, message: str, plan: dict) -> dict:
         asked = ASKED["exact"] if any(_overlap(t, x) for x in exact) else \
             ASKED["deep"] if any(_overlap(t, x) for x in deep) else ASKED["plain"]
         served = min(asked, ceiling, key=ORDER.index)
+        # compared in observation (Monsieur 06/12: « une citation exacte peut nécessiter les originaux sans justifier
+        # un contexte global volumineux »): the level would cap the whole, not the exactness of one element — its
+        # own originals only, whatever the level; the other elements keep the ceiling
+        alt = asked if asked == ASKED["exact"] else served
         out.append({"text": t, **nature(t, plan, message), "depth": asked, "served": served,
+                    **({"served_if_exact_kept": alt} if alt != served else {}),
                     **({"horizon": h} if (h := _horizon(t, plan, message)) else {})})
     return {"elements": out[:MAX_ELEMENTS], **({"beyond": [e["text"] for e in out[MAX_ELEMENTS:]]} if len(out) > MAX_ELEMENTS else {}),
             "excluded_by_owner": [{"text": t, **nature(t, plan, message)} for t in excluded],
