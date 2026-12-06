@@ -6,6 +6,7 @@
 # Entry points named first by each module's one-line presentation (M0), plus the module guides.
 core = [
   "memory_context", "memory_search", "memory_events", "person_lookup",
+  "memory_learn",     # 06/12/2026 (Monsieur): what Walter reads in an original, recorded with its proof
   "tasks_list", "task_create", "task_update",
   "logs_search",
   "vault_search",
@@ -24,6 +25,7 @@ core = [
 # browse, run or secret tool; the CLI's own allow-list repeats this set (defence in depth: walter_call is not allowed).
 understanding = [
   "memory_search", "memory_events", "memory_view", "memory_context", "memory_recall", "person_lookup", "vault_search",
+  "finance_totals",   # 06/12/2026 (Monsieur): bank aggregates only, never an operation line
 ]
 
 [clients.dsh]

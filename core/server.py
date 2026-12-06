@@ -397,6 +397,22 @@ def memory_context(query: str, include_profile: bool = False, history: bool = Fa
 
 
 @mcp.tool()
+def memory_learn(statement: str, proof: list[str], kind: str = "fact") -> str:
+    """Record in Walter Memory a durable fact you just read in an original (a message, an e-mail, a document), without
+    waiting to be asked — when it is new or more precise than what memory_context / memory_search returned (an
+    address, a date, a name, a decision, a preference of Monsieur or of someone close). `statement` = one sentence that
+    stands alone (who, what, when); `proof` = the event ids you read it in (memory_events gives them; at least one);
+    kind = fact | preference | commitment | decision | goal | constraint. It goes through Memory's normal write gate
+    (privacy, reconciliation: an identical known fact becomes a confirmation, properties of the people and places).
+    Never a credential, never a guess or an interpretation: only what the original says. Recorded as reported by
+    W.Alter, never as Monsieur's word."""
+    args = ["learn", statement, "--kind", kind or "fact", "--caller", "walter-engine"]
+    for p in proof or []:
+        args += ["--proof", str(p)]
+    return _walter_memory(*args, timeout=90)
+
+
+@mcp.tool()
 def memory_correct(said: str, correction: str, target: str = "", kind: str = "correction") -> str:
     """Apply a correction Monsieur makes in this conversation to his memory: a fact, a misread event, a wrong
     attribution, a preference, obsolete information, a relation, a connection, an interpretation, a hypothesis or a
@@ -454,6 +470,25 @@ def finance_query(merchant: str = "", category: str = "", text: str = "", since:
     … », « mes abonnements » (with memory_view key="finances" for the overview). A transfer between his own accounts
     is never spending; a purchase does not prove he still owns the object."""
     args = ["finances", "query", "--limit", str(max(0, min(int(limit), 100))), "--actor", "mcp"]
+    for flag, value in (("--merchant", merchant), ("--category", category), ("--text", text), ("--since", since),
+                        ("--until", until), ("--nature", nature), ("--currency", currency), ("--group-by", group_by)):
+        if value:
+            args += [flag, str(value)]
+    for flag, value in (("--min-amount", min_amount), ("--max-amount", max_amount)):
+        if value is not None:
+            args += [flag, str(value)]
+    return _walter_memory(*args, timeout=90)
+
+
+@mcp.tool()
+def finance_totals(merchant: str = "", category: str = "", text: str = "", since: str = "", until: str = "",
+                   nature: str = "", currency: str = "", min_amount: float | None = None,
+                   max_amount: float | None = None, group_by: str = "") -> str:
+    """The owner's bank aggregates only (same filters as finance_query): totals per currency and groups (group_by =
+    month | year | category | merchant | currency | nature), never a single operation — safe for any model and for
+    investigations (Monsieur 06/12/2026: targeted aggregates for authorised investigations, raw bank data stays on
+    the VM). E.g. money exchanged with a person: text="<name>", group_by="year"."""
+    args = ["finances", "query", "--limit", "0", "--actor", "mcp-totals"]
     for flag, value in (("--merchant", merchant), ("--category", category), ("--text", text), ("--since", since),
                         ("--until", until), ("--nature", nature), ("--currency", currency), ("--group-by", group_by)):
         if value:
