@@ -28,14 +28,14 @@ TARGET, SPAN_YEARS = 1500, 3                         # messages a slice aims at 
 
 
 def _readable_sql(alias: str = "e") -> str:
-    """The messages a history reading takes: his conversations with agents and ChatGPT, his 1:1 conversations with
-    people, his e-mails (promotions aside)."""
+    """The messages a history reading takes: his conversations with agents and ChatGPT, his conversations with
+    people (1:1 and groups, 06/12), his e-mails (promotions aside)."""
     from .extract2 import CONTACT_SOURCES, EXTERNAL_ASSISTANTS, MAIL_SOURCES, MESSAGE_TYPES, RUNTIMES
     a = alias
     return f"""{a}.thread_id is not null and (
         ({a}.source = any(array{list(RUNTIMES) + list(EXTERNAL_ASSISTANTS)}) and {a}.event_type = any(array{list(MESSAGE_TYPES)}))
         or ({a}.source = any(array{list(CONTACT_SOURCES)}) and {a}.event_type = any(array{list(MESSAGE_TYPES)})
-            and {a}.payload->'chat'->>'type' = 'single')
+            and {a}.payload->'chat'->>'type' in ('single', 'group'))
         or ({a}.source = any(array{list(MAIL_SOURCES)}) and ({a}.event_type = 'email.sent' or ({a}.event_type = 'email.received'
             and not coalesce({a}.payload->'labels', '[]'::jsonb) ? 'CATEGORY_PROMOTIONS'))))
         and not exists (select 1 from core.events rx where rx.event_type = 'event.retracted'

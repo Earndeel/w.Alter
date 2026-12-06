@@ -152,7 +152,7 @@ def test_a_contacts_voice_note_updates_his_knowledge_and_his_proposal_stays_a_pr
     assert r3["segments"] == 0 and len(model.calls) == 2 and len(items_of(chat, ("derived", "superseded"))) == before
 
 
-def test_a_voice_note_without_its_transcript_is_waited_for_and_a_group_is_not_read():
+def test_a_voice_note_without_its_transcript_is_waited_for_and_a_group_is_read():
     c, chat = contact(), f"!pytest-{uuid.uuid4().hex[:8]}:beeper.local"
     oid = obj(None, NOW)
     say(c, chat, "contact", None, at=NOW - timedelta(minutes=1), object_refs=[oid],
@@ -162,7 +162,9 @@ def test_a_voice_note_without_its_transcript_is_waited_for_and_a_group_is_not_re
     assert r["segments"] == 0 and r["waiting"] == 1 and not model.calls      # held, not covered
     group = f"!pytest-g-{uuid.uuid4().hex[:8]}:beeper.local"
     say(c, group, "contact", "On se fait un café le 12 ?", at=NOW - timedelta(hours=1), chat_type="group")
-    assert extract2.process_thread("beeper", group, chat=model, force=True)["segments"] == 0 and not model.calls
+    # 06/12/2026 (Monsieur): group conversations are read too, each message by its author
+    assert extract2.process_thread("beeper", group, chat=model, force=True)["segments"] == 1 and model.calls
+    assert "conversation de groupe" in model.calls[-1] if isinstance(model.calls[-1], str) else True
 
 
 def test_a_contact_never_replaces_what_another_person_said():
@@ -174,18 +176,18 @@ def test_a_contact_never_replaces_what_another_person_said():
     assert knowledge.guard(st, "replaces", target, 0.95, 0.6)[0] == "replaces"
 
 
-def test_the_bus_marks_only_one_to_one_contact_conversations():
+def test_the_bus_marks_contact_conversations_one_to_one_and_groups():
     c = contact()
     single, group = (f"!pytest-{k}-{uuid.uuid4().hex[:8]}:beeper.local" for k in ("s", "g"))
     e1 = say(c, single, "contact", "Salut", at=NOW)
     e2 = say(c, group, "contact", "Salut à tous", at=NOW, chat_type="group")
     evs = [{"subject": e, "payload": {"source": "beeper", "event_type": "message.received", "thread_id": t,
                                       "occurred_at": NOW.isoformat()}} for e, t in ((e1, single), (e2, group))]
-    assert extract2.on_bus_events(evs) == 1
+    assert extract2.on_bus_events(evs) == 2
     with connection() as conn:
         marked = {r["thread_id"] for r in conn.execute(
             "select thread_id from extraction.threads where thread_id = any(%s)", ([single, group],)).fetchall()}
-    assert marked == {single}
+    assert marked == {single, group}
 
 
 def test_a_contacts_proposal_without_any_reply_is_a_plan_whose_agreement_is_not_established():
