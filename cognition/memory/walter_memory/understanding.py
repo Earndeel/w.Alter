@@ -681,7 +681,8 @@ POINT_KINDS = ("fait", "régularité", "évolution", "interprétation", "tension
 # knowledge (its acts and who said it), without a model — and the verification never changes either.
 POINT_NATURES = ("fait de vie", "préférence", "intention", "décision", "engagement", "consigne", "valeur", "capacité", "émotion",
                  "habitude", "relation", "état", "opinion")
-PROVENANCES = ("dit par Monsieur", "dit par un tiers", "observé", "mesuré", "rapporté par un agent", "interprété par Walter")
+PROVENANCES = ("dit par Monsieur", "dit par un tiers", "observé", "mesuré", "rapporté par un agent", "interprété par Walter",
+               "déduit par Walter")   # 06/12 phase 2: a deduction (a year from an age) is neither said nor interpreted
 _SAID = {"stated_owner": "dit par Monsieur", "stated_third_party": "dit par un tiers", "observed": "observé",
          "agent_reported": "rapporté par un agent", "inferred": "interprété par Walter"}
 _MEASURED = ("flows.", "finances", "visits", "gps", "social.")
