@@ -208,7 +208,8 @@ def reconcile_identities(*, tag: str | None = None, apply: bool = True) -> dict:
         conn.execute("select pg_advisory_xact_lock(hashtext('entities.reconcile_identities'))")
         ids = [dict(r) for r in conn.execute("""
             select identity_id::text, source, account, external_id, display_name, phones, emails, is_self, first_seen,
-                   coalesce(attributes->>'author', 'human') author from core.source_identities order by first_seen""")]
+                   coalesce(attributes->>'author', 'human') author from core.source_identities
+            where not attributes ? 'test_fixture' order by first_seen""")]      # a test account is nobody (06/12)
         out["identities"] = len(ids)
         parent: dict[str, str] = {}
 
