@@ -10,8 +10,8 @@ Propriétaire : Walter Memory (étape « understanding »).
 Ne fait pas : le Builder n'écrit rien lui-même (aucun outil d'écriture, aucun outil intégré : ni fichiers, ni shell, ni
 web) et ne touche jamais au code de W.Alter ; il ne lit que par les outils cloud-safe de Memory (un agent qui tourne sur la
 VM n'est pas une lecture locale : ce qu'il lit part chez Anthropic, donc la politique local_only s'applique à lui comme à
-tout lecteur cloud) ; pas de relevé bancaire brut (finance_query exclu : les connaissances calculées sur la machine restent
-lisibles) ; ne remplace pas la compréhension courante (Sol, appel unique) ni l'extraction, la réconciliation, la résolution
+tout lecteur cloud) ; pas de relevé bancaire brut (finance_query exclu ; finance_totals donne des agrégats ciblés, jamais une opération :
+les connaissances calculées sur la machine restent lisibles) ; ne remplace pas la compréhension courante (Sol, appel unique) ni l'extraction, la réconciliation, la résolution
 des entités, la vectorisation ou les traitements déterministes.
 Contrats : déclenchement consider() (code, puis Walter Decision, signal investigation_due) → processing.queue
 « memory.investigation » → run_due() quand le quota de l'abonnement le permet et que le développement est au calme ;
@@ -39,12 +39,11 @@ PROCESSOR = "memory.investigation"
 VERSION = "1"
 CLIENT_TAG = "builder-understanding"        # its toolset in /walter/core/config/toolsets.toml
 READ_TOOLS = ("memory_search", "memory_events", "memory_view", "memory_context", "memory_recall", "person_lookup",
-              "vault_search")
+              "vault_search", "finance_totals")      # finance_totals: bank aggregates only (06/12/2026)
 DEFAULTS = {"model": "claude-opus-5-5", "effort": "high", "accounts": ["anthropic-pro", "anthropic-pro-2"],
             "grants": {"anthropic-pro": "claude-subscription", "anthropic-pro-2": "claude-subscription-2"},
             "dev_account": "anthropic-pro-2", "dev_quiet_min": 45, "ceiling": 80, "margin": 0, "session_max": 35, "timeout_s": 2700,
-            "max_api_value_usd": 40, "first_evidence": 25, "renew_share": 0.25, "renew_min": 10, "max_points": 40,
-            "max_questions": 6, "per_day": 4, "verify": True, "verify_effort": "high",
+            "max_api_value_usd": 40, "first_evidence": 25, "renew_share": 0.25, "renew_min": 10, "per_day": 4, "verify": True, "verify_effort": "high",
             "cloud_ceiling": "redacted_cloud"}
 
 SYSTEM = """Tu es le Builder de W.Alter, ici en mission d'ENQUÊTE DE COMPRÉHENSION pour Walter Memory — pas de développement :
@@ -63,7 +62,9 @@ Outils (lecture seule ; ils appliquent déjà la politique de confidentialité d
   (compréhensions existantes), person:<nom> (la relation avec une personne), owner, now, me, questions, finances (bilans calculés),
   period:month:AAAA-MM… ; memory_view(query=…) trouve les vues proches ;
 - person_lookup(name) : la fiche Kardex d'une personne (comptes, rythme d'échange mesuré, ce que Kardex sait) ;
-- memory_context(query), memory_recall(query) : contexte et faits synthétisés ; vault_search : documents du coffre (métadonnées).
+- memory_context(query), memory_recall(query) : contexte et faits synthétisés ; vault_search : documents du coffre (métadonnées) ;
+- finance_totals(text|merchant|category, since, until, group_by) : totaux bancaires ciblés (jamais une opération), p. ex.
+  l'argent échangé avec une personne par année (text="<nom>", group_by="year").
 
 Méthode — tu décides toi-même de ce qu'il faut encore lire ; aucune structure imposée, le travail s'adapte à l'objet et à la
 richesse de ce qui est connu :
@@ -80,8 +81,11 @@ richesse de ce qui est connu :
 Règles (elles priment sur tout le reste) :
 - chaque point et chaque connexion repose sur des preuves que tu as LUES dans tes outils et que tu cites (typed_ref exacts :
   « derived:<uuid> », « event:<uuid> » ; ou P…/Q… de la compréhension actuelle) ; aucune preuve inventée, aucun point sans preuve ;
-- sépare les faits des interprétations : kind = fait | régularité | évolution | interprétation | tension | hypothèse ; une
-  hypothèse dit ce qui la confirmerait ;
+- sépare trois indications par point, jamais confondues : kind = sa qualification (fait | régularité | évolution |
+  interprétation | tension | hypothèse ; une hypothèse dit ce qui la confirmerait) ; nature = ce que c'est (fait de vie,
+  préférence, intention, décision, engagement, consigne, valeur, capacité, émotion, habitude, relation, état, opinion) ;
+  provenance = d'où vient ce qu'il dit (dit par Monsieur, dit par un tiers, observé, mesuré, rapporté par un agent,
+  interprété par Walter — plusieurs si le point en combine) ; une préférence établie reste une préférence, pas un « fait » ;
 - une connexion dit pourquoi elle existe (why), ce qu'elle permet de comprendre (explains), sa nature (relation factuelle |
   continuité historique (un même fil daté dans le temps) | association | régularité | interdépendance (deux domaines qui se
   conditionnent, selon les preuves) | interprétation | hypothèse causale ; une hypothèse peut ouvrir une question) et son fondement (solide | partielle | fragile) ; elle ne se
@@ -116,6 +120,10 @@ SCHEMA = {
             "detail": {"type": "string"},
             "about": {"enum": ["personne", "relation"], "description": "lecture d'une personne seulement : qui elle est, ou sa relation avec Monsieur"},
             "kind": {"enum": ["fait", "régularité", "évolution", "interprétation", "tension", "hypothèse"]},
+            "nature": {"enum": ["fait de vie", "préférence", "intention", "décision", "engagement", "consigne", "valeur", "capacité",
+                                "émotion", "habitude", "relation", "état", "opinion"]},
+            "provenance": {"type": "array", "items": {"enum": ["dit par Monsieur", "dit par un tiers", "observé", "mesuré",
+                                                               "rapporté par un agent", "interprété par Walter"]}},
             "duration": {"enum": ["durable", "récurrent", "tendance", "état", "ponctuel", "contextuel"]},
             "refs": _REF,
             "connects": {"type": "array", "items": {"type": "object", "properties": {
@@ -803,13 +811,15 @@ def store_answer(key: str, answer: dict, b: dict, meta: dict, trace: list[dict],
             a, z = back.get(str(l.get("from"))), back.get(str(l.get("to")))
             if a and z:
                 links_in.append({**l, "from": a, "to": z})
-    points, given_up, dropped = _checked(use, answer, refs, prev, False, max_points=int(max_points or settings()["max_points"]))
+    # 06/12/2026 (owner): no global ceiling — what the reading verified stays, with every earlier point still proven
+    room = len((prev or {}).get("points") or []) + len(answer.get("points") or []) + 5
+    points, given_up, dropped = _checked(use, answer, refs, prev, False, max_points=int(max_points or room))
     if not points:
         return {"status": "no_points", "dropped": dropped}
     gaps = []
     for g in answer.get("gaps") or []:
         if isinstance(g, dict) and str(g.get("text") or "").strip():
-            gaps.append({"text": " ".join(str(g["text"]).split())[:300],
+            gaps.append({"text": _whole(g["text"]),
                          "items": sorted(r["id"] for x in g.get("refs") or [] if (r := rows.get(str(x))) and r["ref"] == "derived")[:6]})
     ev = list(rows.values())
     cls = privacy.strictest("cloud_allowed", *(r["cls"] for r in ev))
@@ -820,8 +830,7 @@ def store_answer(key: str, answer: dict, b: dict, meta: dict, trace: list[dict],
            "evidence_at": len(ev)}
     res = _store(key, use, b["title"], target, points, given_up, answer, refs, ev, cls, f"{meta['model']} (Builder, effort {meta['effort']})",
                  prev, seen, None, _entity_links({"links": links_in}, refs, ents) if use.links and ents else [], False,
-                 decided_by="model:builder", by="builder", extra={"investigated": inv, "gaps": gaps[:8]},
-                 max_questions=int(settings()["max_questions"]))
+                 decided_by="model:builder", by="builder", extra={"investigated": inv, "gaps": gaps})
     with connection() as conn:
         conn.execute("""update views.view set attributes = attributes || jsonb_build_object('investigated_at', %s::text) where view_key = %s""",
                      (meta["at"], key))
@@ -1147,7 +1156,7 @@ def store_slice(slice_id: str, answer: dict, b: dict, meta: dict, trace: list[di
     news = sum(1 for p in checked.get("points") or [] if not p.get("from"))
     info = {"facets": sorted(stored), "new": news, "revised": len(checked.get("points") or []) - news,
             "given_up": len(checked.get("given_up") or []), "questions": len(checked.get("open_questions") or []),
-            "gaps": [" ".join(str(g.get("text") or "").split())[:300] for g in checked.get("gaps") or [] if isinstance(g, dict)][:12],
+            "gaps": [_whole(g.get("text")) for g in checked.get("gaps") or [] if isinstance(g, dict)],
             "verification": {k: stats.get(k) for k in ("points", "connects")},
             "model": model, "effort": effort, "account": account,
             "seconds": meta.get("seconds"), "turns": meta.get("turns"), "tokens": meta.get("tokens")}
@@ -1169,13 +1178,15 @@ Pour chaque point, décide :
 - "garder" : les preuves disent cela, et le type est honnête ;
 - "reformuler" : le point dépasse ses preuves ; donne un texte (et un détail) ramené à ce qu'elles établissent, et le type juste ;
 - "retirer" : les preuves ne le soutiennent pas, ou il ne repose que sur une suggestion d'un tiers, de ChatGPT ou de W.Alter.
+La nature d'un point (préférence, intention, décision…) et sa provenance ne sont pas à juger ici : tu ne les changes jamais. Le type
+(kind) n'est que la qualification ; avec « garder », il reste tel quel.
 Types : « fait » seulement si une preuve le dit ; une lecture d'ensemble = « interprétation » ; « régularité » demande plusieurs
 occurrences datées ; « évolution » demande un avant et un après datés ; « hypothèse » dit ce qui la confirmerait.
 
 Pour chaque connexion, décide :
 - "garder" : une preuve relie vraiment les deux bouts (ou leurs preuves parlent explicitement de la même chose) ;
-- "affaiblir" : le lien est plausible mais pas établi → nature « association » ou « hypothèse causale », fondement « fragile »,
-  et un « why » honnête ;
+- "affaiblir" : le lien est plausible mais moins établi qu'annoncé → donne le fondement juste (partielle ou fragile) et un « why »
+  qui dit ce qui manque ; ne change sa nature que si elle est fausse, et dis pourquoi dans « why » ;
 - "retirer" : le lien n'est qu'une juxtaposition, une analogie, une cooccurrence ou une construction séduisante.
 Une hypothèse causale exige au minimum un ordre dans le temps attesté par les preuves.
 
@@ -1197,6 +1208,16 @@ VERIFY_SCHEMA = {
 }
 
 
+NATURES_ALL = ("relation factuelle", "continuité historique", "association", "régularité", "interdépendance", "interprétation",
+               "hypothèse causale")    # = understanding.NATURES (kept here: understanding imports this module lazily)
+
+
+def _whole(x) -> str:
+    """The whole text (understanding._whole: explicit marker beyond its runaway guard, never a silent cut)."""
+    from .understanding import _whole as whole
+    return whole(x)
+
+
 def _proof_lines(rows: dict, refs, prev_points: list, cap: int = 24) -> list[str]:
     out = []
     for x in refs or []:
@@ -1204,10 +1225,10 @@ def _proof_lines(rows: dict, refs, prev_points: list, cap: int = 24) -> list[str
         r = rows.get(x)
         if r:
             out.append((r["at"], f"[{r['at']:%Y-%m-%d}, {r['who'] if r['ref'] == 'event' else 'connaissance'}] "
-                                 f"{' '.join((r['text'] or '').split())[:500]}"))
+                                 f"{_whole(r['text'])}"))
         elif re.fullmatch(r"P\d+", x) and int(x[1:]) <= len(prev_points):
             out.append((datetime.max.replace(tzinfo=timezone.utc),
-                        f"[compréhension précédente {x}] {' '.join(prev_points[int(x[1:]) - 1].get('text', '').split())[:300]}"))
+                        f"[compréhension précédente {x}] {_whole(prev_points[int(x[1:]) - 1].get('text', ''))}"))
     out.sort(key=lambda t: t[0])
     return [t[1] for t in out[:cap]]
 
@@ -1223,9 +1244,9 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
     prev_points = [p for _, _, p in b["map"]] if b.get("map") else (b.get("prev") or {}).get("points") or []
     blocks = []
     for n, p in enumerate(pts, 1):
-        lines = [f"POINT {n} ({p.get('kind')}) : {p.get('text')}"]
+        lines = [f"POINT {n} ({p.get('kind')}" + (f", nature {p['nature']}" if p.get("nature") else "") + f") : {p.get('text')}"]
         if p.get("detail"):
-            lines.append(f"  détail : {' '.join(str(p['detail']).split())[:500]}")
+            lines.append(f"  détail : {_whole(p['detail'])}")
         lines.append("  preuves :")
         lines += [f"   - {x}" for x in _proof_lines(rows, p.get("refs"), prev_points)] or ["   (aucune preuve lisible)"]
         for m, c in enumerate(p.get("connects") or [], 1):
@@ -1256,8 +1277,7 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
             q["text"] = x["text"]
             q["detail"] = x.get("detail") or q.get("detail")
             q["kind"] = x.get("kind") or q.get("kind")
-        elif x.get("kind"):
-            q["kind"] = x["kind"]
+        # « garder »: the point and its qualification stand as written (until 06/12 a « garder » could still retype it)
         cv = {c["m"]: c for c in x.get("connects") or [] if isinstance(c, dict) and isinstance(c.get("m"), int)}
         conns = []
         for m, c in enumerate(p.get("connects") or [], 1):
@@ -1266,9 +1286,16 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
             stats["connects"][e if e in ("garder", "affaiblir", "retirer") else "sans_verdict"] += 1
             if e == "garder":
                 conns.append(c)
-            elif e == "affaiblir":
-                conns.append({**c, "nature": y.get("nature") if y.get("nature") in ("association", "hypothèse causale") else "association",
-                              "basis": "fragile", "why": y.get("why") or c.get("why")})
+            elif e == "affaiblir":            # 06/12: never weakened without a reason, nature kept unless the verifier says why
+                why = str(y.get("why") or "").strip()
+                if not why:
+                    conns.append(c)
+                    stats["connects"]["affaiblir_sans_raison"] = stats["connects"].get("affaiblir_sans_raison", 0) + 1
+                    continue
+                down = {"solide": "partielle", "partielle": "fragile"}.get(str(c.get("basis") or ""), "fragile")
+                conns.append({**c, "nature": y["nature"] if y.get("nature") in NATURES_ALL else c.get("nature"),
+                              "basis": y["basis"] if y.get("basis") in ("partielle", "fragile") else down,
+                              "why": why, "why_before": c.get("why"), "weakened": True})
         q["connects"] = conns
         renum[n] = len(keep) + 1
         keep.append(q)

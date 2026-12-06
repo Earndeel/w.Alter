@@ -96,7 +96,8 @@ def _current(conn, ids: list[str], gens: list[str]) -> list[dict]:
     if not ids:
         return []
     return conn.execute("""select item_id::text, kind, content, stage, scope, epistemic, status, generation,
-                                  lineage_id::text, privacy_class, attributes, coalesce(valid_from, created_at) as at
+                                  lineage_id::text, privacy_class, attributes, coalesce(valid_from, created_at) as at,
+                                  source_event_ids::text[] as events
                            from core.derived_items where item_id = any(%s::uuid[]) and derived_by = %s
                              and status = any(%s) and (valid_to is null or valid_to > now()) and kind <> 'summary'
                              and generation = any(%s)
@@ -244,7 +245,19 @@ def deterministic(st: dict, cands: list[dict]) -> tuple[str, str | None, str] | 
     for c in cands:
         if c["kind"] == st["kind"] and (_norm(c["content"]) == _norm(st["text"]) or overlap(c["content"], st["text"]) >= 0.9):
             return "confirms", c["item_id"], "same_text"
+    # 06/12/2026 (phase 1, « optimise les opérations déterministes et les lectures redondantes »): the same claim read
+    # again from the same message (a second reader over an already extracted slice, a replayed segment) — same kind,
+    # one cited message in common, nearly the same words — is that knowledge confirmed, without asking a model.
+    said = {str(m.get("event_id")) for m in st.get("cited") or [] if isinstance(m, dict) and m.get("event_id")}
+    if said:
+        for c in cands:
+            if (c["kind"] == st["kind"] and said & set(c.get("events") or [])
+                    and overlap(c["content"], st["text"]) >= SAME_MESSAGE_OVERLAP):
+                return "confirms", c["item_id"], "same_message"
     return None
+
+
+SAME_MESSAGE_OVERLAP = 0.75
 
 
 def _answer_conf(a: dict) -> float | None:
@@ -705,6 +718,8 @@ class Gate:
         if prov:
             self.conn.execute("update core.derived_changes set provenance = %s where key = %s", (json.dumps(prov), key))
         self.changed.append(item_id)
+        if {"content", "status", "attributes", "subject_entity_ids", "source_event_ids"} & set(fields):
+            self._observe(item_id)
         return "applied"
 
     def create(self, row: dict, *, key: str, verdict: str, decided_by: str, confidence=None, lineage: str | None = None,
@@ -729,7 +744,16 @@ class Gate:
         self._record(key=key, item_id=new_id, op="create", verdict=verdict, decided_by=decided_by,
                      confidence=confidence, after={"status": "derived"}, reason=reason, lineage=lin)
         self.changed.append(new_id)
+        self._observe(new_id)
         return new_id
+
+    def _observe(self, item_id: str) -> None:
+        """The entity properties this statement gives or no longer gives (properties.observe, 06/12/2026): every
+        writer of knowledge feeds them through this one door; a pilot's staged items never do."""
+        if self.pilot:
+            return
+        from . import properties
+        properties.observe(self, item_id)
 
 
 def apply(gate: Gate, st: dict, verdict: str, target: dict | None, *, row: dict, key: str, decided_by: str,

@@ -35,7 +35,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
-from . import llm, privacy
+from . import llm, privacy, temporal
 from .db import connection
 
 log = logging.getLogger("walter.extract2")
@@ -154,7 +154,7 @@ Rends un JSON :
               "project": "identifiant court du projet si domain = projet ou tache, sinon null",
               "person": "si domain = relation : la personne (hors Monsieur et W.Alter) sur qui porte l'énoncé, nom tel qu'écrit dans les messages ; sinon null",
               "stage": "action : annoncee|en_cours|terminee ; sinon null",
-              "scope": "durable | task | until", "until": "AAAA-MM-JJ si scope = until ou si un état a une fin connue, sinon null",
+              "scope": "durable | task | until", "until": "AAAA-MM-JJ : la date dont parle l'énoncé (fin d'un état ou d'une consigne temporaire, échéance d'un engagement, date d'un événement), sinon null",
               "about": "K… si l'énoncé porte sur une connaissance déjà enregistrée, sinon null",
               "names": ["noms de entities dont parle l'énoncé"],
               "msgs": [numéros des messages qui l'établissent],
@@ -210,7 +210,7 @@ Rends un JSON :
               "who": "de qui parle l'énoncé : contact | monsieur | le nom d'une autre personne",
               "domain": "personnel | relation | projet | test",
               "stage": "action : annoncee|en_cours|terminee ; sinon null",
-              "scope": "durable | until", "until": "AAAA-MM-JJ si l'énoncé ne vaut que jusqu'à une date connue, sinon null",
+              "scope": "durable | until", "until": "AAAA-MM-JJ : la date dont parle l'énoncé (fin d'un état, échéance d'un engagement, date d'un événement comme un anniversaire ou un rendez-vous), sinon null",
               "names": ["noms de entities dont parle l'énoncé"],
               "msgs": [numéros des messages qui l'établissent],
               "quote": "extrait EXACT (copié mot pour mot, 5 à 25 mots) d'un des messages cités",
@@ -1073,8 +1073,11 @@ def consolidate(source: str, thread_id: str, seg: list[dict], data: dict, res: d
                     attrs["speaker_id"] = it["speaker_ids"][0]
                 if it.get("about_entities"):
                     attrs["entities"] = it["about_entities"]
-            if it["act"] == "state" and not valid_to:          # a transient state expires (task-scoped knowledge
-                valid_to = it["at"] + timedelta(days=float(rc["state_ttl_days"]))   # expires with its work: consolidate.expire)
+            # when it is true (temporal.place, 06/12/2026): the model's date ends a state or a limited rule only; it is
+            # the deadline of a commitment and the date of anything else, never an expiry before the statement itself
+            valid_to, when = temporal.place(kind=it["kind"], act=it["act"], at=it["at"], until=valid_to,
+                                            ttl_days=rc["state_ttl_days"])
+            attrs.update(when)
             row = {"kind": it["kind"], "content": it["text"], "attributes": attrs, "status": "derived",
                    "derived_by": PROCESSOR, "processor_version": VERSION, "model": res.get("model"),
                    "prompt_hash": prompt_hash, "source_event_ids": ev_ids,

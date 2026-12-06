@@ -99,7 +99,9 @@ def test_who_says_it_privacy_and_no_psychological_conclusion():
                         values (%s, 'msgs_per_day', 2.0, 0.4, 0.2, '90d', '14d', 120, 'mesure', 'pytest')""", (eid,))
     s = relation.state(eid)
     lines = {x["id"]: x for x in s["claims"]["current"] + s["items"]["statements"]}
-    assert lines[f"k{said}"]["who"] == "dit par la personne" and lines[f"k{sure}"]["who"] == "confirmé par Monsieur"
+    # 06/12/2026 (phase 1): an old card's line says it comes from the old Kardex card, never reviewed since
+    assert lines[f"k{said}"]["who"].endswith("dit par la personne") and "non revue" in lines[f"k{sure}"]["who"]
+    assert lines[f"k{said}"]["who"].startswith("ancienne fiche Kardex")
     assert lines[mine]["who"] == "dit par Monsieur"
     assert f"k{secret}" not in lines and f"k{typed}" not in lines and s["withheld"] >= 3     # counted, not shown
     assert len(s["items"]["conversations"]) == 1                                             # the local one: counted

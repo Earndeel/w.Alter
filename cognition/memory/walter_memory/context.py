@@ -204,15 +204,20 @@ def _card_lines(entity_id: str) -> list[str]:
     for f in c.get("kin_to_owner") or []:     # kinship (family tree), never read as closeness
         from . import entities
         lines.append(f"  famille de Monsieur (arbre généalogique) : {entities.kin_line(f)}")
+    # what Memory establishes about the person (properties: sourced, dated, contradictions said) before anything else
+    from . import properties, read_policy
+    lines += ["  " + l for l in properties.lines(c.get("properties") or {}, cloud=not read_policy._reasoning_full())]
+    # the old Hermes card (frozen since 08/2026): only the fields Memory has nothing on, dated, never as confirmed;
+    # its claims (incl. psychological conjectures) no longer enter the context automatically (audit 06/12/2026)
     k = c["kardex"].get("contact") or {}
-    if k:
-        lines.append("  " + ", ".join(f"{x}: {k[x]}" for x in ("relationship_type", "occupation", "location_current") if k.get(x)))
-    def tag(cl):   # what the model may know but must never repeat to someone else
-        t = [] if cl.get("confirmed", True) else ["non confirmé"]
-        if cl.get("mention_policy") in ("never_reference", "indirect_only") or cl.get("sensitivity") in ("sensitive", "highly_sensitive"):
-            t.append("sensible : ne jamais le mentionner à un tiers")
-        return f" ({' ; '.join(t)})" if t else ""
-    lines += [f"  • {cl['claim']}{tag(cl)}" for cl in (c["kardex"].get("claims") or [])[:8]]   # read_policy decides
+    props = c.get("properties") or {}
+    covered = {"occupation": "metier", "location_current": "localisation"}
+    old = [f"{x}: {k[x]}" for x in ("relationship_type", "occupation", "location_current")
+           if k.get(x) and covered.get(x) not in props]
+    if old:
+        upd = c["kardex"].get("card_updated_at")
+        lines.append(f"  ancienne fiche Kardex (Hermes, {('mise à jour le ' + str(upd)[:10]) if upd else 'non datée'}, "
+                     f"jamais revue ; Memory plus récente l'emporte) : " + ", ".join(old))
     lines += list(dict.fromkeys(f"  ⚠ {d['observation']}" for d in c["deviations"]))[:2]
     return lines[:1] + _thread_lines(c.get("conversations") or []) + lines[1:]   # where to read, before the details
 

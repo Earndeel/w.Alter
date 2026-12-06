@@ -148,8 +148,8 @@ max_api_value_usd = 40      # the CLI's own run-away stop (API-equivalent value;
 first_evidence = 25         # knowledge about an object before a first investigation is worth it
 renew_share = 0.25          # new knowledge since the last investigation (share of what it cited) before another is weighed
 renew_min = 10
-max_points = 40
-max_questions = 6
+# max_points / max_questions removed 06/12/2026 (owner: « 40 points / 6 questions ne doivent pas constituer un plafond
+# global ») — the points a reading verifies stay, with every earlier point still proven; depth follows the evidence.
 verify = true               # 04/12: every investigation is read again against the text of its proofs before it is stored
 verify_effort = "high"      # (two blind judges found the unverified answer broader but less faithful than one-call answers)
 per_day = 4                 # Walter-initiated investigations per 24 h (requested ones are not counted against anything)
