@@ -24,7 +24,7 @@ from typing import Callable, Iterable
 
 import psycopg
 
-from .db import DSN, connection
+from .db import DSN, connection, guarded
 
 log = logging.getLogger("walter.bus")
 CHANNEL = "walter_bus"
@@ -45,7 +45,7 @@ def emit(type: str, source: str, subject: str | None = None, payload: dict | Non
         row = conn.execute(sql, args).fetchone()
         return (row["id"] if isinstance(row, dict) else row[0]) if row else None
     try:
-        with psycopg.connect(DSN, connect_timeout=3, autocommit=True) as c:  # hooks are short-lived processes
+        with psycopg.connect(guarded(DSN), connect_timeout=3, autocommit=True) as c:  # hooks are short-lived processes
             row = c.execute(sql, args).fetchone()
         return row[0] if row else None
     except Exception as e:
@@ -174,7 +174,7 @@ class Consumer:
         last_idle = time.monotonic()
         while True:
             try:
-                with psycopg.connect(DSN, autocommit=True) as conn:
+                with psycopg.connect(guarded(DSN), autocommit=True) as conn:
                     conn.execute(f"listen {CHANNEL}")
                     drain()
                     while True:

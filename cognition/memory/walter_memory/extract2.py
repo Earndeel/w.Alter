@@ -1346,7 +1346,7 @@ def tick(limit: int = 8, workers: int = 4, chat=None, budget: str = "recurring")
 
 def reconcile(window: timedelta = timedelta(days=3)) -> dict:
     """Mark dirty every thread with eligible uncovered events (bus loss, events from before the trigger, failed
-    leases). Eligible = ingested after the V1 start and inside the window. Recorded in ingestion.reconciliation_runs."""
+    leases); a retracted event is never read, so it never counts as uncovered (06/12). Eligible = ingested after the V1 start and inside the window. Recorded in ingestion.reconciliation_runs."""
     with connection() as conn:
         start = v1_start(conn)
         if start is None:
@@ -1359,6 +1359,8 @@ def reconcile(window: timedelta = timedelta(days=3)) -> dict:
             from core.events e
             where e.source = any(%s) and e.event_type = any(%s) and e.ingested_at >= %s and e.thread_id is not null
               and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)
+              and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                              and r.payload->>'target_event_id' = e.event_id::text)
             group by 1, 2""", (list(RUNTIMES), list(MESSAGE_TYPES), since, PROCESSOR)).fetchall()
         cs = contacts_start(conn) if contacts_on() else None
         if cs:   # the owner's 1:1 conversations with his contacts, from their own start (E2E 20/11)
@@ -1367,6 +1369,8 @@ def reconcile(window: timedelta = timedelta(days=3)) -> dict:
                 where e.source = any(%s) and e.event_type = any(%s) and e.ingested_at >= greatest(%s, %s)
                   and e.thread_id is not null and e.payload->'chat'->>'type' = 'single'
                   and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = e.event_id)
+                  and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                                  and r.payload->>'target_event_id' = e.event_id::text)
                 group by 1, 2""", (list(CONTACT_SOURCES), list(MESSAGE_TYPES), since, cs, PROCESSOR)).fetchall()
         known = {(r["source"], r["thread_id"]) for r in conn.execute(
             "select source, thread_id from extraction.threads where processor = %s and status in ('dirty','working')",
