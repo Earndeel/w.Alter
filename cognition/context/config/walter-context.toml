@@ -377,3 +377,9 @@ native_history = ["claude_code", "codex", "dsh", "walter"]
 # Retour arrière : runtimes = [] (relu à chaque message, sans redémarrage).
 runtimes = ["walter"]
 min_confidence = 0.8
+
+# The message's elements, each at its own depth (Decision signals context.focus / focus_deep / focus_exact / exclude,
+# read in the turn's single decision call). 06/12/2026, Monsieur: « en observation, sans effet immédiat sur le contexte
+# de production » — written to @instance/state/context/focus/observe-<day>.jsonl only, never to a pack, until he activates it.
+[focus]
+observe = true

@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..config import anchors_settings, digest_settings, preflight_settings, state_settings
+from ..config import anchors_settings, digest_settings, focus_settings, preflight_settings, state_settings
 from ..plan import (ACTS, CAPABILITIES, DOMAINS, HORIZONS, LEVELS, MODEL_LEVELS, ContextPlan, ModelProfile,
                     ThreadChoice, OBSERVATIONS, PERSONAL, URGENCY, CLARITY, IMAGE_KINDS, ENTITY_NEEDS)
 
@@ -356,6 +356,7 @@ FOUND_MIN = 0.5                        # an observation the model reads with les
 # alone). The plan does not need them, only the pack's `now` and `people` blocks do: they are asked in parallel and
 # the plan is made as soon as the judgements are in (`Readings`).
 READINGS_APART = SETTINGS["readings_apart"]
+FOCUS = focus_settings()                # [focus] observe (06/12/2026): elements observed only, no pack effect
 DECISION_SAMPLING = SETTINGS["decision_sampling"]     # "mean" (average the samples) | "first" (hedge: first answer)
 READINGS_SAMPLES = SETTINGS["readings_samples"]       # > 1: the readings hedged (passages are never averaged)
 _READERS: list = []
@@ -1007,6 +1008,11 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
     if ds is not None:                     # the plan carries the DecisionState's summary (no contract change: decision is free)
         from .. import decision_state as DS
         plan.decision["decision_state"] = DS.summary(ds)
+    if pending is None and FOCUS["observe"]:   # 06/12: the elements at their own depth, observed only (focus.py)
+        from .. import focus as F
+        snap = {"level": plan.level, "domains": list(plan.domains), "personal": list(plan.personal),
+                "observations": dict(plan.observations or {}), "entities": [dict(e) for e in plan.entities or []]}
+        _readers().submit(F.observe, res.get("signals") or {}, req.message, snap, req.turn_id, req.session_id)
     if pending is not None:
         plan._readings = pending           # not a field of the contract: the pending call, settled by the pack
         if readings == "wait":

@@ -208,6 +208,14 @@ def _optional(name: str, defaults: dict, path: str | Path | None) -> dict:
     return out
 
 
+FOCUS_DEFAULTS = {"observe": False}           # 06/12/2026: the message's elements at their own depth (walter_context.focus)
+
+
+def focus_settings(path: str | Path | None = None) -> dict:
+    """[focus]: `observe` = the elements Decision reads are written to the observation file only (no pack effect)."""
+    return _optional("focus", FOCUS_DEFAULTS, path)
+
+
 def longtext_settings(path: str | Path | None = None) -> dict:
     """[longtext]: how a long owner message is represented for the decision model (never cut at its end)."""
     return _optional("longtext", LONGTEXT_DEFAULTS, path)
