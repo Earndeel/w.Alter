@@ -40,11 +40,12 @@ from .db import connection
 log = logging.getLogger(__name__)
 BUILDER = "understanding@2"
 REL_BLOCKS = {"identity": ("identity",), "commitments": ("commitments", "follow_up"),
-              "relationship": ("relation", "changes", "rhythm", "contexts", "history"),
+              "relationship": ("relation", "bond", "changes", "rhythm", "contexts", "history"),
               "recent": ("exchanges",), "projects": ("contexts",)}
 RECENT_MESSAGES = 10
 TITLES = {"recent": "Derniers échanges (verbatim, du plus ancien au plus récent)", "style": "Style d'écriture (mesuré)",
-          "analysis": "Analyse de Walter (interprétation sourcée, pas un fait)", "projects": "Projets impliquant l'entité"}
+          "analysis": "Analyse de Walter (interprétation sourcée, pas un fait)", "projects": "Projets impliquant l'entité",
+          "bond": "Compréhension de la relation avec Monsieur (interprétation sourcée, pas un fait)"}
 
 
 def _tokens(s: str) -> int:
@@ -95,6 +96,8 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
                 if not u or not privacy.cloud_readable(u["cls"]):
                     needs = [*needs, "relationship"]
             for n in needs:
+                if n == "relationship":     # 06/12 phase 2: the relation's own understanding (bond:<person>) before its measures
+                    _add(blocks, order, "bond", _analysis(conn, entity_id, message if message is not None else ref, bond=True))
                 for k in REL_BLOCKS.get(n, ()):
                     if k in rb and k not in blocks:
                         blocks[k] = rb[k]
@@ -105,7 +108,7 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
                     _add(blocks, order, "style", _style(conn, entity_id, name))
                 elif n == "analysis":
                     _add(blocks, order, "analysis", _analysis(conn, entity_id, message if message is not None else ref))
-                elif n == "projects":
+                if n == "projects":
                     _add(blocks, order, "projects", _projects(conn, entity_id))
                 elif n == "location":       # a person's properties are in her identity block; her places in depth here
                     _add(blocks, order, n, prop_blocks[n])
@@ -134,7 +137,8 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
     sources += [f"item:{i}" for i in shown]
     parts = {k: len(blocks[k][1]) for k in order}
     missing = [n for n in needs if n not in ("identity",) and not any(
-        parts.get(k) for k in (*REL_BLOCKS.get(n, ()), n, "state"))]
+        parts.get(k) for k in (*REL_BLOCKS.get(n, ()), n, "state"))
+        and not (n == "properties" and props and e["entity_type"] == "person")]   # a person's properties are in « Qui »
     if missing:
         body.append("(rien en mémoire pour : " + ", ".join(missing) + ")")
     return {"text": "\n".join([head, *body]), "sources": sources, "parts": parts, "missing": missing,
@@ -213,8 +217,11 @@ def _style(conn, entity_id: str, name: str):
                                      "l'interlocuteur"])
 
 
-def _analysis(conn, entity_id: str, ref: str | None = None):
-    u = current(conn, f"entity:{entity_id}")
+def _analysis(conn, entity_id: str, ref: str | None = None, *, bond: bool = False):
+    key = f"bond:{entity_id}" if bond else f"entity:{entity_id}"
+    u = current(conn, key)
+    if bond and (not u or not privacy.cloud_readable(u["cls"])):
+        return None             # the measured relation blocks speak alone
     if not u or not privacy.cloud_readable(u["cls"]):
         return ("Analyse de Walter", [("- aucune analyse consolidée pour l'instant (les connaissances ci-dessus "
                                        "font foi)", None)], [])
@@ -225,13 +232,13 @@ def _analysis(conn, entity_id: str, ref: str | None = None):
     conns = relevant_connections(pts[:10], ref)
     lines = [("\n".join([f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} "
                           f"preuve(s){when(p)}]{_flag(p, corr)}", *(_connect_line(c) for c in conns.get(i, []))]),
-              f"entity:{entity_id}") for i, p in enumerate(pts[:10])]
+              key) for i, p in enumerate(pts[:10])]
     age = (datetime.now(timezone.utc) - u["at"]).days
-    tail = _held(held, f"memory_view(entity:{entity_id})")
+    tail = _held(held, f"memory_view({key})")
     tail += [f"- question encore ouverte (n'y réponds pas sans preuve ; à poser si elle change la réponse) : {q}" for q in u["open_questions"][:3]]
     tail += [f"- analyse du {u['at']:%d/%m/%Y} ({age} j), fondée sur {u['evidence']} éléments ; les faits plus récents "
             f"l'emportent" + (" ; une de ses preuves a changé depuis" if u["stale"] else "")]
-    return (TITLES["analysis"], lines, tail)
+    return (TITLES["bond" if bond else "analysis"], lines, tail)
 
 
 WHO_SAYS = {"stated_owner": "dit par lui", "observed": "observé", "stated_third_party": "dit par un tiers",
