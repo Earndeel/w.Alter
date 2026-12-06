@@ -19,6 +19,7 @@ organic.toml [investigation] et [stages] investigation ; CLI `walter-memory inve
 """
 from __future__ import annotations
 
+import collections
 import json
 import logging
 import os
@@ -1298,6 +1299,228 @@ def sweep(limit: int = 12, decide=None) -> list[dict]:
     return [{"key": c["key"], "name": c["name"], **consider(c["key"], reason="sweep", decide=decide,
                                                               importance={k: c.get(k) for k in ("years", "said", "family")})}
             for c in candidates(limit)]
+
+
+
+# ---------------------------------------------------------------- the course of an understanding (OBSERVATION, 06/12)
+# Monsieur, 06/12/2026: « dépasser les seuils fixes de 25 ou 10 nouvelles preuves : une seule connaissance importante peut
+# justifier une révision profonde, plusieurs centaines de messages peuvent ne rien apporter » — wait | refresh | investigate,
+# decided by Walter Decision (signal understanding_course) on signals the code gathers; the code's filters keep Decision
+# out when nothing significant arrived; the new evidence is grouped by situation; a « wait » is weighed again only when
+# significant new evidence arrives. OBSERVATION: recorded in @instance/state/memory/understanding-course/, nothing queued,
+# no revision, no investigation. Reuses understanding._gather / significance / current and processing.decide_once.
+COURSE = PROCESSOR + ".course"
+COURSE_VERSION = "2"
+STRONG_OPS = {("contest", "contradicts"): "contradiction", ("create", "contradicts"): "contradiction",
+              ("supersede", "replaces"): "changement", ("create", "replaces"): "changement", ("advance", "enriches"): "avancement"}
+NOVEL = {"new": "nouveau", "enriches": "enrichit", "confirms": "confirme", "contradicts": "contredit", "replaces": "remplace"}
+
+
+def _bucket(n: int) -> str:
+    return "0" if n <= 0 else "1" if n == 1 else "2-3" if n <= 3 else "4-9" if n <= 9 else "10-24" if n <= 24 else \
+        "25-99" if n <= 99 else "100+"
+
+
+def _course_dir() -> Path:
+    from .purge import _instance
+    base = _instance("state", "memory") or Path(os.environ.get("WALTER_MEMORY_STATE", "/tmp"))
+    d = base / "understanding-course"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+def _importance(conn, base: str) -> dict:
+    """How much this element matters in his universe, by code — never how often they write: the years it spans in what is
+    known, what he himself says of it, kinship, how much is known, other understandings built on it."""
+    if base == "owner":
+        return {"owner": True}
+    ids = base.split("+")
+    o = conn.execute("select entity_id::text id from core.entities where coalesce((attributes->>'is_self')::boolean, false) limit 1").fetchone()
+    r = conn.execute("""
+        select count(*) n, count(distinct extract(year from coalesce(valid_from, created_at))) years,
+               count(*) filter (where epistemic = 'stated_owner') said
+        from core.derived_items where subject_entity_ids @> %s::uuid[] and status in ('derived', 'verified', 'contested')
+          and kind not in ('summary', 'understanding') and (valid_to is null or valid_to > now())""", (ids,)).fetchone()
+    fam = bool(o) and bool(conn.execute("""select 1 from core.relationships where predicate = 'family_of' and status = 'derived'
+            and ((subject_id = any(%(e)s::uuid[]) and object_id = %(o)s) or (object_id = any(%(e)s::uuid[]) and subject_id = %(o)s)) limit 1""",
+                                         {"e": ids, "o": o["id"]}).fetchone())
+    e = conn.execute("""select entity_type t, attributes->'qualification'->>'standing' standing,
+                               attributes->'qualification'->>'nature' nature from core.entities where entity_id = %s""", (ids[0],)).fetchone()
+    return {"type": e["t"] if e else None, "years_known": r["years"], "said_by_owner": _bucket(r["said"]), "knowledge": _bucket(r["n"]),
+            "family": fam, **({"standing": e["standing"]} if e and e["standing"] else {}),
+            **({"nature": e["nature"]} if e and e["nature"] else {})}
+
+
+def _situations(conn, fresh: list[dict], cap: int = 8) -> tuple[list[dict], dict]:
+    """The new evidence grouped by situation (the conversation, document or day it comes from): one line per situation,
+    so that many statements about one event weigh as one event. → (situations, totals)."""
+    from .logs import mask
+    know = [r for r in fresh if r["ref"] == "derived"]
+    ids = [r["id"] for r in know]
+    ch: dict[str, list[tuple]] = {}
+    if ids:
+        for c in conn.execute("""select item_id::text id, op, verdict from core.derived_changes where item_id = any(%s::uuid[])
+                                   and reverted_at is null and not staged""", (ids,)):
+            ch.setdefault(c["id"], []).append((c["op"], c["verdict"]))
+    evs = list({e for r in know for e in (r.get("events") or [])[:1]} | {r["id"] for r in fresh if r["ref"] == "event"})
+    th = {x["id"]: (x["thread_id"] or x["source"], x["source"]) for x in conn.execute(
+        "select event_id::text id, thread_id, source from core.events where event_id = any(%s::uuid[])", (evs,))} if evs else {}
+    groups: dict[str, dict] = {}
+    for r in fresh:
+        ev = (r.get("events") or [None])[0] if r["ref"] == "derived" else r["id"]
+        g, src = th.get(ev) or (f"day:{r['at']:%Y-%m-%d}", None)
+        x = groups.setdefault(g, {"n": 0, "decisive": 0, "from": r["at"], "to": r["at"], "source": src, "who": collections.Counter(),
+                                  "novelty": collections.Counter(), "flags": set(), "rows": []})
+        x["n"] += 1
+        x["decisive"] += r.get("w", 1) >= 2
+        x["from"], x["to"] = min(x["from"], r["at"]), max(x["to"], r["at"])
+        x["who"][r["who"].split(",")[0]] += 1
+        for op, verdict in ch.get(r["id"], []):
+            if verdict in NOVEL:
+                x["novelty"][NOVEL[verdict]] += 1
+            if (op, verdict) in STRONG_OPS:
+                x["flags"].add(STRONG_OPS[(op, verdict)])
+        x["rows"].append(r)
+    out = []
+    for g, x in sorted(groups.items(), key=lambda kv: (-len(kv[1]["flags"]), -kv[1]["decisive"], -kv[1]["n"])):
+        rows = sorted(x["rows"], key=lambda r: (-r.get("w", 1), r["at"]))[:2]      # the most decisive, the earliest: stable
+        out.append({"situation": g, "source": x["source"], "statements": _bucket(x["n"]), "decisive": _bucket(x["decisive"]),
+                    "period": f"{x['from']:%Y-%m}" + ("" if f"{x['from']:%Y-%m}" == f"{x['to']:%Y-%m}" else f"→{x['to']:%Y-%m}"),
+                    "who": dict(x["who"].most_common(3)), "novelty": dict(x["novelty"]), "flags": sorted(x["flags"]),
+                    "examples": [mask(r["text"])[:220] for r in rows]})
+    flags = collections.Counter(f for o in out for f in o["flags"])
+    totals = {"statements": len(fresh), "situations": len(out), "decisive": sum(r.get("w", 1) >= 2 for r in fresh),
+              "novelty": dict(sum((collections.Counter(o["novelty"]) for o in out), collections.Counter())), "flags": dict(flags)}
+    return out[:cap] + ([{"others": len(out) - cap}] if len(out) > cap else []), totals
+
+
+def _course_state() -> dict:
+    p = _course_dir() / "state.json"
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) -> dict:
+    """What one understanding needs after what arrived: wait | refresh | investigate (OBSERVATION: nothing is applied).
+    Code first (no Decision when nothing significant arrived since the understanding — or since the last « wait »), then
+    Walter Decision (signal understanding_course), asked once per state. `last` = this key's last observed outcome."""
+    from . import llm, privacy, processing
+    from .knowledge import _answer_conf, _signal
+    from . import understanding as U
+    key = U.merged_key(key)
+    use_name, target = U.split(key)
+    use = U.USES[use_name]
+    base, aspect = U.facet(target)
+    with connection() as conn:
+        if base != "owner":
+            ents = conn.execute("select status from core.entities where entity_id = any(%s::uuid[])", (base.split("+"),)).fetchall()
+            if len(ents) < len(base.split("+")) or any(e["status"] == "merged" for e in ents):
+                return {"key": key, "course": "skip", "why": "entité fusionnée ou absente"}
+            if any(e["status"] != "active" for e in ents):
+                return {"key": key, "course": "skip", "why": "entité inactive"}
+        prev = U.current(conn, key)
+        ev, gone = U._gather(conn, use, target, prev)
+        s = U.significance(use, ev, prev, gone)
+        mark_ = "" if not prev else (prev["attributes"].get("looked_at") or (prev["watermark"].isoformat() if prev["watermark"] else ""))
+        fresh = [r for r in ev if r["seen"].isoformat() > mark_ and r["kind"] != "comptage"]
+        waited = (last or {}).get("course") == "wait" and (last or {}).get("seen")
+        since = [r for r in fresh if r["seen"].isoformat() > last["seen"]] if waited else fresh
+        sits, tot = _situations(conn, since)
+        imp = _importance(conn, base)
+        inv = (prev or {}).get("investigated") or {}
+        affected = conn.execute("""select count(distinct view_key) n from views.evidence where ref_kind = 'derived'
+                                     and ref_id = any(%s::text[]) and view_key <> %s""",
+                                ([r["id"] for r in since if r["ref"] == "derived"], key)).fetchone()["n"] if since else 0
+        others = len({x for r in since for x in r.get("ents") or [] if x not in base.split("+")})
+    seen = max((r["seen"] for r in fresh), default=None)
+    need = use.worth * (1 + min(3, int(((prev or {}).get("attributes") or {}).get("put_off") or 0))) if prev else use.first
+    weight = sum(r.get("w", 1) for r in since) + 3 * gone
+    # strong = one piece can be enough (measured 06/12 on the queue: « said by Monsieur », a task's stage moving and « new
+    # evidence after an open question » are on almost every element — they inform Decision, they do not open the door)
+    matters = base != "owner" and (imp.get("family") or (imp.get("years_known") or 0) >= 3 or imp.get("standing") in ("owner", "client"))
+    strong = sorted((set(tot["flags"]) - {"avancement"}) | ({"preuves qui ne tiennent plus"} if gone else set())
+                    | ({"décision ou engagement de Monsieur sur un élément important"} if matters and any(
+                        r.get("epistemic") == "stated_owner" and r["kind"] in ("decision", "goal", "commitment") for r in since) else set()))
+    solid = int(sum(1 if r["ref"] == "derived" else r["w"] for r in ev if not r.get("clue")))
+    row = {"key": key, "use": use_name, "type": imp.get("type") or ("owner" if base == "owner" else None), "exists": bool(prev),
+           "deep_reading": (inv.get("at") or "")[:10] or None, "new": len(fresh), "since_last": len(since), "weight": weight,
+           "need": need, "gone": gone, "strong": strong, "situations": tot["situations"], "novelty": tot["novelty"],
+           "seen": seen.isoformat() if seen else None}
+    if not since and not gone:
+        return {**row, "course": "wait", "by": "code", "why": "rien de nouveau" + (" depuis la dernière attente" if waited else "")}
+    if not prev and solid < min(use.first, 3):
+        return {**row, "course": "wait", "by": "code", "why": f"{solid} preuves seulement"}
+    if not strong and weight < need:
+        return {**row, "course": "wait", "by": "code", "why": f"poids {weight} < {need}, aucun signal fort"}
+    if not strong and tot["novelty"] and not (tot["novelty"].keys() - {"confirme"}):
+        return {**row, "course": "wait", "by": "code", "why": "uniquement des confirmations"}
+    if not ask:
+        return {**row, "course": "to_decision", "by": "code"}
+    state = {"about": (prev or {}).get("title") or U._name_of(base) + (f" — {aspect}" if aspect else ""), "importance": imp,
+             "understanding_now": {"exists": bool(prev), "points": len((prev or {}).get("points") or []),
+                                   "summary": [p["text"][:200] for p in ((prev or {}).get("points") or [])][:12],
+                                   "last_revised": f"{prev['at']:%Y-%m}" if prev else None,
+                                   "last_deep_reading": (inv.get("at") or "")[:7] or None,
+                                   "written_by": "deep reading (Opus)" if inv else "routine model" if prev else None},
+             "open_questions": ((prev or {}).get("open_questions") or [])[:6],
+             "new_evidence": {"statements": _bucket(tot["statements"]), "decisive": _bucket(tot["decisive"]),
+                              "situations": sits, "proofs_that_no_longer_hold": _bucket(gone)},
+             "connections_touched": {"other_understandings": _bucket(affected), "other_entities": _bucket(others)},
+             "signals_from_code": strong}
+    q = _signal("understanding_course")
+    questions = {"course": {"type": "choice", "criteria": q["criteria"], "instructions": q["instructions"]}}
+    cls = privacy.strictest("cloud_allowed", *(r["cls"] for r in since))
+
+    def call():
+        a = (decide or llm.decide)(state, questions, processor="memory.reconcile", privacy_class=cls, budget="recurring",
+                                   purpose="understanding course? (observation)", timeout=60)
+        x = (a.get("answers") or {}).get("course") or {}
+        return {"choice": x.get("choice"), "confidence": _answer_conf(x), "probabilities": x.get("probabilities")}, a.get("model")
+    got, reused = processing.decide_once(COURSE, COURSE_VERSION, {"state": state, "questions": questions}, call,
+                                         privacy_class=cls, refs=[r["id"] for r in since if r["ref"] == "derived"][:200], input_key=key)
+    pr = got.get("probabilities") or {}
+    choice = max(pr, key=pr.get) if pr else got.get("choice") or "wait"         # the most likely course; a deep reading
+    if choice == "investigate" and (pr.get("investigate") or 0) < 0.5:         # only when Decision is clearly for it
+        choice = "refresh" if (pr.get("refresh") or 0) >= (pr.get("wait") or 0) else "wait"
+    return {**row, "course": choice, "by": "decision", "decision": got, "reused": reused, "state_chars": len(json.dumps(state, ensure_ascii=False))}
+
+
+def observe_course(keys: list[str] | None = None, *, max_calls: int = 300, decide=None, ask: bool = True) -> dict:
+    """OBSERVATION of weigh() over the understanding queue and the elements that matter most (candidates): one line per key
+    in @instance/state/memory/understanding-course/observe-<day>.jsonl, the last outcome per key in state.json (so a
+    « wait » is weighed again only on significant new evidence). Nothing is queued, revised or investigated."""
+    from . import processing
+    from . import understanding as U
+    if keys is None:
+        with connection() as conn:
+            keys = [r["key"] for r in conn.execute("select key from processing.queue where processor = %s order by dirty_since",
+                                                    (U.PROCESSOR,))]
+        keys += [c["key"] for c in candidates(40)]
+    keys = list(dict.fromkeys(U.merged_key(k) for k in keys))
+    st = _course_state()
+    d = _course_dir()
+    log_path = d / f"observe-{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
+    calls, out = 0, collections.Counter()
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        for k in keys:
+            try:
+                r = weigh(k, decide=decide, ask=ask and calls < max_calls, last=st.get(k))
+            except Exception as e:  # noqa: BLE001 — one element never stops the observation
+                r = {"key": k, "course": "error", "why": str(e)[:200]}
+            if r.get("by") == "decision" and not r.get("reused"):
+                calls += 1
+            out[r["course"]] += 1
+            f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **r}, ensure_ascii=False, default=str) + "\n")
+            if r["course"] in ("wait", "refresh", "investigate") and r.get("seen"):
+                st[k] = {"course": r["course"], "seen": r["seen"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    tmp = d / "state.json.tmp"
+    tmp.write_text(json.dumps(st, ensure_ascii=False))
+    os.chmod(tmp, 0o600)
+    tmp.replace(d / "state.json")
+    return {"keys": len(keys), "decision_calls": calls, "courses": dict(out), "log": str(log_path)}
 
 
 def _dev_busy(minutes: int) -> bool:
