@@ -85,7 +85,8 @@ Règles (elles priment sur tout le reste) :
   interprétation | tension | hypothèse ; une hypothèse dit ce qui la confirmerait) ; nature = ce que c'est (fait de vie,
   préférence, intention, décision, engagement, consigne, valeur, capacité, émotion, habitude, relation, état, opinion) ;
   provenance = d'où vient ce qu'il dit (dit par Monsieur, dit par un tiers, observé, mesuré, rapporté par un agent,
-  interprété par Walter — plusieurs si le point en combine) ; une préférence établie reste une préférence, pas un « fait » ;
+  interprété par Walter, déduit par Walter = un calcul certain tiré de faits, p. ex. une année tirée d'un âge — plusieurs si le
+  point en combine) ; une préférence établie reste une préférence, pas un « fait » ;
 - une connexion dit pourquoi elle existe (why), ce qu'elle permet de comprendre (explains), sa nature (relation factuelle |
   continuité historique (un même fil daté dans le temps) | association | régularité | interdépendance (deux domaines qui se
   conditionnent, selon les preuves) | interprétation | hypothèse causale ; une hypothèse peut ouvrir une question) et son fondement (solide | partielle | fragile) ; elle ne se
@@ -93,6 +94,10 @@ Règles (elles priment sur tout le reste) :
 - n'invente pas de compréhension à partir de données encore insuffisamment assimilées : dis plutôt ce qui manque (gaps) ;
 - qui affirme compte : une affirmation d'un tiers, une suggestion de ChatGPT ou une proposition de W.Alter n'est ni un fait
   établi, ni une préférence, ni une décision de Monsieur sans preuve qu'il l'a faite sienne ;
+- un changement de rythme des messages n'est pas un changement de sentiments ; un style de communication se décrit des deux
+  côtés (comment la personne écrit, comment Monsieur lui écrit), d'après les messages lus ;
+- photos, vidéos, notes vocales et pièces jointes non analysées : dis ce que tu ne peux pas en savoir (gaps), ne devine pas leur
+  contenu ; ce que la personne sait de Monsieur, d'autres entités, leurs projets et engagements entrent dans la compréhension ;
 - la fréquence des échanges n'est pas l'importance d'une relation ; un virement entre ses propres comptes n'est pas une dépense ;
   un achat ne prouve pas qu'il possède encore l'objet ; un fichier du coffre n'est pas un objet physique ;
 - le fonctionnement interne de W.Alter (ses tests, réparations, sa mémoire) n'est jamais un point sur la vie de Monsieur ;
@@ -123,7 +128,7 @@ SCHEMA = {
             "nature": {"enum": ["fait de vie", "préférence", "intention", "décision", "engagement", "consigne", "valeur", "capacité",
                                 "émotion", "habitude", "relation", "état", "opinion"]},
             "provenance": {"type": "array", "items": {"enum": ["dit par Monsieur", "dit par un tiers", "observé", "mesuré",
-                                                               "rapporté par un agent", "interprété par Walter"]}},
+                                                               "rapporté par un agent", "interprété par Walter", "déduit par Walter"]}},
             "duration": {"enum": ["durable", "récurrent", "tendance", "état", "ponctuel", "contextuel"]},
             "refs": _REF,
             "connects": {"type": "array", "items": {"type": "object", "properties": {
@@ -568,13 +573,29 @@ def session_agy(prompt: str, system: str, *, schema: dict | None, tools: bool, m
     return {"result": result, "trace": trace, "meta": meta, "answer": answer, "error": err}
 
 
+def _agy_model(model: str, effort: str) -> str:
+    """The Antigravity CLI id: the reasoning level is part of it (gemini-4-neon + high -> gemini-4-neon-high)."""
+    return model if re.search(r"-(low|medium|high|xhigh)$", model) else f"{model}-{effort or 'high'}"
+
+
+def converse(prompt: str, system: str, *, schema: dict | None, tools: bool, account: str, model: str, effort: str,
+             probe: bool = False) -> dict:
+    """One investigation session on the account asked: Claude (its CLI) or Google AI Pro (Antigravity, Gemini 4 Neon
+    since 06/12/2026 — Monsieur: Neon the main intelligence of the first investigations, subject to its real quality)."""
+    if account == "google-ai-pro":
+        s = session_agy(prompt, system, schema=schema, tools=tools, model=_agy_model(model, effort))
+        s["meta"].update(effort=effort, tokens={**{"cache_write": 0}, **s["meta"]["tokens"]})
+        return s
+    return session(prompt, system, schema=schema, tools=tools, account=account, model=model, effort=effort, probe=probe)
+
+
 def run(key: str, *, account: str | None = None, model: str | None = None, effort: str | None = None,
         store: bool = True, probe: bool = False) -> dict:
     """One investigation of `key` by the Builder (agentic, read-only tools), stored through Memory's understanding gate."""
     cfg = settings()
     model, effort, account = model or cfg["model"], effort or cfg["effort"], account or cfg["accounts"][0]
     b = brief(key)
-    s = session(b["text"], SYSTEM, schema=SCHEMA, tools=True, account=account, model=model, effort=effort, probe=probe)
+    s = converse(b["text"], SYSTEM, schema=SCHEMA, tools=True, account=account, model=model, effort=effort, probe=probe)
     _ledger(key, s["meta"], b["cls"], s["error"])
     out = {"key": key, "meta": s["meta"], "trace": s["trace"], "answer": s["answer"], "error": s["error"]}
     if s["error"] or not isinstance(s["answer"], dict):
@@ -681,7 +702,7 @@ def _ledger(key: str, meta: dict, cls: str, err: str | None) -> None:
     from . import llm
     t = meta["tokens"]
     try:
-        llm._log(processor=PROCESSOR, processor_version=VERSION, provider=f"claude-pro:{meta['account']}", model=meta["model"],
+        llm._log(processor=PROCESSOR, processor_version=VERSION, provider=("antigravity:" if meta['account'] == "google-ai-pro" else "claude-pro:") + meta['account'], model=meta["model"],
                  purpose=f"investigate {key.split(':')[0]} ({meta['mode']}, effort {meta['effort']})", budget="recurring",
                  privacy_class=cls, input_tokens=t["input"] + t["cache_write"] + t["cache_read"], cached_tokens=t["cache_read"],
                  output_tokens=t["output"], cost_usd=0, latency_ms=meta["seconds"] * 1000,
@@ -1257,7 +1278,7 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
                          + (f" — éclaire : {c['explains']}" if c.get("explains") else ""))
             lines += [f"     - {x}" for x in _proof_lines(rows, c.get("refs"), prev_points, cap=8)] or ["     (aucune preuve lisible)"]
         blocks.append("\n".join(lines))
-    s = session("\n\n".join(blocks), VERIFY_SYSTEM, schema=VERIFY_SCHEMA, tools=False, account=account, model=model, effort=effort)
+    s = converse("\n\n".join(blocks), VERIFY_SYSTEM, schema=VERIFY_SCHEMA, tools=False, account=account, model=model, effort=effort)
     v = {x["n"]: x for x in ((s["answer"] or {}).get("points") or []) if isinstance(x, dict) and isinstance(x.get("n"), int)}
     stats = {"model": model, "effort": effort, "account": account, "error": s["error"], "seconds": s["meta"].get("seconds"),
              "tokens": s["meta"].get("tokens"), "points": {"garder": 0, "reformuler": 0, "retirer": 0, "sans_verdict": 0},
