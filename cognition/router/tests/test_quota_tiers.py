@@ -107,6 +107,7 @@ def _with(monkeypatch, opus_routes):
     monkeypatch.setattr(execution, "routes", fake_routes)
     monkeypatch.setattr(routes.knowledge, "level_when_quota_spent",
                         lambda task, level: "gpt-6-1-sol/xhigh" if level == "L3" else None)
+    monkeypatch.setattr(routes, "subscription_substitutes", lambda *_a, **_k: [])   # tested on their own below
     out = routes.with_execution(_Conn(), {"task": "general", "level": "L3", "model_id": "claude-opus-5-5",
                                           "variant": "max"})
     return out, calls
@@ -121,3 +122,59 @@ def test_spent_subscription_switches_to_the_declared_substitute(monkeypatch):
 def test_quota_left_on_one_account_keeps_the_tier_model(monkeypatch):
     out, calls = _with(monkeypatch, [_sub("a", 100), _sub("b", 40), {"provider": "kie", "access": "paid"}])
     assert out["model_id"] == "claude-opus-5-5" and "quota_switch" not in out and calls == ["claude-opus-5-5"]
+
+
+# 06/12/2026 (Monsieur): « Exploiter prioritairement les abonnements disponibles… sans créer de règles de secours
+# indépendantes pour chaque composant » — the owner's declared rule `subscription_substitutes`.
+GP = [{"model_id": "gpt-6-2-sol", "variant": "low", "score": 40.5, "cost": 0.003, "subscription": True},
+      {"model_id": "gpt-6-1-terra", "variant": "high", "score": 42.4, "cost": 0.002, "subscription": True},
+      {"model_id": "gemini-4-neon", "variant": "low", "score": 44.1, "cost": 0.0045, "subscription": True},
+      {"model_id": "claude-sonnet-5-5", "variant": "high", "score": 41.5, "cost": 0.009, "subscription": True},
+      {"model_id": "cheap-paid", "variant": "", "score": 45.0, "cost": 0.001, "subscription": False},
+      {"model_id": "weak-sub", "variant": "", "score": 30.0, "cost": 0.0001, "subscription": True}]
+
+
+def _substitutes(monkeypatch, own_weekly, enabled=True):
+    def fake_routes(conn, model_id, variant="", **_k):
+        if model_id == "gpt-6-2-sol":
+            return [{"provider": "codex", "access": "subscription", "subscription": {"quota_used_percent": own_weekly}},
+                    {"provider": "openrouter", "access": "paid"}]
+        if model_id == "gpt-6-1-terra":
+            return [{"provider": "codex", "access": "subscription", "subscription": {"quota_used_percent": own_weekly}}]
+        if model_id == "gemini-4-neon":
+            return [{"provider": "antigravity", "access": "subscription", "subscription": {"quota_used_percent": 7}},
+                    {"provider": "kie", "access": "paid"}]
+        if model_id == "claude-sonnet-5-5":
+            return [{"provider": "claude-pro", "access": "subscription", "account": "anthropic-pro",
+                     "subscription": {"quota_used_percent": 100}},
+                    {"provider": "claude-pro", "access": "subscription", "account": "anthropic-pro-2",
+                     "subscription": {"quota_used_percent": 20}}]
+        return [{"provider": "openrouter", "access": "paid"}]
+    monkeypatch.setattr(execution, "routes", fake_routes)
+    monkeypatch.setattr(sel, "general_points", lambda conn: GP)
+    monkeypatch.setattr(routes.knowledge, "level_when_quota_spent", lambda task, level: None)
+    monkeypatch.setattr(routes.knowledge, "load",
+                        lambda: {"subscription_substitutes": {"enabled": enabled, "max_models": 2}})
+    return routes.with_execution(_Conn(), {"task": "general", "level": "L1", "model_id": "gpt-6-2-sol", "variant": "low"})
+
+
+def test_a_spent_tier_goes_to_another_subscription_as_good_before_paying(monkeypatch):
+    out = _substitutes(monkeypatch, own_weekly=100)
+    order = [(r.get("model_id") or "gpt-6-2-sol", r["provider"], r.get("account")) for r in out["execution"]]
+    # Neon (44.1 ≥ 40.5) first: cheapest as good; Terra shares the spent ChatGPT account; Sonnet on its account with
+    # quota only; a cheaper paid model or a weaker subscription never; the tier's spent and paid routes last
+    assert order == [("gemini-4-neon", "antigravity", None), ("claude-sonnet-5-5", "claude-pro", "anthropic-pro-2"),
+                     ("gpt-6-2-sol", "codex", None), ("gpt-6-2-sol", "openrouter", None)]
+    assert out["execution"][0]["substitute_for"] == "gpt-6-2-sol/low" and out["provider"] == "antigravity"
+    assert out["model_id"] == "gpt-6-2-sol"          # the tier is unchanged: the substitute only stands in, per call
+
+
+def test_quota_left_keeps_the_tier_model_first_and_substitutes_after_it(monkeypatch):
+    out = _substitutes(monkeypatch, own_weekly=40)
+    assert [r["provider"] for r in out["execution"]][:2] == ["codex", "antigravity"]
+    assert out["execution"][-1]["provider"] == "openrouter"
+
+
+def test_substitutes_only_when_the_owner_rule_is_on(monkeypatch):
+    out = _substitutes(monkeypatch, own_weekly=100, enabled=False)
+    assert "subscription_substitutes" not in out and [r["provider"] for r in out["execution"]] == ["codex", "openrouter"]

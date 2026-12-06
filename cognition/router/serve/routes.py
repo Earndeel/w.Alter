@@ -1,5 +1,6 @@
 """Ordered providers of the selected model, media provider routes, service poste ids and the free-text entry.
-Availability never authorises substituting a different text model.
+Availability never authorises an undeclared text model: a tier's declared quota pin, then the owner's declared rule
+`subscription_substitutes` (06/12/2026: another subscription model scoring at least the tier's, before paying).
 """
 from __future__ import annotations
 
@@ -32,6 +33,13 @@ def with_execution(conn, out: dict) -> dict:
                 "from": spent_from, "to": spent_pin,
                 "why": f"quota d'abonnement épuisé : niveau {level} sur son modèle de repli déclaré"})
             out["execution"] = execution.routes(conn, model_id, variant, usage=usage, modes=modes)
+        if level and out["execution"]:
+            extra = subscription_substitutes(conn, out, level, usage, modes)
+            if extra:   # after this model's usable subscriptions, before any spent account or paid route
+                at = next((i for i, r in enumerate(out["execution"])
+                           if r.get("access") != "subscription" or execution.quota_spent(r)), len(out["execution"]))
+                out["execution"] = out["execution"][:at] + extra + out["execution"][at:]
+                out["subscription_substitutes"] = sorted({f'{r["model_id"]}/{r["variant"]}' for r in extra})
         # Report the effective first route, never the provider from an older ranking.
         out["provider"] = out["execution"][0]["provider"] if out["execution"] else None
         # Availability never authorises another model: try only this model's providers.
@@ -53,6 +61,47 @@ def with_execution(conn, out: dict) -> dict:
         out["fallback_models"] = media_exec.fallback_models(conn, out["task"], out.get("role"), out["model_id"], mode)
         out["openrouter_id"] = media_exec.openrouter_id(conn, out["model_id"])   # modules calling OpenRouter (stt)
     return out
+
+def subscription_substitutes(conn, out: dict, level: str, usage: str, modes: list[str]) -> list[dict]:
+    """Routes of other models that do a text tier's work at least as well on a subscription with quota left (owner,
+    06/12/2026: « exploiter prioritairement les abonnements disponibles… sans créer de règles de secours
+    indépendantes pour chaque composant »; knowledge.json `subscription_substitutes`). When the tier model's own
+    subscriptions are spent or refuse a call, the gateway tries these before any paid route, call by call: L1 on
+    GPT-6.2 Sol low with ChatGPT spent goes to Gemini 4 Neon low on Google AI Pro (44 AA ≥ 40.6), not to OpenRouter.
+    Only for text tiers (never an exact model), only models scoring at least the tier model's AA score, cheapest
+    real cost first, only their subscription routes whose quota is not spent. Reserved accounts are still refused
+    by the gateway per caller (claude_subscription.reserved), so a substitute never takes the engine's account."""
+    rule = knowledge.load().get("subscription_substitutes") or {}
+    if not rule.get("enabled"):
+        return []
+    from walter_router.analysis import select as sel
+    tier = (out.get("quota_switch") or {}).get("from") or out
+    points = sel.general_points(conn)
+    own = next((p for p in points if p["model_id"] == tier.get("model_id")
+                and (p["variant"] or "") == (tier.get("variant") or "")), None)
+    if own is None or own.get("score") is None:
+        return []
+    present = {out.get("model_id"), tier.get("model_id")}
+    candidates = sorted((p for p in points if p["subscription"] and p["model_id"] not in present
+                         and (p["score"] or 0) >= own["score"] + float(rule.get("min_margin") or 0)),
+                        key=lambda p: (p["cost"], -p["score"]))
+    # another model on an account already tried adds nothing: that account's quota or refusal is the same
+    seen = {(r["provider"], r.get("account")) for r in out["execution"] if r.get("access") == "subscription"}
+    extra, models = [], 0
+    for p in candidates:
+        if models >= int(rule.get("max_models") or 1):
+            break
+        usable = [{**r, "model_id": p["model_id"], "variant": p["variant"] or "",
+                   "substitute_for": f'{tier.get("model_id")}/{tier.get("variant") or ""}', "substitute_level": level}
+                  for r in execution.routes(conn, p["model_id"], p["variant"] or "", usage=usage, modes=modes)
+                  if r.get("access") == "subscription" and not execution.quota_spent(r)
+                  and (r["provider"], r.get("account")) not in seen]
+        if usable:
+            seen |= {(r["provider"], r.get("account")) for r in usable}
+            extra += usable
+            models += 1
+    return extra
+
 
 def route(conn, request: str, task: str | None = None, level: str | None = None, context: str | None = None,
           web_rules: bool = True) -> dict:

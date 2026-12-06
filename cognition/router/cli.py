@@ -81,6 +81,10 @@ def build_parser() -> argparse.ArgumentParser:
     lk.add_argument("task")
     lk.add_argument("state", choices=("on", "off"))
     lk.add_argument("--role", help="role of the task (L1/L2/L3 for general; default otherwise)")
+    sp = sub.add_parser("spend", help="quotas and money in the owner's kinds: subscriptions, specialised services, "
+                                      "paid fallbacks, investigations/historical work, tests (walter-llm journal)")
+    sp.add_argument("--days", type=float, default=7.0)
+    sp.add_argument("--json", action="store_true")
     a = sub.add_parser("alerts")
     a.add_argument("--all", action="store_true")
     ad = sub.add_parser("advisor", help="alias of `walter-router-guardian advise`: the guardian reads the whole picture "
@@ -243,6 +247,12 @@ def main(argv: list[str] | None = None) -> int:
         out = maintain(write=args.write, offline=args.offline)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0 if out["ok"] else 1
+    if args.cmd == "spend":   # plan/spend.py: no database, the gateway journal only
+        from walter_router import instance as _inst
+        from walter_router.plan import spend
+        r = spend.report(_inst.gateway_journal(), days=args.days)
+        print(json.dumps(r, ensure_ascii=False, indent=1) if args.json else spend.text(r))
+        return 0
     if args.cmd == "plans":
         from walter_router.plan import declared
         if args.action == "list":

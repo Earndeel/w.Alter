@@ -1054,6 +1054,11 @@ async def _correlation(request, body: dict, agent: str) -> dict:
     try:
         out = {"run_id": _uuid(request.headers.get("X-Walter-Run-Id")),
                "task_id": _uuid(request.headers.get("X-Walter-Task-Id"))}
+        # the caller's budget label (Walter Memory: recurring | backfill…): logged for the Router's spend kinds, never
+        # forwarded, never a policy (06/12/2026)
+        budget = (request.headers.get("X-Walter-Budget") or "").strip().lower()
+        if budget and re.fullmatch(r"[a-z_-]{1,32}", budget):
+            out["budget"] = budget
         if out["run_id"]:
             row = await asyncio.to_thread(_run_metadata, out["run_id"])
             out["run_id"] = checked(row, out["run_id"])
@@ -1192,9 +1197,9 @@ def log(entry: dict) -> None:
 # Reserved subscription accounts (05/12/2026, Monsieur: « Le compte Claude n°2 est réservé en priorité au
 # développement et à la compréhension approfondie par le Builder » — the Builder and the dev sessions reach it outside
 # this gateway). Config `claude_subscription.reserved` = {account: {"channels": [...], "agents": [...]}}: through this
-# gateway such an account serves only those channels (the owner's own messages) and agents; tests, the engine's machine
-# runs and the modules' background work pass it, and a call that passed it never goes on to a paid route (« aucune
-# route payante de secours ») — it fails, said, rather than spend. Re-read on change: no restart to adjust it.
+# gateway such an account serves only those channels (the owner's own messages) and agents; others pass it and go on
+# to the next route — another subscription first (the Router's subscription_substitutes), then the paid ones (06/12:
+# « Ne bloque pas les routes payantes de secours »; the n°1 account is kept for the engine). Re-read on change.
 _RESERVED: dict = {"mtime": None, "accounts": {}}
 
 
@@ -1357,6 +1362,8 @@ def selection_plan(d: dict) -> list[dict]:
         row = {"position": i, "provider": r["provider"], "model": r["model"], "state": route_state(r)}
         if r.get("account"):
             row["account"] = r["account"]
+        if r.get("substitute_for"):   # another model standing in on its subscription (Router, 06/12/2026)
+            row.update(model_id=r.get("model_id"), substitute_for=r["substitute_for"])
         if r.get("access") == "subscription":
             row.update(quota=sub.get("quota_used_percent"), session=sub.get("session_used_percent"))
         out.append(row)
@@ -1376,7 +1383,8 @@ def log_selection(agent: str, task: str, d: dict, chosen: int | None, passed: li
              "source": d.get("source"), "role": d.get("role"), "level": d.get("level"), "plan": plan,
              "subscription_first": selection_check(plan), "chosen": chosen,
              "chosen_route": plan[chosen] if chosen is not None and chosen < len(plan) else None,
-             "passed": passed, **{k: correlation[k] for k in ("run_id", "session", "channel") if correlation.get(k)}}
+             "passed": passed, **{k: correlation[k] for k in ("run_id", "session", "channel", "budget")
+                                  if correlation.get(k)}}
     entry = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **entry}
     try:
         with LOG.open("a") as f:
@@ -1634,14 +1642,15 @@ def build_app():
         if correlation.get("channel") == "test":     # tests leave production its OpenRouter reserve (TEST_BUDGET)
             floor = max(floor or 0.0, float(TEST_BUDGET["openrouter_reserve_usd"]))
         needs = request_needs(body)
-        held_back = False             # a reserved account was passed: no paid route after it (account_reserved)
         for index, route in enumerate(plan):
             t0 = time.perf_counter()
             following = plan[index + 1] if index + 1 < len(plan) else {}
             other_account = bool(route.get("account") and following.get("provider") == route["provider"]
                                  and following.get("account") not in (None, route["account"]))
-            base = {"agent": agent, "task": task, "model_id": d.get("model_id"), "provider": route["provider"],
-                    "model": route["model"], **({"account": route["account"]} if route.get("account") else {}),
+            base = {"agent": agent, "task": task, "model_id": route.get("model_id") or d.get("model_id"),
+                    "provider": route["provider"], "model": route["model"],
+                    **({"substitute_for": route["substitute_for"]} if route.get("substitute_for") else {}),
+                    **({"account": route["account"]} if route.get("account") else {}),
                     **({"needs": needs} if needs else {}), **correlation}
             if (floor is not None and route["provider"] == "openrouter" and not str(route["model"]).endswith(":free")):
                 remaining = await balance()
@@ -1652,12 +1661,10 @@ def build_app():
                     continue
             reserved = test_reserve(route) if correlation.get("channel") == "test" else None
             kept = account_reserved(route, agent, correlation)
-            if kept or (held_back and route["provider"] in PAID):
-                reason = kept or "account_reserved:no_paid_fallback"
-                held_back = True
-                errors.append(f"{route['provider']}/{route['model']}: {reason}")
-                log({**base, "ok": False, "seconds": 0, "skipped": reason})
-                passed.append({"position": index, "reason": reason})
+            if kept:   # 06/12/2026, Monsieur: « Ne bloque pas les routes payantes de secours » — the next routes run
+                errors.append(f"{route['provider']}/{route['model']}: {kept}")
+                log({**base, "ok": False, "seconds": 0, "skipped": kept})
+                passed.append({"position": index, "reason": kept})
                 continue
             if reserved:
                 errors.append(f"{route['provider']}/{route['model']}: {reserved}")

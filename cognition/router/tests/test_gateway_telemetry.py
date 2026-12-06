@@ -675,17 +675,33 @@ def _two_accounts(ns):
         {'provider':'openrouter','model':'anthropic/claude-opus','access':'paid'}]}
     ns['reserved_accounts']=lambda:{'anthropic-pro-2':{'channels':['owner'],'agents':['devboard']}}
 
-def test_reserved_account_is_passed_by_other_callers_and_never_followed_by_a_paid_route(tmp_path,monkeypatch):
+def test_reserved_account_is_passed_by_other_callers_who_go_on_to_the_next_route(tmp_path,monkeypatch):
     """05/12/2026 (Monsieur): Claude account n°2 is the Builder's first; through the gateway only his own messages
-    (and the agents named) use it — a test, a machine run or a module's background call passes it and fails, said,
-    rather than go on to a paid route."""
+    (and the agents named) use it. 06/12/2026: « Ne bloque pas les routes payantes de secours » — another caller passes
+    it and goes on to the next route (another subscription first, the Router orders them; then a paid one)."""
     ns=gateway(tmp_path,monkeypatch);logs=[];calls=[]
     async def complete(route,**kw):calls.append(route);return response()
     ns.update(log=logs.append,provider_completion=complete);_two_accounts(ns)
     r=post(ns['build_app'](),{'model':'coding','messages':[]})
-    assert r.status_code!=200 and calls==[]
+    assert r.status_code==200 and [c['provider'] for c in calls]==['openrouter']
     skipped=[l.get('skipped') for l in logs if l.get('skipped')]
-    assert skipped==['account_reserved','account_reserved:no_paid_fallback']
+    assert skipped==['account_reserved']
+
+def test_substitute_route_is_logged_under_its_own_model(tmp_path,monkeypatch):
+    """A subscription substitute (Router, 06/12/2026) runs and is logged as the model that answered, with the tier
+    model it stood in for."""
+    ns=gateway(tmp_path,monkeypatch);logs=[];calls=[]
+    async def complete(route,**kw):calls.append(route);return response()
+    ns.update(log=logs.append,provider_completion=complete);_two_accounts(ns)
+    ns['decision']=lambda task:{'model_id':'gpt-sol','execution':[
+        {'provider':'claude-pro','model':'claude-opus','account':'anthropic-pro-2','access':'subscription'},
+        {'provider':'antigravity','model':'gemini-neon','model_id':'gemini-neon','substitute_for':'gpt-sol/low',
+         'access':'subscription'},
+        {'provider':'openrouter','model':'openai/gpt-sol','access':'paid'}]}
+    assert post(ns['build_app'](),{'model':'coding','messages':[]}).status_code==200
+    assert [c['provider'] for c in calls]==['antigravity']
+    ok=[l for l in logs if l.get('ok')]
+    assert ok and ok[0]['model_id']=='gemini-neon' and ok[0]['substitute_for']=='gpt-sol/low'
 
 def test_reserved_account_serves_its_channel(tmp_path,monkeypatch):
     ns=gateway(tmp_path,monkeypatch);logs=[];calls=[]
