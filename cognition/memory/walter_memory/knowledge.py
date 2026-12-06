@@ -238,12 +238,42 @@ def open_work(pool: list[dict], k: int = 6) -> list[dict]:
     return out[-k:]
 
 
+# Words that change what a statement says while barely changing its words (Monsieur 06/12/2026: the deterministic
+# dedupe must never drop « une différence significative de valeur, de date, d'auteur, de négation, de condition ou de
+# temporalité »). Two statements differing in any of these sets, or in any number, are never « the same »; the
+# reconciliation decides, as before the rule.
+NEGATION = {"ne", "n", "pas", "plus", "jamais", "aucun", "aucune", "rien", "non", "sans", "ni", "not", "no", "never"}
+CONDITION = {"si", "sauf", "condition", "seulement", "uniquement", "peut", "pourrait", "probablement", "peutetre",
+             "envisage", "hesite", "if", "unless", "maybe", "might"}
+TEMPORAL = {"avant", "apres", "jusqu", "jusque", "depuis", "encore", "deja", "bientot", "demain", "hier", "aujourd",
+            "ancien", "ancienne", "ex", "prochain", "prochaine", "dernier", "derniere", "sera", "serait", "etait",
+            "avait", "va", "vont", "allait", "futur", "matin", "soir", "nuit", "semaine", "mois", "an", "ans", "annee",
+            "janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre",
+            "novembre", "decembre", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"}
+
+
+def material_difference(a: str, b: str) -> str | None:
+    """The kind of meaningful difference between two near-identical statements, or None."""
+    x, y = set(_norm(a).split()), set(_norm(b).split())
+    diff = x ^ y
+    if {w for w in diff if any(ch.isdigit() for ch in w)}:
+        return "valeur"
+    for name, words in (("négation", NEGATION), ("condition", CONDITION), ("temporalité", TEMPORAL)):
+        if diff & words:
+            return name
+    return None
+
+
 def deterministic(st: dict, cands: list[dict]) -> tuple[str, str | None, str] | None:
     """(verdict, target, rule) when no model is needed."""
     if not cands:
         return "new", None, "no_candidate"
+    said_by = st.get("epistemic_v") or "?"
     for c in cands:
-        if c["kind"] == st["kind"] and (_norm(c["content"]) == _norm(st["text"]) or overlap(c["content"], st["text"]) >= 0.9):
+        same_author = "?" in (said_by, c.get("epistemic") or "?") or c.get("epistemic") == said_by
+        same_words = _norm(c["content"]) == _norm(st["text"])
+        near = overlap(c["content"], st["text"]) >= 0.9 and not material_difference(c["content"], st["text"])
+        if c["kind"] == st["kind"] and same_author and (same_words or near):
             return "confirms", c["item_id"], "same_text"
     # 06/12/2026 (phase 1, « optimise les opérations déterministes et les lectures redondantes »): the same claim read
     # again from the same message (a second reader over an already extracted slice, a replayed segment) — same kind,
@@ -252,7 +282,9 @@ def deterministic(st: dict, cands: list[dict]) -> tuple[str, str | None, str] | 
     if said:
         for c in cands:
             if (c["kind"] == st["kind"] and said & set(c.get("events") or [])
-                    and overlap(c["content"], st["text"]) >= SAME_MESSAGE_OVERLAP):
+                    and ("?" in (said_by, c.get("epistemic") or "?") or c.get("epistemic") == said_by)
+                    and overlap(c["content"], st["text"]) >= SAME_MESSAGE_OVERLAP
+                    and not material_difference(c["content"], st["text"])):
                 return "confirms", c["item_id"], "same_message"
     return None
 
