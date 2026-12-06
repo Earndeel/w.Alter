@@ -41,6 +41,13 @@ def dispatch(request: dict) -> dict:
                              checkpoint_tokens=int(request.get("checkpoint_tokens") or 0),
                              force=bool(request.get("force")),
                              kernel=[x for x in (request.get("kernel") or []) if isinstance(x, dict)][:60])
+    if op == "live_observe":
+        from .compress import live
+        return live.observe(messages, model=str(request.get("model") or ""), step=int(request.get("step") or 0),
+                            max_steps=int(request.get("max_steps") or 0),
+                            prefix_tokens=int(request.get("prefix_tokens") or 0),
+                            ratio=float(request.get("ratio") or 0.25),
+                            idle_s=float(request["idle_s"]) if request.get("idle_s") is not None else None)
     if op == "plan":
         return checkpoint.plan(messages, model=str(request.get("model") or ""),
                                measured_tokens=int(request.get("measured_tokens") or 0),

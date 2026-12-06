@@ -41,6 +41,22 @@ frame_tokens = 60            # the host's own framing around a record, counted a
 # chaque fenêtre, sans redémarrage).
 by_thread = false
 
+# Inside the live turn (compress/live.py, Monsieur 06/12/2026: « A en observation »): which results already worked on
+# could be reduced (digest of the compact zone + context_recover ref), priced against the provider cache over the
+# steps likely to follow. OBSERVATION ONLY: the engine logs the answer, no payload changes. observe = false stops it.
+[live]
+observe = true
+from_step = 3                # observed from this step of a turn on
+evidence_tools = ["memory_events", "logs_get", "vault_get", "context_recover", "beeper_read", "person_lookup"]
+reread_base = 0.15           # prior that a result already worked on is read again
+reread_latest = 0.35         # + when the latest step still carries its ids, paths or numbers
+reread_evidence = 0.25       # + when it is an original (exact text, proof)
+reread_decay = 0.05          # − per step since it was last carried
+reread_floor = 0.05
+keep_if_reread = 0.5         # at or above: never a candidate
+max_listed = 12              # results listed per observation (the newest)
+expected_left = 2.5          # calls still to come at any step (measured 06/12 on 1 589 owner turns: 2.0–3.4)
+
 # Model profiles: first `match` (fnmatch on the lower-cased model id) wins; the last one is the default.
 # effective_budget = where quality starts to suffer (not the advertised window); hard_budget = never exceed.
 # cache: prefix (automatic prefix cache) | breakpoints (explicit markers) | none.  Costs are relative to input = 1.
