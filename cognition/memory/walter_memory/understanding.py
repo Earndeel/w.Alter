@@ -1184,6 +1184,59 @@ def current(conn, key: str, version: int | None = None) -> dict | None:
             "hash": r["inputs_hash"], "title": r["title"], "cls": r["privacy_class"], "attributes": r["attributes"] or {}}
 
 
+_ASPECTS: dict = {"at": 0.0, "items": []}
+ASPECTS_TTL = 600
+
+
+def owner_aspects() -> list[tuple[str, str]]:
+    """(key, « aspect : its first points ») of each dimension of the owner understood in force; cached 10 min."""
+    import time
+    if time.time() - _ASPECTS["at"] > ASPECTS_TTL:
+        with connection() as conn:
+            keys = [r["view_key"] for r in conn.execute(
+                """select view_key from views.view where view_key like 'entity:owner/%%' and generation = 'g1'
+                   and status <> 'retired' order by view_key""")]
+            items = []
+            for k in keys:
+                cur = current(conn, k)
+                pts = (cur or {}).get("points") or []
+                items.append((k, f"{facet(k)[1]} : " + " ".join(p.get("text", "") for p in pts[:3])))
+        _ASPECTS.update(at=time.time(), items=items)
+    return _ASPECTS["items"]
+
+
+ASPECT_FLOOR, ASPECT_CLEAR = 0.18, 0.06     # local embeddings (potion) are weak: a floor, and a clear lead for "certain"
+
+
+def owner_aspect(text: str) -> dict | None:
+    """The dimension of the owner a phrase of his designates (« ma carrière » → entity:owner/parcours professionnel):
+    {key, status: certain | probable | ambiguous, candidates: [(key, score)…]}. Its name's words first, then local
+    embeddings of the name and of its first points (the better of the two; no model call). None = no dimension near."""
+    aspects = owner_aspects()
+    if not text or not aspects:
+        return None
+    words = {w[:6] for w in re.findall(r"[^\W\d_]{4,}", text.lower())} - {w[:6] for w in OWNER_STOP}
+    named = [k for k, _ in aspects if words & {w[:6] for w in re.findall(r"[^\W\d_]{4,}", facet(k)[1].lower())}]
+    if len(named) == 1:
+        return {"key": named[0], "status": "certain", "candidates": [(named[0], 1.0)], "by": "name"}
+    try:
+        import numpy as np
+        from . import search
+        keys = [k for k, _ in aspects]
+        m = np.asarray(search.embed([text, *(facet(k)[1] for k in keys), *(d for _, d in aspects)]), dtype=float)
+        sims = m[1:] @ m[0] / (np.linalg.norm(m[1:], axis=1) * np.linalg.norm(m[0]) + 1e-9)
+        score = np.maximum(sims[:len(keys)], sims[len(keys):])
+    except Exception:  # noqa: BLE001 — no embedder: no dimension read, said by None
+        return None
+    order = [int(i) for i in np.argsort(-score)][:3]
+    cands = [(keys[i], round(float(score[i]), 2)) for i in order]
+    if cands[0][1] < ASPECT_FLOOR:
+        return None
+    lead = cands[0][1] - (cands[1][1] if len(cands) > 1 else 0)
+    status = "certain" if lead >= ASPECT_CLEAR else "probable" if lead >= ASPECT_CLEAR / 3 else "ambiguous"
+    return {"key": cands[0][0], "status": status, "candidates": cands, "by": "meaning"}
+
+
 def listing() -> list[dict]:
     """What is understood: one line per understanding in force."""
     with connection() as conn:

@@ -1,6 +1,7 @@
 """Canonical event store: record (idempotent, validated, append-only) and read."""
 from __future__ import annotations
 
+import re
 import hashlib
 import json
 import uuid
@@ -139,6 +140,99 @@ class UnknownFilter(ValueError):
         self.valid = valid
 
 
+DIRECTIONS = ("sent", "received")     # sent = written by the owner (his own identity), received = by anyone else
+
+
+def person_scope(person: str) -> dict:
+    """The person's confirmed identities and the conversations where only they and the owner write (direct chats,
+    one-to-one e-mail threads): what « with X » counts. A name is resolved like person_lookup (the most exchanged with
+    first); several people bearing it are said in `others`."""
+    from . import resolve
+    pid = str(person).removeprefix("entity:").strip()
+    others = []
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", pid):
+        found = resolve.find(person, ("person",))
+        if not found:
+            raise UnknownFilter(f"person: nobody known as {person!r}", [])
+        pid, others = found[0]["id"], [{"entity_id": f["id"], "name": f["name"]} for f in found[1:4]]
+    with connection() as conn:
+        ids = [r["identity_id"] for r in conn.execute(
+            """select identity_id::text from core.identity_links where entity_id = %s::uuid and status = 'confirmed'""",
+            (pid,))]
+        direct = [r["thread_id"] for r in conn.execute(
+            """with theirs as (select distinct e.thread_id from core.events e
+                               where e.actor_identity_id = any(%(ids)s::uuid[]) and e.thread_id is not null)
+               select t.thread_id from theirs t join core.events e on e.thread_id = t.thread_id
+               left join core.source_identities i on i.identity_id = e.actor_identity_id
+               where not coalesce(i.is_self, false)
+               group by t.thread_id
+               having count(distinct e.actor_identity_id) filter (where e.actor_identity_id <> all(%(ids)s::uuid[])) = 0""",
+            {"ids": ids})] if ids else []
+        name = conn.execute("select canonical_name from core.entities where entity_id = %s::uuid", (pid,)).fetchone()
+    return {"entity_id": pid, "name": name["canonical_name"] if name else None, "identities": ids,
+            "direct_threads": direct, **({"others": others} if others else {})}
+
+
+# Counts (06/12/2026, Monsieur: « Il est inutile de transmettre des centaines de messages au modèle lorsqu'un simple
+# résultat numérique suffit »): the same filters as a read, computed in SQL, no content returned.
+COUNT_GROUPS = {"year": "to_char(e.occurred_at at time zone 'UTC', 'YYYY')",
+                "month": "to_char(e.occurred_at at time zone 'UTC', 'YYYY-MM')",
+                "week": "to_char(e.occurred_at at time zone 'UTC', 'IYYY-\"W\"IW')",
+                "day": "to_char(e.occurred_at at time zone 'UTC', 'YYYY-MM-DD')",
+                "source": "e.source", "type": "e.event_type", "thread": "e.thread_id",
+                "direction": "case when coalesce(i.is_self, false) then 'sent' else 'received' end",
+                "author": "coalesce(i.display_name, '?')"}
+COUNT_ROWS = 200
+CHANGES = ("message.edited", "message.deleted")     # changes made to a message, not messages
+COUNT_RULES = [
+    "each canonical event counts once (one row per source message: the same message ingested twice is one event)",
+    "retracted events (duplicates and corrections withdrawn) are not counted",
+    "message.edited / message.deleted are changes, not messages: counted only when asked by their exact name; a "
+    "message later deleted still counts once as sent or received",
+    "the same message seen on two channels (an e-mail and its copy in a chat) is two events",
+    "sent = written by the owner's own identity; received = written by anyone else (a group message counts once)",
+    "person = their own messages + the owner's messages in conversations where only they and he write",
+    "periods in UTC; until is excluded; rows follow the reader's privacy ceiling (same as a read)",
+]
+
+
+def count_events(*, group_by: list[str] | None = None, event_types: list[str] | None = None,
+                 max_privacy: str = "local_only", **filters) -> dict:
+    """{count, first, last, groups?: [{<group>: value…, n}], rules, person?}: memory_events' filters, counted in SQL."""
+    groups = [g for g in (group_by or []) if g]
+    bad = [g for g in groups if g not in COUNT_GROUPS]
+    if bad:
+        raise UnknownFilter(f"group_by: {', '.join(bad)}", sorted(COUNT_GROUPS))
+    who = person_scope(filters["person"]) if filters.get("person") else None
+    if who:
+        filters["person"] = who
+    where, args = _filters(event_types=event_types, max_privacy=max_privacy, **filters)
+    if not any(t in CHANGES for t in event_types or ()):
+        where.append("e.event_type <> all(%s)"); args.append(list(CHANGES))
+    hashed = NOT_RETRACTED in where
+    where = [w for w in where if w != NOT_RETRACTED] + (["g.t is null"] if hashed else [])
+    base = f"""from core.events e left join core.source_identities i on i.identity_id = e.actor_identity_id
+               {'left join gone g on g.t = e.event_id' if hashed else ''} where {' and '.join(where)}"""
+    head = GONE + " " if hashed else ""
+    out: dict = {}
+    with connection() as conn:
+        tot = conn.execute(f"{head}select count(*) n, min(e.occurred_at) first, max(e.occurred_at) last {base}", args).fetchone()
+        out.update(count=tot["n"], first=tot["first"], last=tot["last"])
+        if groups and tot["n"]:
+            cols = ", ".join(f"{COUNT_GROUPS[g]} as {g}" for g in groups)
+            timed = all(g in ("year", "month", "week", "day") for g in groups)
+            rows = conn.execute(f"""{head}select {cols}, count(*) n {base} group by {', '.join(str(i + 1) for i in range(len(groups)))}
+                                    order by {'1' if timed else 'n desc'} limit %s""", (*args, COUNT_ROWS + 1)).fetchall()
+            out["groups"] = [dict(r) for r in rows[:COUNT_ROWS]]
+            if len(rows) > COUNT_ROWS:
+                out["groups_truncated"] = True
+    if who:
+        out["person"] = {k: who[k] for k in ("entity_id", "name")} | {"direct_conversations": len(who["direct_threads"])} \
+            | ({"others_with_this_name": who["others"]} if who.get("others") else {})
+    out["rules"] = COUNT_RULES
+    return out
+
+
 def order_of(value: str | None) -> str:
     """'newest'/'desc' → desc, 'oldest'/'asc' → asc (empty: desc)."""
     o = ORDERS.get(str(value or "desc").strip().lower())
@@ -172,18 +266,17 @@ def resolve_types(values: Iterable[str] | None) -> tuple[list[str], list[str]]:
     return exact, families
 
 
-def get_events(*, source: str | None = None, event_types: list[str] | None = None, thread_id: str | None = None,
-               actor_identity_id: str | None = None, since: Any = None, until: Any = None, text: str | None = None,
-               limit: int = 50, include_retracted: bool = False, max_privacy: str = "local_only",
-               order: str = "desc", event_id: str | None = None) -> list[dict]:
-    """Read events newest first (order="asc"/"oldest": oldest first, e.g. « the first event about X »). Retracted
-    events are hidden unless include_retracted. max_privacy: 'cloud_allowed' returns only cloud_allowed rows (for
-    callers that will ship them to a cloud model). event_types: exact names and/or families ('message.*'); an unknown
-    one raises UnknownFilter. source: one technical source, or a group by the author's nature (authors.py) —
-    'people' (exchanges with humans, any channel: no agent runtime, no author that is W.Alter, an agent, a bot or a
-    service, no one-to-one conversation with one of them) / 'agents' (the conversations with W.Alter and other
-    agents, any channel). Each row says its author's nature (actor_kind)."""
-    order = order_of(order)
+NOT_RETRACTED = """not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                        and r.payload->>'target_event_id' = e.event_id::text)"""
+# a count reads every matching row: the retractions are hashed once (a per-row lookup took 44 s on the whole history)
+GONE = """with gone as materialized (select distinct (r.payload->>'target_event_id')::uuid t from core.events r
+          where r.event_type = 'event.retracted' and r.payload ? 'target_event_id')"""
+
+
+def _filters(*, source=None, event_types=None, thread_id=None, actor_identity_id=None, since=None, until=None,
+             text=None, include_retracted=False, max_privacy="local_only", event_id=None, person=None,
+             direction=None) -> tuple[list[str], list]:
+    """The where clause of a read or a count (same filters, same privacy, same hidden retractions)."""
     where, args = [], []
     if event_id:
         where.append("e.event_id = %s::uuid"); args.append(event_id)
@@ -221,8 +314,36 @@ def get_events(*, source: str | None = None, event_types: list[str] | None = Non
     if max_privacy == "cloud_allowed" and privacy.raw_local_sources():   # raw bank rows never leave the VM (04/12)
         where.append("e.source <> all(%s)"); args.append(privacy.raw_local_sources())
     if not include_retracted:
-        where.append("""not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                        and r.payload->>'target_event_id' = e.event_id::text)""")
+        where.append(NOT_RETRACTED)
+    if direction:
+        if direction not in DIRECTIONS:
+            raise UnknownFilter(f"direction: {direction!r}", sorted(DIRECTIONS))
+        where.append("coalesce(i.is_self, false)" if direction == "sent" else "not coalesce(i.is_self, false)")
+    if person:
+        who = person if isinstance(person, dict) else person_scope(person)
+        where.append("""(e.actor_identity_id = any(%s::uuid[])
+                         or (coalesce(i.is_self, false) and e.thread_id = any(%s)))""")
+        args += [who["identities"], who["direct_threads"]]
+    return where, args
+
+
+def get_events(*, source: str | None = None, event_types: list[str] | None = None, thread_id: str | None = None,
+               actor_identity_id: str | None = None, since: Any = None, until: Any = None, text: str | None = None,
+               limit: int = 50, include_retracted: bool = False, max_privacy: str = "local_only",
+               order: str = "desc", event_id: str | None = None, person: str | None = None,
+               direction: str | None = None) -> list[dict]:
+    """Read events newest first (order="asc"/"oldest": oldest first, e.g. « the first event about X »). Retracted
+    events are hidden unless include_retracted. max_privacy: 'cloud_allowed' returns only cloud_allowed rows (for
+    callers that will ship them to a cloud model). event_types: exact names and/or families ('message.*'); an unknown
+    one raises UnknownFilter. source: one technical source, or a group by the author's nature (authors.py) —
+    'people' (exchanges with humans, any channel: no agent runtime, no author that is W.Alter, an agent, a bot or a
+    service, no one-to-one conversation with one of them) / 'agents' (the conversations with W.Alter and other
+    agents, any channel). Each row says its author's nature (actor_kind)."""
+    order = order_of(order)
+    where, args = _filters(source=source, event_types=event_types, thread_id=thread_id,
+                           actor_identity_id=actor_identity_id, since=since, until=until, text=text,
+                           include_retracted=include_retracted, max_privacy=max_privacy, event_id=event_id,
+                           person=person, direction=direction)
     sql = f"""select e.event_id::text, e.event_type, e.source, e.source_account, e.source_id, e.occurred_at,
                      e.thread_id, e.reply_to, e.content, e.payload, e.object_refs, e.privacy_class,
                      i.display_name as actor_name, i.is_self as actor_is_self,

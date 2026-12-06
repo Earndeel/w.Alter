@@ -65,6 +65,11 @@ def main(argv=None) -> None:
     e.add_argument("--until"); e.add_argument("--id", dest="event_id"); e.add_argument("--order", choices=["asc", "desc", "newest", "oldest"], default="desc")
     e.add_argument("--compact", type=int, default=0, metavar="CHARS", help="agent form: content window of CHARS, no payload")
     e.add_argument("--cursor", help="the `cursor` of a previous answer (continues the same read, lot 3e)")
+    e.add_argument("--person", help="a person (name or entity id): their messages + the owner's in their direct conversations")
+    e.add_argument("--direction", choices=["sent", "received"], help="sent = by the owner, received = by anyone else")
+    e.add_argument("--count", action="store_true", help="numbers only, computed in SQL (no content): count, first, last")
+    e.add_argument("--group-by", default="", help="with --count: comma list among year, month, week, day, source, type, "
+                   "thread, direction, author")
     t = sub.add_parser("types"); t.add_argument("action", choices=["list", "sync"])
     o = sub.add_parser("objects"); o.add_argument("action", choices=["search", "get", "put", "stats"])
     o.add_argument("ref", nargs="?"); o.add_argument("--dest"); o.add_argument("--source", default="vault")
@@ -267,11 +272,21 @@ def main(argv=None) -> None:
         except refs.RefError as err:
             _print({"error": "invalid_request", "message": str(err)})
             raise SystemExit(2)
+        if a.count:
+            try:
+                _print(events.count_events(group_by=[g.strip() for g in a.group_by.split(",") if g.strip()],
+                                           source=a.source, event_types=a.type, thread_id=a.thread, since=a.since,
+                                           until=a.until, text=a.text, event_id=a.event_id, person=a.person,
+                                           direction=a.direction,
+                                           max_privacy="cloud_allowed" if a.cloud_safe else "local_only"))
+            except events.UnknownFilter as err:
+                _print({"error": "invalid_filter", "message": str(err), "valid": err.valid})
+            raise SystemExit(0)
         try:
             rows = events.get_events(source=a.source, event_types=a.type, thread_id=a.thread, since=a.since,
                                      until=a.until, text=a.text,
                                      limit=a.limit + (1 if a.compact and not a.event_id else 0),
-                                     order=a.order, event_id=a.event_id,
+                                     order=a.order, event_id=a.event_id, person=a.person, direction=a.direction,
                                      max_privacy="cloud_allowed" if a.cloud_safe else "local_only")
         except events.UnknownFilter as err:      # said with the valid names, never an empty list (27/11)
             _print({"error": "invalid_filter", "message": str(err), "valid": err.valid})
