@@ -55,6 +55,36 @@ MAX_VAR_BYTES = 16 * 2**20     # snapshot caps (Unharnessed: 16 MiB per variable
 MAX_TOTAL_BYTES = 128 * 2**20
 SNAPSHOT = os.environ.get("WALTER_KERNEL_SNAPSHOT") or os.path.join(os.getcwd(), ".snapshot", "state.pkl")
 
+RESULTS_KEPT = 50              # the last tool results of this kernel, reachable as `_results` (assigned or not)
+
+
+class Outputs(dict):
+    """`_out["c3"]`: the full output of a cell (printed text, then the last expression's full repr), even when the
+    engine showed the model a reduced view of it (06/12/2026). Not snapshotted: after a kernel restart the engine's
+    `context_recover(ref=…)` gives it back from the journal."""
+
+    def __getitem__(self, key):
+        v = dict.__getitem__(self, key)
+        return "".join(v) if isinstance(v, list) else v
+
+    def lines(self, key: str, start: int = 1, end: int | None = None) -> str:
+        """Lines start..end (1-based, inclusive) of a cell's full output."""
+        rows = self[key].splitlines()
+        return "\n".join(rows[max(0, start - 1): end])
+
+    def grep(self, key: str, pattern: str, context: int = 0, flags: int = 0) -> str:
+        """The lines of a cell's full output matching a regular expression, with their numbers (and `context` lines
+        around)."""
+        import re
+        rows = self[key].splitlines()
+        hit = [i for i, r in enumerate(rows) if re.search(pattern, r, flags)]
+        keep = sorted({j for i in hit for j in range(max(0, i - context), min(len(rows), i + context + 1))})
+        return "\n".join(f"{j + 1}: {rows[j]}" for j in keep)
+
+
+OUTPUTS: Outputs = Outputs()
+RESULTS: list = []
+
 CELL: contextvars.ContextVar[str | None] = contextvars.ContextVar("cell", default=None)
 JOB: contextvars.ContextVar[str | None] = contextvars.ContextVar("job", default=None)
 
@@ -93,6 +123,9 @@ class _Writer:
     def write(self, text: str) -> int:
         if not isinstance(text, str):
             text = str(text)
+        cid = CELL.get()
+        if cid is not None and not JOB.get():       # the full output of the cell, whatever the engine shows (06/12)
+            OUTPUTS.setdefault(cid, []).append(text)
         for i in range(0, len(text), OUT_CHUNK):
             send({"event": "out", "id": CELL.get(), "job": JOB.get(), "stream": self.stream,
                   "text": text[i:i + OUT_CHUNK]})
@@ -166,7 +199,11 @@ class Tools:
         return await host("catalog", {"module": str(module or "")})
 
     async def call(self, name: str, /, **arguments: Any) -> Any:
-        return await host("tool", {"name": str(name), "arguments": arguments})
+        result = await host("tool", {"name": str(name), "arguments": arguments})
+        # `_results[-1]` = the last one, assigned or not (06/12/2026): {cell, tool, arguments, result}
+        RESULTS.append({"cell": CELL.get(), "tool": str(name), "arguments": arguments, "result": result})
+        del RESULTS[:-RESULTS_KEPT]
+        return result
 
     def __getattr__(self, name: str):
         if name.startswith("_"):
@@ -404,8 +441,8 @@ class Delegation:
 async def delegate(prompt: str, *, description: str | None = None, poste: str | None = None,
                    effort: str | None = None, background: bool = False) -> Any:
     """A sub-agent of the engine on a self-contained task; waits for and returns its result. `poste` = a Walter
-    Router task (`code`, `general`, `document`…) for the child's model; omitted = the engine's default (the Router's
-    plan). `background=True` returns a Delegation at once: work on something else, then `await` it for the answer."""
+    Router task (`coding`, `document`…) for a specialist child, served only for a mission Decision judges L3; omitted
+    (the rule) = Decision reads the mission and gives its level, the Router picks the model (06/12/2026). `background=True` returns a Delegation at once: work on something else, then `await` it for the answer."""
     args: dict[str, Any] = {"description": (description or " ".join(prompt.split()[:6]))[:80], "prompt": prompt}
     if poste:
         args.update(provider="walter", model=poste)
@@ -474,6 +511,8 @@ async def _run_cell(req: dict) -> None:
         tools._names = [str(n) for n in req["tools"]]
     filename = f"<cell {next(_cells)}>"
     CELL.set(cid)
+    for old in list(OUTPUTS)[:-200]:          # the last 200 cells' outputs; older ones: context_recover
+        OUTPUTS.pop(old, None)
     before = set(NS)
     status, err = "ok", None
     try:
@@ -485,7 +524,10 @@ async def _run_cell(req: dict) -> None:
                 value = await value
         if has_tail and value is not None:
             NS["_"] = value
-            send({"event": "result", "id": cid, "text": _summary(value, RESULT_CAP, as_repr=True)})
+            full = _summary(value, 10 * RESULT_CAP, as_repr=True)
+            OUTPUTS.setdefault(cid, []).append(("" if not OUTPUTS.get(cid) or OUTPUTS[cid].endswith("\n") else "\n")
+                                               + "→ " + full)
+            send({"event": "result", "id": cid, "text": full})
     except (asyncio.CancelledError, KeyboardInterrupt):
         status, err = "interrupted", {"type": "KeyboardInterrupt", "message": "interrupted"}
     except BaseException as exc:  # noqa: BLE001 — every failure of a cell is reported, the kernel keeps serving
@@ -688,7 +730,8 @@ def setup_namespace() -> dict:
     sys.modules["__main__"] = module
     NS = module.__dict__
     helpers = {"tools": tools, "bash": bash, "spawn": spawn, "jobs": jobs, "delegate": delegate,
-               "delegate_all": delegate_all, "ToolError": ToolError, "asyncio": asyncio}
+               "delegate_all": delegate_all, "ToolError": ToolError, "asyncio": asyncio,
+               "_out": OUTPUTS, "_results": RESULTS}
     NS.update(helpers)
     NS["__builtins__"] = builtins
     INJECTED.update(helpers)

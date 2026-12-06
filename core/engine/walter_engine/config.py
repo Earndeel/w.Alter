@@ -97,6 +97,7 @@ class Settings:
     tool_result_chars: int = 8192
     tool_result_head: int = 4096
     tool_result_tail: int = 1024
+    python_output_chars: int = 8000     # 06/12/2026: a longer cell output is shown reduced, its whole kept (_out, journal)
     context_window: int = 200_000
     system_order: str = "socle_first"             # payload lot 2: "socle_first" | "legacy" (rollback)
     system_blocks: bool = True                    # payload cache layout (24/11): socle block marked for Anthropic
@@ -191,7 +192,8 @@ def load(state: Path | None = None) -> Settings:
         max_depth=int(n.get("max_depth", 3)),
         approval_timeout_s=float(n.get("approval_timeout_min", 10)) * 60,
         tool_result_chars=int(n.get("tool_result_chars", 8192)), tool_result_head=int(n.get("tool_result_head", 4096)),
-        tool_result_tail=int(n.get("tool_result_tail", 1024)), context_window=int(n.get("context_window", 200_000)),
+        tool_result_tail=int(n.get("tool_result_tail", 1024)),
+        python_output_chars=int(n.get("python_output_chars", 8000)), context_window=int(n.get("context_window", 200_000)),
         system_order=str(n.get("system_order", "socle_first")),
         system_blocks=bool(n.get("system_blocks", True)),
         prompt_layout=str(n.get("prompt_layout", "v1")), prompt_layout_test=str(n.get("prompt_layout_test", "")),

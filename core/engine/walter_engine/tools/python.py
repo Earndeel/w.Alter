@@ -24,7 +24,7 @@ import os
 import time
 from pathlib import Path
 
-from . import Exec, Result, Tool, clip, obj
+from . import Exec, Result, Tool, obj
 from .. import config
 
 log = logging.getLogger("walter_engine.python")
@@ -53,8 +53,78 @@ DESCRIPTION = (
     "policy as a direct call (Walter tools by their short name too, e.g. `await tools.memory_search(query=…)`); run "
     "independent calls together with `await asyncio.gather(...)`. Long work: `bash(\"cmd\", background=True)` or "
     "`spawn(coro, label)` start an engine job and return it at once (job.id for job_output / job_kill) — end your turn, "
-    "you are woken when it ends. `await delegate(prompt, poste=\"code\")` runs a sub-agent in its own context and "
-    "returns its result; `await delegate_all([...])` runs several at once.")
+    "you are woken when it ends. `await delegate(prompt)` runs a sub-agent in its own context and returns its result "
+    "(Decision gives it its level; name a specialist `poste=` only when the mission needs it); `await delegate_all([...])` "
+    "runs several at once. A long output is shown reduced with its outline: the whole stays in `_out[\"<cell>\"]` "
+    "(`_out.lines(cell, a, b)`, `_out.grep(cell, r\"…\")`), every tool result in `_results` (assigned or not).")
+
+
+FULL_KEPT = 1_000_000      # characters of a cell's whole output kept in the journal (context_recover)
+
+
+def _items(text: str) -> int | None:
+    """How many records a JSON output holds (a list, or the longest list of an object), else None."""
+    t = text.strip()
+    if not t or t[0] not in "[{":
+        return None
+    try:
+        v = json.loads(t)
+    except ValueError:
+        return None
+    if isinstance(v, list):
+        return len(v)
+    lists = [len(x) for x in v.values() if isinstance(x, list)] if isinstance(v, dict) else []
+    return max(lists) if lists else None
+
+
+def reduce_output(full: str, cap: int, cell: str, ref: str | None) -> str:
+    """A cell output longer than `cap`, shown reduced (06/12/2026, Monsieur: each reduced output says the total, what
+    is shown, what is not, the reference to the whole and how to read or filter the rest — the beginning and the end
+    are not assumed to be what matters, so the hidden part gets an outline of its own lines). Deterministic, no model."""
+    if len(full) <= cap:
+        return full
+    lines = full.split("\n")
+    n = len(lines)
+    head_budget, tail_budget, outline_budget = int(cap * 0.45), int(cap * 0.2), int(cap * 0.2)
+    h, used = 0, 0
+    while h < n and used + len(lines[h]) + 1 <= head_budget:
+        used += len(lines[h]) + 1
+        h += 1
+    t, used = n, 0
+    while t - 1 > h and used + len(lines[t - 1]) + 1 <= tail_budget:
+        t -= 1
+        used += len(lines[t]) + 1
+    if h == 0 and t == n:                      # one very long line (a JSON blob…): by characters
+        head, tail = full[:head_budget], full[-tail_budget:]
+        hidden_chars = len(full) - len(head) - len(tail)
+        shown = f"caractères 1–{len(head)} et {len(full) - len(tail) + 1}–{len(full)}"
+        hidden = f"caractères {len(head) + 1}–{len(full) - len(tail)} ({hidden_chars:,} caractères)".replace(",", " ")
+        outline = []
+        body_head, body_tail = head, tail
+    else:
+        body_head, body_tail = "\n".join(lines[:h]), "\n".join(lines[t:])
+        hidden_chars = len(full) - len(body_head) - len(body_tail)
+        shown = (f"lignes 1–{h}" if h else "aucune ligne du début") + (f" et {t + 1}–{n}" if t < n else "")
+        hidden = f"lignes {h + 1}–{t} ({hidden_chars:,} caractères)".replace(",", " ")
+        span = list(range(h, t))
+        step = max(1, len(span) // 20)
+        outline, used = [], 0
+        for i in span[::step]:
+            row = f"  L{i + 1}: {lines[i][:110]}"
+            if used + len(row) > outline_budget:
+                break
+            outline.append(row)
+            used += len(row) + 1
+    count = _items(full)
+    where = f'_out["{cell}"] dans Python' + (f', ou context_recover(ref="{ref}", offset=…) par tranches' if ref else "")
+    head_line = (f"[sortie réduite — total : {n:,} lignes, {len(full):,} caractères".replace(",", " ")
+                 + (f", {count} éléments JSON" if count is not None else "") + f" · affiché : {shown} · non affiché : "
+                 f"{hidden} · intégrale : {where} · lire ou filtrer le reste : print(_out.lines(\"{cell}\", début, fin)), "
+                 f"print(_out.grep(\"{cell}\", r\"motif\", context=1)) ; le dernier résultat d'outil, même non affecté à "
+                 "une variable : _results[-1][\"result\"]]")
+    middle = (f"… [{hidden} non affichées" + (f" ; aperçu, une ligne sur {step} :" if outline else "") + "]") \
+        if outline or hidden_chars else ""
+    return "\n".join(x for x in (head_line, body_head, middle, *outline, "…" if outline else "", body_tail) if x)
 
 
 class Kernel:
@@ -295,11 +365,11 @@ class Kernel:
         jobs.settle_external(jid, status, str(ev.get("result") or "")[:4000] or None)
         self.touch()
 
-    async def cell(self, code: str, ex: Exec, timeout_s: float) -> str:
+    async def cell(self, code: str, ex: Exec, timeout_s: float) -> tuple[str, str]:
         async with self.lane:
             self.ids += 1
             cid = f"c{self.ids}"
-            cell = {"exec": ex, "out": [], "result": None, "timed_out": False}
+            cell = {"exec": ex, "out": [], "result": None, "timed_out": False, "cid": cid}
             self.cells[cid] = cell
             names = sorted({n.removeprefix("mcp__walter__") for n in self.host.engine.registry.names() if n != "python"})
             t0 = time.monotonic()
@@ -349,7 +419,8 @@ class Kernel:
             self.touch()
             return self.render(cell, res, timeout_s)
 
-    def render(self, cell: dict, done: dict, timeout_s: float) -> str:
+    def render(self, cell: dict, done: dict, timeout_s: float) -> tuple[str, str]:
+        """(what the model sees, the whole output)."""
         parts = []
         out = "".join(cell["out"])
         if out:
@@ -370,7 +441,10 @@ class Kernel:
             failed = list((self.restored.get("failed") or {}).keys())
             parts.insert(0, f"[kernel restarted: {self.restored.get('restored', 0)} variables restored from the last snapshot"
                             + (f", not restored: {', '.join(failed[:10])}" if failed else "") + "]")
-        return clip("\n".join(parts) or "(no output)", 20_000)
+        full = "\n".join(parts) or "(no output)"
+        ex = cell.get("exec")
+        return reduce_output(full, self.host.s.python_output_chars, cell.get("cid") or "?",
+                             getattr(ex, "call_id", None)), full
 
     async def stop(self, reason: str) -> None:
         if not self.proc or self.proc.returncode is not None:
@@ -460,9 +534,10 @@ class PythonHost:
         timeout = float(args.get("timeout_s") or 600)
         timeout = max(1.0, min(timeout, 6 * 3600.0))
         k = await self.kernel(ex.agent)
-        text = await k.cell(code, ex, timeout)
-        failed = text.startswith("Traceback") or "\n[interrupted" in text or text.startswith("[interrupted")
-        return Result(text, failed, value=text)
+        text, full = await k.cell(code, ex, timeout)
+        failed = full.startswith("Traceback") or "\n[interrupted" in full or full.startswith("[interrupted")
+        # the whole output stays in the journal (context_recover) under the same masking as the shown part
+        return Result(text, failed, value=text, meta={"full": full[:FULL_KEPT], "full_chars": len(full)} if full != text else None)
 
     async def stop_all(self, reason: str) -> None:
         await asyncio.gather(*(k.stop(reason) for k in list(self.kernels.values())), return_exceptions=True)

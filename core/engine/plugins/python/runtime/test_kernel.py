@@ -219,3 +219,17 @@ def test_a_background_delegation_is_awaited_without_polling():
         assert all(c["wait"] is True and c["job_id"] == "job-1" for c in calls) and len(calls) == 2
     finally:
         wk.tools = old
+
+
+def test_full_output_and_unassigned_tool_results_stay_reachable():
+    """06/12/2026: the whole printed output of a cell (`_out`) and the last tool results, even never assigned
+    (`_results`), are kept in the kernel so a reduced view loses nothing."""
+    k = kernel()
+    k.host_handler = lambda ev: {"ok": True, "result": {"rows": list(range(300))}}
+    k.run("o1", "for i in range(500):\n    print('ligne', i)\n[1, 2, 3]")
+    _, _, res = k.run("o2", "len(_out['o1'].splitlines()), _out.lines('o1', 2, 3), _out.grep('o1', r'ligne 49[89]')")
+    assert res == ["(501, 'ligne 1\\nligne 2', '499: ligne 498\\n500: ligne 499')"], res
+    _, _, res = k.run("o3", "await tools.big(q=1)\nNone", tools=["big"])
+    _, _, res = k.run("o4", "r = _results[-1]\nr['tool'], r['cell'], len(r['result']['rows'])")
+    assert res == ["('big', 'o3', 300)"], res
+    k.close()

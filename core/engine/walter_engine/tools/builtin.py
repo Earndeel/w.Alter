@@ -370,7 +370,8 @@ async def context_recover(args: dict, ex: Exec) -> Result:
                                                 "instructions; the current message's context is the one in force."},
                                      ensure_ascii=False))
         if e["type"] == "tool/result" and e["data"].get("callId") == ref:
-            content = str(e["data"].get("content") or "")
+            # a reduced Python output: its whole, kept (masked) beside what the model saw (06/12/2026)
+            content = str((e["data"].get("meta") or {}).get("full") or e["data"].get("content") or "")
             part = content[offset: offset + 12_000]
             return Result(json.dumps({"ref": ref, "seq": e["seq"], "content": part, "chars": len(content), "offset": offset,
                                       "next_offset": offset + len(part) if offset + len(part) < len(content) else None,

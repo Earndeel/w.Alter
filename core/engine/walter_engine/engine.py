@@ -206,6 +206,8 @@ REQUEST_KINDS = ("user", "mission")          # a message that is a request (inta
 RANK = ["L0", "L1", "L2", "L3", "L4"]
 SECRET_ENV = ("WALTER_LLM_TOKEN", "WALTER_MEMORY_GATEWAY_TOKEN", "WALTER_ENGINE_API_TOKEN")
 OUTPUT_RESERVE = 32_000
+NESTED_KEPT = 200_000      # characters of a tool result called from Python kept in the journal (06/12: was 20 000;
+                           # it never enters the model's context, it is what context_recover gives back)
 IMAGE_TURNS = 1                              # images are sent to the model for the turn that attached them
 
 
@@ -1311,9 +1313,11 @@ class Engine:
                                             ensure_ascii=False), True, meta={**(res.meta or {}), "outcome": "unknown"})
         res.meta = {**(res.meta or {}), "ms": elapsed_ms(t0), **({"door": door, "resolved": name} if door else {})}
         res.content = _no_credentials(res.content)    # before any model sees it, whatever the tool (05/12/2026)
+        if isinstance((res.meta or {}).get("full"), str):   # a reduced output's whole: the same net (06/12/2026)
+            res.meta["full"] = _no_credentials(res.meta["full"])
         if nested:
             a.session.append("tool/result", {"turn": turn, "step": step, "callId": call_id, "name": name, "nested": True,
-                                             "via": via, "content": clip(res.content, 20000), "isError": bool(res.is_error)})
+                                             "via": via, "content": clip(res.content, NESTED_KEPT), "isError": bool(res.is_error)})
         short = name.removeprefix(MCP_PREFIX)
         if name != "python":
             asyncio.get_running_loop().create_task(self.state_event(
