@@ -26,7 +26,7 @@ def gateway(tmp_path, monkeypatch):
     source=Path(__file__).resolve().parents[1]/'llm'/'gateway.py'
     tree=ast.parse(source.read_text())
     names={'_usage','_number','_telemetry','_uuid','_dsh_session','_correlation','_channel','_session_run','_run_metadata','_record_attempt','exact_call','log','build_app',
-           'start_completion','_rate_limited','_charge','_price_usd','_priced','test_budget','test_gate','_ledger','_ledger_add','approve_tests','test_reserve','exact_test_reserve','claude_accounts','test_hold','_sub_key',
+           'start_completion','_rate_limited','_charge','_price_usd','_priced','test_budget','test_gate','_ledger','_ledger_add','approve_tests','test_reserve','account_reserved','exact_test_reserve','claude_accounts','test_hold','_sub_key',
            'planned_task','exact_task','owner_tasks','rule_answer','_text_parts','_rule_completion','_rule_stream','_rule_routing',
            'route_state','selection_plan','selection_check','log_selection','cost_headers','request_needs','decision_needs'}
     nodes=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names]
@@ -46,7 +46,7 @@ def gateway(tmp_path, monkeypatch):
         'PAID':{'kie','openrouter','arnict'},'QUOTA_SWITCH':90.0,'RATE_LIMIT_WAITS':(0,0),'Path':Path,'os':os,'_telegram':lambda *a:None,
         'TEST_BUDGET':{'paid_limit_eur':2.0,'usd_per_eur':1.10,'window_hours':24,'accounts':['e2e'],'ledger':str(tmp_path/'test-spend.jsonl'),
                        'subscription_stop_weekly_percent':75.0,'subscription_stop_session_percent':70.0,'limit_hold_minutes':60,'openrouter_reserve_usd':5.0},
-        '_instance_path':lambda value:Path(value),'_test_holds':{},'STRUCTURED_PAID':{'kie','openrouter','arnict','liquid'}}
+        '_instance_path':lambda value:Path(value),'reserved_accounts':lambda:{},'_test_holds':{},'STRUCTURED_PAID':{'kie','openrouter','arnict','liquid'}}
     monkeypatch.setitem(sys.modules,'litellm',SimpleNamespace())
     # the OpenRouter credit as the gateway reads it (structured.Balance); tests set ns['BALANCE_FIXTURE']['usd']
     credit={'usd':50.0}
@@ -668,3 +668,30 @@ def test_a_test_leaves_production_its_openrouter_reserve(tmp_path,monkeypatch):
     refused=post(app,{'model':'coding','messages':[]},{'X-Walter-Channel':'test'})
     assert refused.status_code==502 and 'balance_below_floor' in refused.text and used==[]
     assert post(app,{'model':'coding','messages':[]}).status_code==200 and used==['openrouter']   # owner: last cent
+
+def _two_accounts(ns):
+    ns['decision']=lambda task:{'model_id':'claude-opus','execution':[
+        {'provider':'claude-pro','model':'claude-opus','account':'anthropic-pro-2','access':'subscription'},
+        {'provider':'openrouter','model':'anthropic/claude-opus','access':'paid'}]}
+    ns['reserved_accounts']=lambda:{'anthropic-pro-2':{'channels':['owner'],'agents':['devboard']}}
+
+def test_reserved_account_is_passed_by_other_callers_and_never_followed_by_a_paid_route(tmp_path,monkeypatch):
+    """05/12/2026 (Monsieur): Claude account n°2 is the Builder's first; through the gateway only his own messages
+    (and the agents named) use it — a test, a machine run or a module's background call passes it and fails, said,
+    rather than go on to a paid route."""
+    ns=gateway(tmp_path,monkeypatch);logs=[];calls=[]
+    async def complete(route,**kw):calls.append(route);return response()
+    ns.update(log=logs.append,provider_completion=complete);_two_accounts(ns)
+    r=post(ns['build_app'](),{'model':'coding','messages':[]})
+    assert r.status_code!=200 and calls==[]
+    skipped=[l.get('skipped') for l in logs if l.get('skipped')]
+    assert skipped==['account_reserved','account_reserved:no_paid_fallback']
+
+def test_reserved_account_serves_its_channel(tmp_path,monkeypatch):
+    ns=gateway(tmp_path,monkeypatch);logs=[];calls=[]
+    async def complete(route,**kw):calls.append(route);return response()
+    ns.update(log=logs.append,provider_completion=complete);_two_accounts(ns)
+    async def owner(request,body,agent):return {'channel':'owner'}
+    ns['_correlation']=owner
+    assert post(ns['build_app'](),{'model':'coding','messages':[]}).status_code==200
+    assert calls and calls[0]['account']=='anthropic-pro-2'

@@ -1189,6 +1189,37 @@ def log(entry: dict) -> None:
         threading.Thread(target=_record_attempt, args=(row, entry), daemon=True).start()
 
 
+# Reserved subscription accounts (05/12/2026, Monsieur: « Le compte Claude n°2 est réservé en priorité au
+# développement et à la compréhension approfondie par le Builder » — the Builder and the dev sessions reach it outside
+# this gateway). Config `claude_subscription.reserved` = {account: {"channels": [...], "agents": [...]}}: through this
+# gateway such an account serves only those channels (the owner's own messages) and agents; tests, the engine's machine
+# runs and the modules' background work pass it, and a call that passed it never goes on to a paid route (« aucune
+# route payante de secours ») — it fails, said, rather than spend. Re-read on change: no restart to adjust it.
+_RESERVED: dict = {"mtime": None, "accounts": {}}
+
+
+def reserved_accounts() -> dict:
+    try:
+        mtime = _CONF_PATH.stat().st_mtime
+        if mtime != _RESERVED["mtime"]:
+            conf = json.loads(_CONF_PATH.read_text()).get("claude_subscription") or {}
+            _RESERVED.update(mtime=mtime, accounts={k: v for k, v in (conf.get("reserved") or {}).items()
+                                                    if not k.startswith("_") and isinstance(v, dict)})
+    except (OSError, ValueError):
+        pass
+    return _RESERVED["accounts"]
+
+
+def account_reserved(route: dict, agent: str, correlation: dict) -> str | None:
+    """"account_reserved" when this route's account is kept for others than this caller, else None."""
+    rule = reserved_accounts().get(route.get("account") or "")
+    if not rule:
+        return None
+    if agent in (rule.get("agents") or ()) or (correlation.get("channel") or "") in (rule.get("channels") or ()):
+        return None
+    return "account_reserved"
+
+
 # ───────────────────────── conversational web services (2026-11-08) ─────────────────────────
 # A web chat interface used as a service: the Router decides by rule (config `web_services`: service → Browse
 # recipe host/capability, engine session, owner login site, enabled), Browse executes (its recipes, its engine
@@ -1603,6 +1634,7 @@ def build_app():
         if correlation.get("channel") == "test":     # tests leave production its OpenRouter reserve (TEST_BUDGET)
             floor = max(floor or 0.0, float(TEST_BUDGET["openrouter_reserve_usd"]))
         needs = request_needs(body)
+        held_back = False             # a reserved account was passed: no paid route after it (account_reserved)
         for index, route in enumerate(plan):
             t0 = time.perf_counter()
             following = plan[index + 1] if index + 1 < len(plan) else {}
@@ -1619,6 +1651,14 @@ def build_app():
                     passed.append({"position": index, "reason": "balance_below_floor"})
                     continue
             reserved = test_reserve(route) if correlation.get("channel") == "test" else None
+            kept = account_reserved(route, agent, correlation)
+            if kept or (held_back and route["provider"] in PAID):
+                reason = kept or "account_reserved:no_paid_fallback"
+                held_back = True
+                errors.append(f"{route['provider']}/{route['model']}: {reason}")
+                log({**base, "ok": False, "seconds": 0, "skipped": reason})
+                passed.append({"position": index, "reason": reason})
+                continue
             if reserved:
                 errors.append(f"{route['provider']}/{route['model']}: {reserved}")
                 log({**base, "ok": False, "seconds": 0, "skipped": reserved})
