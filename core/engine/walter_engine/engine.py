@@ -1094,6 +1094,9 @@ class Engine:
             self._drain_steers(a, turn)
             await self._reassess(a, turn)
             messages = await self._pressure(a)
+            if step > 1:   # in-turn compression, OBSERVATION ONLY (06/12/2026): the payload above is sent unchanged
+                idle = time.monotonic() - a.call_end if getattr(a, "call_end", None) else None
+                asyncio.get_running_loop().create_task(self._live_observe(a, turn, step, messages, c, idle))
             tools = None if no_tools else self._tool_schemas(a)
             stats["steps"] += 1
             try:
@@ -1109,6 +1112,7 @@ class Engine:
                     a.step_no = step - 1
                     continue
                 return "error", {"kind": "error", "error": {"code": e.code, "status": e.status}}
+            a.call_end = time.monotonic()
             if a.cancel.is_set() and not ans.text and not ans.tool_calls:
                 return "cancelled", {"kind": "aborted"}
             s.append("assistant/message", {"turn": turn, "step": step, "text": ans.text, "reasoning": ans.reasoning[:20000] or None,
@@ -1972,6 +1976,33 @@ class Engine:
             return [n for n in (k.names if k else []) if isinstance(n, dict)][:60]
         except Exception:  # noqa: BLE001
             return []
+
+    async def _live_observe(self, a: Agent, turn: int, step: int, messages: list[dict], c: dict,
+                            idle_s: float | None = None) -> None:
+        """walter-context weighs, inside the live turn, which results already worked on could be reduced and whether
+        it would pay against the provider cache (Monsieur 06/12/2026: « A en observation »). Logged, never applied."""
+        try:
+            t0 = time.monotonic()
+            seen, start = 0, len(messages)
+            for i in range(len(messages) - 1, -1, -1):          # back to the request that opened this turn
+                if messages[i].get("role") == "assistant":
+                    seen += 1
+                elif messages[i].get("role") == "user" and seen >= step - 1:
+                    start = i
+                    break
+                start = i
+            res = await self.doors.bridge({"op": "live_observe", "messages": messages[start:], "step": step,
+                                           "model": f"walter/{a.model or self.s.model}", "max_steps": c.get("max_steps") or 0,
+                                           "prefix_tokens": int(sum(len(json.dumps(m, ensure_ascii=False))
+                                                                    for m in messages[:start]) * self.ratio),
+                                           "ratio": self.ratio, "idle_s": idle_s}, timeout_s=20.0)
+            if res.get("skipped"):
+                return
+            self._observe({"kind": "live_window", "session": a.key, "depth": a.depth, "turn": turn, "level": c.get("level"),
+                           **{k: v for k, v in res.items() if k not in ("version", "engine", "mode")},
+                           "observe_ms": elapsed_ms(t0)})
+        except Exception as e:  # noqa: BLE001 — an observation never touches the turn
+            log.debug("live observation: %s", e)
 
     async def _window(self, a: Agent, plan: dict | None, force: bool = False) -> dict:
         """walter-context decides the window of the session from its ORIGINAL turns (its bridge, op `window`); the
