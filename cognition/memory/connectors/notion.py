@@ -94,6 +94,27 @@ def read_database(db_id: str) -> dict:
     return {"id": db_id, "title": title, "schema": schema, "items": items, "edited": meta.get("last_edited_time")}
 
 
+FULL_EVERY_S = 7 * 86400   # a deleted row leaves no edit time behind: one full read a week catches it
+
+
+def stamp(db_id: str) -> str:
+    """What changed in a base, in two cheap calls: its own edit time and its most recently edited row (06/12/2026,
+    Monsieur: « évite les réimports complets lorsque seules quelques données ont changé »)."""
+    meta = call("databases/" + db_id)
+    top = call(f"databases/{db_id}/query", {"page_size": 1,
+                                             "sorts": [{"timestamp": "last_edited_time", "direction": "descending"}]})
+    rows = top.get("results") or []
+    return f"{meta.get('last_edited_time')}|{rows[0]['last_edited_time'] if rows else ''}"
+
+
+def unchanged(db_id: str, st: str) -> bool:
+    from walter_memory import ingestion
+    cp = ingestion.get_checkpoint(CONNECTOR, db_id)
+    read = cp.get("read_at")
+    fresh = read and (datetime.now(timezone.utc) - datetime.fromisoformat(read)).total_seconds() < FULL_EVERY_S
+    return bool(fresh and cp.get("stamp") == st)
+
+
 def day(iso: str | None) -> str:
     if not iso:
         return ""
@@ -143,8 +164,8 @@ def record(db: dict, label: str, titles: dict | None = None) -> str:
     items = [i for i in db["items"] if not i["archived"]]
     hidden = [k for k in db["schema"] if secret_prop(k)]
     out = [f"# Notion — base « {db['title']} » ({label})", "",
-           f"Copie en lecture seule de la base Notion de Monsieur « {db['title']} » ({len(items)} lignes), lue le "
-           f"{day(datetime.now(timezone.utc).isoformat())}. Chaque section = une ligne avec ses propriétés telles que "
+           f"Copie en lecture seule de la base Notion de Monsieur « {db['title']} » ({len(items)} lignes). "
+           "Chaque section = une ligne avec ses propriétés telles que "
            "saisies dans Notion ; Notion fait foi. Une case non cochée ne prouve rien : la base peut ne pas être à jour."
            + (f" Propriétés secrètes jamais copiées : {', '.join(hidden)}." if hidden else ""), ""]
     for i in sorted(items, key=lambda i: i["name"].lower()):
@@ -319,9 +340,12 @@ def reconcile_orders(conn, tag: str) -> dict:
     return out
 
 
-def run(db_id: str, label: str, as_objects: bool, dry_run: bool) -> dict:
+def run(db_id: str, label: str, as_objects: bool, dry_run: bool, changed_only: bool = False) -> dict:
     from walter_memory import documents, entities, ingestion
     from walter_memory.db import connection
+    st = stamp(db_id)
+    if changed_only and unchanged(db_id, st):
+        return {"database": db_id, "unchanged": True}
     db = read_database(db_id)
     preds = {}
     for i in db["items"]:
@@ -350,9 +374,13 @@ def run(db_id: str, label: str, as_objects: bool, dry_run: bool) -> dict:
             res = objects(conn, db, md, tag)
             res["purchases"] = reconcile_purchases(conn, tag)
             res["orders"] = reconcile_orders(conn, tag)
-            ingestion.set_checkpoint(CONNECTOR, db_id, {"summary": summary, "edited": db["edited"]}, conn=conn)
+            ingestion.set_checkpoint(CONNECTOR, db_id, {"summary": summary, "edited": db["edited"], "stamp": st,
+                                                        "read_at": datetime.now(timezone.utc).isoformat()}, conn=conn)
         entities.relevance(res.pop("ids"), tag=tag)
         out |= res | {"tag": tag, "undo": f"knowledge.revert({tag!r}, confirm=True)"}
+    else:
+        ingestion.set_checkpoint(CONNECTOR, db_id, {"summary": summary, "edited": db["edited"], "stamp": st,
+                                                    "read_at": datetime.now(timezone.utc).isoformat()})
     ingestion.mark_success(CONNECTOR)
     return out
 
@@ -360,9 +388,14 @@ def run(db_id: str, label: str, as_objects: bool, dry_run: bool) -> dict:
 SKIP_DATABASES = re.compile(r"(?i)^(junk)$")   # a list of accounts and their passwords: nothing to learn, all to leak
 
 
-def run_batch(specs: list[dict], dry_run: bool) -> dict:
-    """Several databases at once (records only): relations between them are shown by the related row's title."""
+def run_batch(specs: list[dict], dry_run: bool, changed_only: bool = False) -> dict:
+    """Several databases at once (records only): relations between them are shown by the related row's title. With
+    changed_only, nothing is read when no base changed; when one did, all are re-read (the titles of related rows come
+    from the others) and the documents door writes a new version only of the sections that changed."""
     from walter_memory import documents, ingestion
+    stamps = {s["id"]: stamp(s["id"]) for s in specs}
+    if changed_only and all(unchanged(i, st) for i, st in stamps.items()):
+        return {"databases": len(specs), "unchanged": True}
     dbs = [(s, read_database(s["id"])) for s in specs]
     dbs = [(s, d) for s, d in dbs if not SKIP_DATABASES.match(d["title"].strip()) and d["items"]]
     titles = {i["id"]: i["name"] for _, d in dbs for i in d["items"]}
@@ -381,7 +414,8 @@ def run_batch(specs: list[dict], dry_run: bool) -> dict:
     synced = documents.sync()
     with __import__("walter_memory.db", fromlist=["connection"]).connection() as conn:
         for s, d in dbs:
-            ingestion.set_checkpoint(CONNECTOR, s["id"], {"rows": len(d["items"]), "edited": d["edited"]}, conn=conn)
+            ingestion.set_checkpoint(CONNECTOR, s["id"], {"rows": len(d["items"]), "edited": d["edited"], "stamp": stamps[s["id"]],
+                                                          "read_at": datetime.now(timezone.utc).isoformat()}, conn=conn)
     ingestion.mark_success(CONNECTOR)
     return {"databases": summary, "documents": {k: v for k, v in synced.items() if isinstance(v, (int, str))}}
 
@@ -392,11 +426,13 @@ def main() -> None:
     ap.add_argument("--name", help="label of the record (file name), e.g. inventaire")
     ap.add_argument("--objects", action="store_true", help="rows are physical objects (an inventory)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--changed-only", action="store_true", help="skip a base whose rows did not change since the last read "
+                    "(a full read at least weekly); the scheduled sync uses it")
     a = ap.parse_args()
     if a.database.endswith(".json"):
-        res = run_batch(json.loads(Path(a.database).read_text()), a.dry_run)
+        res = run_batch(json.loads(Path(a.database).read_text()), a.dry_run, a.changed_only)
     else:
-        res = run(a.database, a.name, a.objects, a.dry_run)
+        res = run(a.database, a.name, a.objects, a.dry_run, a.changed_only)
     print(json.dumps(res, ensure_ascii=False, indent=1, default=str))
 
 

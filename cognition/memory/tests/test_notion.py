@@ -58,3 +58,16 @@ def test_credentials_never_leave_notion():
 def test_relations_show_the_related_rows_title():
     line = notion.fmt("Auteur", ["a", "b"], {"Auteur": "relation"}, {"a": "Camus"})
     assert line == "- Auteur : Camus (+1 autre(s))"
+
+
+def test_changed_only_skips_an_unchanged_base_but_reads_it_weekly(monkeypatch):
+    """06/12/2026 (« évite les réimports complets »): same stamp and read this week → skipped; older → read again."""
+    from datetime import datetime, timedelta, timezone
+    import notion as N
+    from walter_memory import ingestion
+    now = datetime.now(timezone.utc)
+    cp = {"stamp": "a|b", "read_at": (now - timedelta(days=1)).isoformat()}
+    monkeypatch.setattr(ingestion, "get_checkpoint", lambda c, s="": cp)
+    assert N.unchanged("db", "a|b") and not N.unchanged("db", "a|c")
+    cp["read_at"] = (now - timedelta(days=8)).isoformat()
+    assert not N.unchanged("db", "a|b")

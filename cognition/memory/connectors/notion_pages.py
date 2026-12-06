@@ -246,7 +246,7 @@ def run(dry_run: bool, exclude_db: list[str], budget: float = 0, from_cache: boo
             md = out_dir / f"{slug(root)}-{n}.md"; n += 1
         written.add(md.name)
         md.write_text(f"# Notion — « {clean(root)} » et ses pages (texte des pages)\n\n"
-                      f"Texte des pages Notion de Monsieur, lu en lecture seule le {notion.day(now)}. La page Notion fait "
+                      "Texte des pages Notion de Monsieur, lu en lecture seule. La page Notion fait "
                       "foi ; secrets, adresses IP et longs numéros masqués. Une page peut être une note, une recherche, un "
                       "brouillon ou un modèle copié : elle ne dit pas à elle seule ce que Monsieur pense, possède ou a "
                       "fait.\n\n" + "\n".join(secs), encoding="utf-8")
