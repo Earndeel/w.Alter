@@ -501,7 +501,7 @@ def agy_usage() -> dict:
     return out
 
 
-_AGY_TOOL = re.compile(r'"(?:tool_name|name)"\s*:\s*"(?:[\w-]+[/_.:])?(' + "|".join(READ_TOOLS) + r')"')
+_AGY_TOOL = re.compile(r'\b(' + "|".join(sorted(READ_TOOLS, key=len, reverse=True)) + r')\b')   # anywhere in the step (tool_info)
 
 
 def _agy_step(body: dict) -> dict:
@@ -516,7 +516,8 @@ def _agy_step(body: dict) -> dict:
     return {"tool": m.group(1) if m else str(body.get("tool_name") or body.get("name") or "outil"),
             "args": args if isinstance(args, dict) else (args[:400] if isinstance(args, str) else None),
             "out_chars": len(json.dumps(out, ensure_ascii=False, default=str)) if out else 0, "step_chars": len(raw),
-            "keys": sorted(body.keys())[:20]}
+            "keys": sorted(body.keys())[:20],
+            "info": json.dumps(body.get("tool_info"), ensure_ascii=False, default=str)[:300] if body.get("tool_info") else None}
 
 
 def session_agy(prompt: str, system: str, *, schema: dict | None, tools: bool, model: str, timeout: float | None = None) -> dict:
@@ -1085,10 +1086,14 @@ def _split(answer: dict, b: dict, home=None) -> dict[str, dict]:
     glob = {f"P{g}": (k, i, p) for g, (k, i, p) in enumerate(gmap, 1)}
     qglob = {f"Q{g}": (k, i) for g, (k, i, _) in enumerate(b.get("qmap") or [], 1)}
     pts = [p for p in answer.get("points") or [] if isinstance(p, dict)]
-    home = {}
+    home, moved = {}, {}
     for n, p in enumerate(pts, 1):
         src = glob.get(str(p.get("from") or ""))
         home[n] = src[0] if src else home_of(p)
+        # 07/12/2026: a point the reading says is about the relation (or about Monsieur) goes there even when it revises a
+        # point of the person's earlier reading; that earlier point is given up where it was, with the move as reason
+        if custom and src and str(p.get("about") or "") in ("relation", "monsieur") and home_of(p) != src[0]:
+            home[n], moved[n] = home_of(p), src
     out: dict[str, dict] = {}
     local = {}
     for n in range(1, len(pts) + 1):
@@ -1130,6 +1135,11 @@ def _split(answer: dict, b: dict, home=None) -> dict[str, dict]:
             conns.append({**c, "to": to, "refs": refs_in(key, c.get("refs"))})
         q["connects"] = conns
         out[key]["points"][local[n] - 1] = q
+        if n in moved:
+            m = moved[n]
+            f = out.setdefault(m[0], {"points": [], "given_up": [], "open_questions": [], "gaps": [], "method": answer.get("method") or ""})
+            f["given_up"].append({"id": f"P{m[1]}", "why": f"déplacé vers {key} : {str(p.get('text') or '')[:300]}",
+                                  "refs": [r for r in refs_in(m[0], p.get("refs")) if not re.fullmatch(r"P\d+", r)]})
     for g in answer.get("given_up") or []:
         src = glob.get(str((g or {}).get("id") or "")) if isinstance(g, dict) else None
         if src:
