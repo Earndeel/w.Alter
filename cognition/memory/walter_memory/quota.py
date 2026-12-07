@@ -156,13 +156,24 @@ STALE_S = 3 * 3600               # a meter older than this is not trusted: backg
 WEEK = timedelta(days=7)
 
 
+_METERS: dict[str, tuple[float, dict]] = {}
+METER_TTL_S = 60                 # 07/12/2026: every block and every understanding asked the Router CLI (≈1 s of CPU and
+                                 # three child processes each): the VM load it caused held the understanding width at 1
+
+
 def _meter(sub: str) -> dict:
+    import time
+    hit = _METERS.get(sub)
+    if hit and time.monotonic() - hit[0] < METER_TTL_S:
+        return hit[1]
     try:
         r = subprocess.run(["walter-router", "subscriptions", "show", sub], capture_output=True, text=True, timeout=60)
         rows = json.loads(r.stdout or "[]")
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return {}
-    return next(((s.get("meter") or {}) for s in rows if isinstance(rows, list) and s.get("id") == sub), {})
+    m = next(((s.get("meter") or {}) for s in rows if isinstance(rows, list) and s.get("id") == sub), {})
+    _METERS[sub] = (time.monotonic(), m)
+    return m
 
 
 def background(cfg: dict | None = None, now: datetime | None = None, meter: dict | None = None) -> dict:
