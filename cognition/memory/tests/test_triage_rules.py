@@ -32,3 +32,21 @@ def test_other_cases_go_to_the_model():
 
 def test_muted_thread_is_remembered_without_model():
     assert triage._without_model(R, ev("!muted"), ctx(thread_kind="single")) == ("remember", "muted thread")
+
+
+def test_an_old_event_brought_in_by_an_import_is_history_not_incoming(monkeypatch):
+    """07/12/2026: 4 000 old e-mails read in full must not be triaged as if they had just arrived."""
+    import uuid
+    from datetime import datetime, timedelta, timezone
+    from walter_memory import triage
+    from walter_memory.events import record_event
+    ids = []
+    for days in (400, 0):
+        r = record_event(event_type="email.received", source="gmail", source_id=uuid.uuid4().hex,
+                         occurred_at=datetime.now(timezone.utc) - timedelta(days=days, minutes=5), content="Votre facture",
+                         privacy_class="cloud_allowed", actor={"account": "test", "external_id": "shop@x.fr", "display_name": "Shop"})
+        ids.append(str(r["event_ids"][0]))
+    seen = []
+    monkeypatch.setattr(triage, "_decide", lambda evs, **kw: seen.extend(str(e["event_id"]) for e in evs) or {"decided": 0})
+    triage.run(limit=10000, dry=True)
+    assert ids[1] in seen and ids[0] not in seen
