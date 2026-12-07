@@ -950,6 +950,18 @@ def _facet_evidence(conn, base: str, aspect: str, readable: list[str]) -> list[d
         ids |= {r["id"] for r in conn.execute(f"""select item_id::text id from core.derived_items where item_id in ({pool})
                    and to_tsvector('simple', content) @@ to_tsquery('simple', %(q)s) limit %(k)s""",
                                               {**prm, "q": " | ".join(words), "k": DEEP * ITEMS})}
+    if base == "owner":     # 07/12/2026 (« ne considère pas une dimension comme pauvre avant d'avoir exploité les connaissances
+        try:                # déjà disponibles »): what belongs to the aspect by nature or relation — his measured flows, his
+            from . import dimensions     # inventory, his family tree, his records — beside what conversations said of it
+            measured = set(dimensions.structured(aspect, "owner", ITEMS)) - ids
+        except Exception as e:  # noqa: BLE001 — the statements still give the aspect its evidence
+            log.warning("facet owner/%s: structured knowledge unavailable: %s", aspect, e)
+            measured = set()
+        if measured:        # a share of their own: the many statements would otherwise crowd them out of the spread
+            got = _rows(conn, "item_id = any(%(ids)s::uuid[])", {"ids": sorted(measured)}, ITEMS // 2, readable, varied=True)
+            rest = _rows(conn, "item_id = any(%(ids)s::uuid[])", {"ids": sorted(ids)}, DEEP * ITEMS - len(got), readable,
+                         varied=True) if ids else []
+            return rest + got
     if not ids:
         return []
     return _rows(conn, "item_id = any(%(ids)s::uuid[])", {"ids": sorted(ids)}, DEEP * ITEMS, readable, varied=True)

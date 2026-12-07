@@ -37,7 +37,8 @@ BASE = ("identité", "biographie et parcours", "famille", "entourage", "géograp
 KINDS = {"finances": ["finance\\_%"], "géographie et mobilité": ["visit"],
          "préférences et centres d'intérêt": ["preference"], "projets et engagements": ["commitment"]}
 # relation predicates whose cited knowledge belongs to a dimension (the inventory's objects, 04/12/2026)
-PREDICATES = {"patrimoine et possessions": ["owns", "wants"]}
+PREDICATES = {"patrimoine et possessions": ["owns", "wants"], "famille": ["family_of"]}
+PREDICATE_OBJECTS = {"patrimoine et possessions": "object", "famille": "person"}   # the other side of those relations
 SEP = " › "
 
 
@@ -142,6 +143,19 @@ def ancestors(g: dict, name: str) -> set[str]:
                 out.add(p)
                 todo.append(p)
     return out
+
+
+def nearest_base(g: dict, name: str) -> set[str]:
+    """The base dimension(s) closest above a name (fewest steps), not every one it reaches far up: « patrimoine » reads
+    « patrimoine et possessions », not the geography an intermediate « ancrage et patrimoine » also leads to."""
+    level, seen = {resolve(g, name)}, set()
+    while level:
+        found = {x for x in level if (g.get(x) or {}).get("origin") == "base"}
+        if found:
+            return found
+        seen |= level
+        level = {resolve(g, p) for x in level for p in (g.get(x) or {}).get("parents") or []} - seen
+    return set()
 
 
 def descendants(g: dict, name: str) -> set[str]:
@@ -300,33 +314,8 @@ def knowledge(name: str, *, entity: str | None = None, limit: int = 40) -> dict:
             for d in dims:
                 for i in r["items"] or []:
                     by_item.setdefault(i, set()).add(d)
-        kinds = {resolve(g, n): g[n]["kinds"] for n in names if g[n]["kinds"]}
-        for d, pats in kinds.items():
-            efilter, eargs = "", []
-            if ent == "owner":
-                efilter = (" and (%s = any(subject_entity_ids) or (coalesce(cardinality(subject_entity_ids), 0) = 0"
-                           " and (epistemic = 'stated_owner' or derived_by like 'flows.%%')))")
-                eargs = [owner]
-            elif ent:
-                efilter, eargs = " and %s = any(subject_entity_ids)", [ent]
-            for r in conn.execute(f"""select item_id::text id from core.derived_items where generation = 'g1'
-                                      and status in ('derived', 'verified') and kind like any(%s) and privacy_class = any(%s){efilter}
-                                      order by coalesce(valid_from, created_at) desc limit %s""",
-                                  (pats, readable, *eargs, limit * 5)):
-                by_item.setdefault(r["id"], set()).add(d)
-        preds = {resolve(g, n): g[n]["predicates"] for n in names if g[n]["predicates"]}
-        for d, ps in preds.items():          # what the relations of these predicates cite (their evidence events)
-            subj = owner if ent == "owner" else ent
-            for r in conn.execute(f"""select d.item_id::text id from core.relationships r
-                                      join core.entities o on o.entity_id = r.object_id and o.entity_type = 'object'
-                                      join core.derived_items d on d.source_event_ids && r.source_event_ids
-                                        and (d.kind = 'doc_section' or r.object_id = any(d.subject_entity_ids))
-                                      where r.predicate = any(%s) and r.status = 'derived' and r.privacy_class = any(%s)
-                                        {"and r.subject_id = %s" if subj else ""}
-                                        and d.status in ('derived', 'verified') and d.privacy_class = any(%s)
-                                      order by r.valid_from desc nulls last limit %s""",
-                                  (ps, readable, *([subj] if subj else []), readable, limit * 5)):
-                by_item.setdefault(r["id"], set()).add(d)
+        for i, ds in _structured(conn, g, names, ent, owner, readable, limit).items():
+            by_item.setdefault(i, set()).update(ds)
         rows = conn.execute("""select item_id::text id, kind, content, coalesce(valid_from, created_at) at, valid_to, status,
                                       (attributes->'contested') = 'true'::jsonb contested
                                from core.derived_items where item_id = any(%s::uuid[]) and status in ('derived', 'verified')
@@ -350,6 +339,67 @@ def knowledge(name: str, *, entity: str | None = None, limit: int = 40) -> dict:
                 "sub_dimensions": sorted(n for n in names if n != k and resolve(g, n) == n),
                 "groups": [{"dimension": d, "paths": paths(g, d), "items": its} for d, its in
                            sorted(groups.items(), key=lambda x: -len(x[1]))]}
+
+
+def _structured(conn, g: dict, names, ent, owner, readable: list[str], limit: int) -> dict[str, set]:
+    """{item id: dimensions} for what belongs to these dimensions by nature (kinds) or through the relations of their
+    predicates (the evidence events those relations cite) — measures, records, inventory, family tree — as opposed to
+    what an understanding named."""
+    by_item: dict[str, set] = {}
+    kinds = {resolve(g, n): g[n]["kinds"] for n in names if g[n]["kinds"]}
+    for d, pats in kinds.items():
+        efilter, eargs = "", []
+        if ent == "owner":
+            efilter = (" and (%s = any(subject_entity_ids) or derived_by like 'flows.%%'"     # his flows: his visits name the place
+                       " or (coalesce(cardinality(subject_entity_ids), 0) = 0 and epistemic = 'stated_owner'))")
+            eargs = [owner]
+        elif ent:
+            efilter, eargs = " and %s = any(subject_entity_ids)", [ent]
+        for r in conn.execute(f"""select item_id::text id from core.derived_items where generation = 'g1'
+                                  and status in ('derived', 'verified') and kind like any(%s) and privacy_class = any(%s){efilter}
+                                  order by coalesce(valid_from, created_at) desc limit %s""",
+                              (pats, readable, *eargs, limit * 5)):
+            by_item.setdefault(r["id"], set()).add(d)
+    preds = {resolve(g, n): g[n]["predicates"] for n in names if g[n]["predicates"]}
+    for d, ps in preds.items():          # what the relations of these predicates cite (their evidence events)
+        subj = owner if ent == "owner" else ent
+        other = PREDICATE_OBJECTS.get(d, "object")
+        if other == "object":            # an object of the inventory: the owner (or the entity) owns or wants it
+            side, sargs = ("and r.subject_id = %s", [subj]) if subj else ("", [])
+            join = "o.entity_id = r.object_id"
+        else:                            # a person (family tree): the relation either way
+            side, sargs = ("and (r.subject_id = %s or r.object_id = %s)", [subj, subj]) if subj else ("", [])
+            join = "o.entity_id in (r.object_id, r.subject_id)"
+        for r in conn.execute(f"""select distinct d.item_id::text id, max(r.valid_from) at from core.relationships r
+                                  join core.entities o on {join} and o.entity_type = %s
+                                  join core.derived_items d on d.source_event_ids && r.source_event_ids
+                                    and (d.kind = 'doc_section' or r.object_id = any(d.subject_entity_ids))
+                                  where r.predicate = any(%s) and r.status = 'derived' and r.privacy_class = any(%s) {side}
+                                    and d.status in ('derived', 'verified') and d.privacy_class = any(%s)
+                                  group by 1 order by 2 desc nulls last limit %s""",
+                              (other, ps, readable, *sargs, readable, limit * 5)):
+            by_item.setdefault(r["id"], set()).add(d)
+    return by_item
+
+
+def structured(name: str, entity: str | None = "owner", limit: int = 40) -> list[str]:
+    """The item ids that belong to a dimension (and what details it) by nature or by relation, most recent first — what
+    an understanding of that aspect reads beside the statements of conversations (07/12/2026)."""
+    from . import entities, privacy
+    readable = privacy.allowed_classes("cloud_allowed")
+    with connection() as conn:
+        g = graph(conn)
+        k = resolve(g, norm(name))
+        if k not in g:
+            return []
+        names = set(descendants(g, k)) | nearest_base(g, k)      # an aspect reads what its nearest base dimension holds
+        ent = _entity(conn, entity) if entity else None
+        found = _structured(conn, g, names, ent, entities.owner_id(conn), readable, limit)
+        if not found:
+            return []
+        rows = conn.execute("""select item_id::text id from core.derived_items where item_id = any(%s::uuid[])
+                               order by coalesce(valid_from, created_at) desc limit %s""", (list(found), limit)).fetchall()
+    return [r["id"] for r in rows]
 
 
 def tree(*, root: str | None = None, max_depth: int = 6) -> list[str]:

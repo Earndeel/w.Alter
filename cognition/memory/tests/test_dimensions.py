@@ -78,3 +78,13 @@ def test_knowledge_is_read_once_with_every_dimension_it_belongs_to():
     dim, it = found[0]
     assert dim == games and "préférences et centres d'intérêt" in it["also"]
     assert games in r["sub_dimensions"]
+
+
+def test_an_aspect_reads_only_its_nearest_base_dimension():
+    from walter_memory.dimensions import nearest_base
+    g = {"patrimoine": {"parents": ["patrimoine et possessions", "ancrage et patrimoine"], "same_as": None, "origin": "free"},
+         "ancrage et patrimoine": {"parents": ["géographie et mobilité"], "same_as": None, "origin": "free"},
+         "patrimoine et possessions": {"parents": [], "same_as": None, "origin": "base"},
+         "géographie et mobilité": {"parents": [], "same_as": None, "origin": "base"}}
+    assert nearest_base(g, "patrimoine") == {"patrimoine et possessions"}
+    assert nearest_base(g, "ancrage et patrimoine") == {"géographie et mobilité"}
