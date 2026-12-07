@@ -62,7 +62,7 @@ SETTLE = {"flows.visits": 300, "flows.conversations": 60, "flows.appointments": 
 BURST_SETTLE = timedelta(minutes=15)      # plans are read once a burst has been calm this long (a deadline)
 ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "registry.world", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
-         "registry.qualify", "knowledge.dependents", "dimensions.attach", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
+         "registry.qualify", "knowledge.dependents", "dimensions.attach", "registry.hypotheses", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
                                                      # never delay the index, triage or flows
 SHARE = 0.6                               # one step takes at most this share of what is left of the tick
 RECONCILE_S = 6 * 3600
@@ -312,6 +312,10 @@ def _run_one(processor: str, row: dict) -> dict:
     if processor == "dimensions.attach":
         from . import dimensions
         return {"changed": dimensions.attach()["attached"]}
+    if processor == "registry.hypotheses":   # a name-only pair weighed again on what is now known (07/12/2026)
+        from . import hypotheses
+        r = hypotheses.weigh(key)
+        return {"changed": r["merged"] + r["set_aside"]}
     if processor == "knowledge.dependents":
         from . import dependents
         r = dependents.recheck(key)

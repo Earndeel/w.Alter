@@ -332,11 +332,16 @@ def knowledge(name: str, *, entity: str | None = None, limit: int = 40) -> dict:
                                from core.derived_items where item_id = any(%s::uuid[]) and status in ('derived', 'verified')
                                  and privacy_class = any(%s)
                                order by coalesce(valid_from, created_at) desc""", (list(by_item), readable)).fetchall()
+        from . import acquisition
+        appui = acquisition.item_support(conn, [r["id"] for r in rows[:limit]])     # certainty from its proofs (07/12/2026)
         groups: dict[str, list] = {}
         for r in rows[:limit]:
             dims = sorted(by_item[r["id"]], key=lambda d: -len(ancestors(g, d)))       # the most precise first
             groups.setdefault(dims[0], []).append({
-                "id": r["id"], "kind": r["kind"], "at": r["at"].date().isoformat(), "text": (r["content"] or "")[:400],
+                "id": r["id"], "kind": r["kind"], "at": r["at"].date().isoformat(),
+                "text": (r["content"] or "") if len(r["content"] or "") <= 400 else r["content"][:400] + " […]",
+                **({"full_length": len(r["content"])} if len(r["content"] or "") > 400 else {}),   # cut said, never silent
+                "appui": appui.get(r["id"]),
                 **({"also": dims[1:]} if dims[1:] else {}),
                 **({"until": r["valid_to"].date().isoformat()} if r["valid_to"] and r["valid_to"] < datetime.now(timezone.utc) else {}),
                 **({"contested": True} if r["contested"] else {})})
