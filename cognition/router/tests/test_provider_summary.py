@@ -17,6 +17,9 @@ def test_ordinary_decision_provider_follows_effective_order(monkeypatch, provide
         "interface": "chat", "requirements": {}, "modes": []}))
     monkeypatch.setattr(routes.execution, "routes", lambda *a, **k: [
         {"provider": p, "model": "same-model"} for p in providers])
+    # the owner's substitute rule (06/12/2026) reads the live rankings and knowledge.json: this test is about the
+    # summary of one model's own routes, the substitutes are tested on their own in test_quota_tiers.py
+    monkeypatch.setattr(routes, "subscription_substitutes", lambda *_a, **_k: [])
     d = routes.with_execution(conn, {"task": "general", "level": "L3",
                                     "model_id": "same-model", "provider": "kie"})
     assert d["provider"] == (providers[0] if providers else None)
