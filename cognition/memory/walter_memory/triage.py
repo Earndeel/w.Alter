@@ -42,6 +42,8 @@ CONNECTOR = "triage"
 KINDS = {("beeper", "message.received"), ("gmail", "email.received"), ("calendar", "calendar.event")}
 THREAD_WINDOW = 6
 TEXT_CAP = 400
+HISTORY = timedelta(days=7)            # 07/12/2026: an event that happened longer ago is history brought in by an import
+                                       # (4 000 old e-mails read in full), not something incoming to react to
 RETRY_WINDOW = timedelta(hours=48)     # a failed decision is retried this long, then the fallback is stored
 
 MANIFEST = Path(__file__).resolve().parent.parent / "manifest" / "decisions.json"
@@ -191,8 +193,9 @@ def run(limit: int = 200, dry: bool = False) -> dict:
                                      and (e.source, e.event_type) in
                                          (('beeper','message.received'), ('gmail','email.received'),
                                           ('calendar','calendar.event'))
+                                     and e.occurred_at > now() - %s
                                      and not exists (select 1 from triage.decisions d where d.event_id = e.event_id)
-                                   order by e.ingested_at limit %s""", (since, RETRY_WINDOW, limit)))
+                                   order by e.ingested_at limit %s""", (since, RETRY_WINDOW, HISTORY, limit)))
     if not evs:
         return {"decided": 0}
     out = _decide(evs, dry=dry)
