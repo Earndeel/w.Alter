@@ -115,7 +115,9 @@ margin = -20            # Google AI Pro serves neither development nor daily use
 # provider, the VM and the database allow (understanding.pace, adaptive), never two about the same entity.
 subscription = "openai-plus"
 ceiling = 70
-margin = 5
+# 07/12/2026 night (Monsieur: « Exploite pleinement les ressources disponibles » to end the initialisation): 5 → −25, so
+# the routine understanding also runs on ChatGPT ahead of the linear pace; the ceiling (70 %) and the reserve rules stay
+margin = -25
 
 [understanding.google]
 # 07/12/2026 (Monsieur: « Exploite intelligemment Neon, Sol… »): when ChatGPT is ahead of its pace, the routine takes the
@@ -286,7 +288,10 @@ image = "on"
 video = "off"
 subscription = "openai-plus"
 ceiling = 60          # never past this % of the week for media
-margin = -15          # may run up to 15 points ahead of the linear pace (a one-off read of a few million tokens)
+margin = -40          # may run up to 40 points ahead of the linear pace (a one-off read of a few million tokens)
+# 07/12/2026 night (Monsieur: « Exploite pleinement les ressources disponibles … Préserve impérativement … mon second reset
+# ChatGPT. Respecte les réserves nécessaires au fonctionnement quotidien »): −15 held the media at 31 % for hours while
+# the week allows 95 % with one reset kept (05/12); the ceiling of 60 % keeps 35 points for daily use until the 13/12
 effort = "low"
 # above these sizes an object is recorded as derived with empty text, meta.media.reason = "too_large"
 max_audio_mb = 25
