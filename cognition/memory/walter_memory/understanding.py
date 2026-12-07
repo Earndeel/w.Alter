@@ -1669,7 +1669,7 @@ def pace() -> dict:
       - the provider: a refusal for rate or capacity in the last 10 minutes → nothing new until it passes; any other error
         or a latency twice the usual one → half the width; a clean, normal batch → one more (additive increase,
         multiplicative decrease, so the width settles where the provider answers well);
-      - the VM: under load (load average per core ≥ 0.9) one at a time, ≥ 1.5 none — the engine and the live doors first;
+      - the VM: under load (load average per core ≥ 0.9) one at a time — the engine and the live doors first;
       - the database: never more than the connection pool can serve beside the other steps.
     Write conflicts are not a width question: two keys about the same entity never run together (lanes())."""
     import os
@@ -1694,8 +1694,9 @@ def pace() -> dict:
         w += 1
     w = min(w, max(1, pool().max_size - 3))
     _PACE.update(width=w, clean=False)
-    if load >= 1.5:
-        return {"width": 0, "why": f"VM chargée ({load:.2f} par cœur)", "load": round(load, 2)}
+    # 07/12/2026 night (Monsieur: « Évite qu'un recalcul secondaire ou une catégorie unique monopolise les ressources »):
+    # under heavy load one still runs, never none — an understanding mostly waits on its model; at 0 the background
+    # recomputations that load the VM starved his portrait (≈ 12 an hour against a queue of 900)
     if load >= 0.9:
         return {"width": 1, "why": f"VM chargée ({load:.2f} par cœur)", "load": round(load, 2)}
     return {"width": w, "why": "rythme du fournisseur", "load": round(load, 2),
