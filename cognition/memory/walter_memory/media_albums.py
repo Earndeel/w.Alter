@@ -57,6 +57,8 @@ CUE = re.compile(r"(?i)\b(regarde|regardez|voici|voilà|voila|photo|photos|pic|p
                  r"chez moi|appart|maison|vue|voyage|trip|vacances|holiday|concert|resto|restaurant|plat|cadeau|gift)\b")
 NOISE_MIME = ("image/gif", "image/webp", "image/vnd.microsoft.icon", "image/x-icon")
 PROMO = ("CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES", "CATEGORY_FORUMS", "SPAM")
+ENTERTAINMENT = re.compile(r"(?i)(instagram\.com/(reels?|p|tv)/|tiktok\.com/|youtube\.com/shorts/|youtu\.be/|"
+                           r"facebook\.com/(reel|watch)|fb\.watch/|(x|twitter)\.com/\w+/status/)")
 KINDS = ("fact", "preference", "goal", "commitment", "decision", "constraint")
 
 PROMPT = """Tu lis des images pour la mémoire personnelle de Monsieur (Lucas). Elles ont été échangées dans une
@@ -109,6 +111,7 @@ def _rows(conn, *, only_pending: bool = True, object_ids: list[str] | None = Non
                (o.meta->>'width')::int w, (o.meta->>'height')::int h,
                e.event_id::text ev, e.source, e.event_type et, e.thread_id, e.occurred_at,
                e.payload->'chat'->>'type' ct, coalesce(e.content, '') txt, e.payload->'labels' labels,
+               e.payload->'attachments' att,
                coalesce(e.payload->>'sender_name', e.payload->>'from') sender_name,
                e.actor_identity_id::text actor, il.entity_id::text who
         from core.objects o
@@ -138,9 +141,24 @@ def _close(conn) -> set[str]:
     return ids
 
 
+def _words(txt: str) -> str:
+    """What the sender wrote besides links and markup."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>|https?://\S+", " ", txt or "")).strip()
+
+
 def triage(r: dict, close: set[str]) -> tuple[str, str]:
-    """(tier, why): noise | priority | normal. Deterministic, from metadata and the message only."""
+    """(tier, why): noise | low | normal | priority. Deterministic, from metadata and the message only.
+    `low` = forwarded entertainment (a GIF, a reel or short shared as a bare link): never read by the priority or
+    normal runs, still catalogued and readable with `--tier all` (07/12/2026, Monsieur: « 72 % de vidéos
+    prioritaires me paraît beaucoup … ne pas gaspiller des ressources pour analyser systématiquement les Reels
+    humoristiques, memes et contenus de divertissement ordinaires »). On the 486 videos already read, these two
+    signals were « faible » 173 times out of 193; a reel that comes with the sender's own words keeps the usual rules."""
     w, h, size = r.get("w") or 0, r.get("h") or 0, r.get("size_bytes") or 0
+    att = [a for a in (r.get("att") or []) if isinstance(a, dict)]
+    if any(a.get("isGif") or a.get("isSticker") for a in att):
+        return "low", "GIF ou autocollant animé"
+    if ENTERTAINMENT.search(r.get("txt") or "") and not _words(r.get("txt") or ""):
+        return "low", "reel ou extrait transféré sans commentaire"
     if (r.get("mime") or "") in NOISE_MIME:
         return "noise", "animation ou autocollant"
     if w and h and w == h and w <= 512:
@@ -197,7 +215,8 @@ def plan(tier: str = "priority", kind: str = "image") -> dict:
 
 
 def _wanted(t: str, tier: str) -> bool:
-    return {"priority": t == "priority", "normal": t in ("priority", "normal"), "all": True}.get(tier, False)
+    return {"priority": t == "priority", "normal": t in ("priority", "normal"), "low": t != "noise",
+            "all": True}.get(tier, False)
 
 
 # ───────────────────────────── one album, one call ─────────────────────────────
@@ -487,10 +506,10 @@ def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="walter-memory media-albums", description="media assimilation by album")
     sub = p.add_subparsers(dest="action", required=True)
     pl = sub.add_parser("plan", help="tiers and albums (counts only, no model)")
-    pl.add_argument("--tier", default="priority", choices=["priority", "normal", "all"])
+    pl.add_argument("--tier", default="priority", choices=["priority", "normal", "low", "all"])
     pl.add_argument("--kind", default="image", choices=list(KINDS_OF))
     r = sub.add_parser("run", help="read the next albums")
-    r.add_argument("--tier", default="priority", choices=["priority", "normal", "all"])
+    r.add_argument("--tier", default="priority", choices=["priority", "normal", "low", "all"])
     r.add_argument("--kind", default="image", choices=list(KINDS_OF))
     r.add_argument("--albums", type=int, default=20); r.add_argument("--workers", type=int, default=2)
     r.add_argument("--dry", action="store_true"); r.add_argument("--oldest-first", action="store_true")

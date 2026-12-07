@@ -64,7 +64,7 @@ ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "t
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
          "registry.qualify", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
                                                      # never delay the index, triage or flows
-SHARE = 0.6                               # at most this share of a tick for one step while later steps wait
+SHARE = 0.6                               # one step takes at most this share of what is left of the tick
 RECONCILE_S = 6 * 3600
 COMMITMENT_DAYS = 62
 
@@ -325,6 +325,64 @@ def _changed(processor: str, r: dict) -> int:
 _lock = threading.Lock()
 
 
+def _settle(proc: str, row: dict, fn, o: dict) -> bool:
+    """One key through its processor, with the queue's bookkeeping. → True when it ended normally."""
+    try:
+        r = fn()
+    except quota.Waiting as w:   # a real provider limit holds the poste: the key waits for it, not a failure
+        processing.wait(row, w.until, str(w))
+        processing.count(proc, keys=1, waiting=1)
+        o["waiting"] = o.get("waiting", 0) + 1
+        return True
+    except Exception as e:  # noqa: BLE001 — retried with backoff, never lost
+        log.exception("assimilation: %s %s failed", proc, row["key"][:60])
+        processing.failed(row, e)
+        processing.count(proc, keys=1, errors=1)
+        o["errors"] += 1
+        return False
+    c = _changed(proc, r if isinstance(r, dict) else {})
+    processing.done(row)
+    processing.count(proc, keys=1, changed=c)
+    o["keys"] += 1
+    o["changed"] += c
+    return True
+
+
+def _understand_round(rows: list[dict], t0: float, tp: float, max_seconds: float, o: dict) -> None:
+    """The understanding step, several keys side by side (07/12/2026, Monsieur: « la parallélisation maîtrisée des
+    traitements indépendants »): as many as understanding.pace() allows now, never two about the same entity
+    (understanding.lanes), in Monsieur's order; a key that finishes frees its place for the next while the step's share
+    of the tick lasts. Calls already started always finish and are recorded."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from . import understanding
+    p = understanding.pace()
+    o["width"] = p["width"]
+    if not p["width"]:
+        o["paused"] = p["why"]
+        return
+    budget = (max_seconds - (tp - t0)) * SHARE
+    todo, busy, running, clean = list(rows), set(), {}, True
+    with ThreadPoolExecutor(max_workers=p["width"], thread_name_prefix="understand") as ex:
+        while todo or running:
+            open_ = time.monotonic() - tp < budget and time.monotonic() - t0 < max_seconds
+            while open_ and todo and len(running) < p["width"]:
+                pick = next((r for r in todo if not (understanding.lanes(r["key"]) & busy)), None)
+                if pick is None:
+                    break
+                todo.remove(pick)
+                ln = understanding.lanes(pick["key"])
+                busy |= ln
+                running[ex.submit(_settle, "memory.understanding", pick,
+                                  lambda r=pick: _run_one("memory.understanding", r), o)] = ln
+            if not running:
+                break
+            finished, _ = wait(list(running), return_when=FIRST_COMPLETED)
+            for f in finished:
+                busy -= running.pop(f)
+                clean = clean and bool(f.result())
+    understanding.paced(clean)
+
+
 def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
     """Process the due keys, upstream first. Bounded in time; what is left stays due. Never raises."""
     from . import organic
@@ -343,10 +401,13 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
                 from . import understanding
                 rows = understanding.ordered(processing.due(proc, now, limit=2000))
             tp = time.monotonic()
+            if proc == "memory.understanding":
+                _understand_round(rows, t0, tp, max_seconds, out.setdefault(proc, {"keys": 0, "changed": 0, "errors": 0}))
+                continue
             for row in rows:
                 if time.monotonic() - t0 > max_seconds:
                     return out
-                if time.monotonic() - tp > max_seconds * SHARE:   # a backlog of one step (e.g. 700 invalidated days)
+                if time.monotonic() - tp > (max_seconds - (tp - t0)) * SHARE:   # a backlog of one step (700 invalidated days)
                     break                                       # never starves the later steps for hours (07/12/2026)
                 o = out.setdefault(proc, {"keys": 0, "changed": 0, "errors": 0})
                 try:

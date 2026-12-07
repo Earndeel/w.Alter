@@ -247,17 +247,20 @@ def learn(statement: str, proof: list[str], *, kind: str = "fact", caller: str =
         subjects = sorted(set(subjects)) if subjects is not None else \
             sorted({r["actor"] for r in rows if r["actor"] and r["event_type"] != "message.sent"})
         key = f"learn:{hashlib.sha1(('|'.join(sorted(ids)) + '|' + statement).encode()).hexdigest()[:16]}"
+        # 07/12/2026 (Monsieur: « Une analyse multimodale ne doit pas être simplement considérée comme rapportée par un agent :
+        # il s'agit d'une observation réalisée à partir d'un média original ») — the agent is the one who looked, not the source
+        epi = "observed" if (acquisition or "").startswith("analyse multimodale") else "agent_reported"
         st = {"kind": kind, "act": kind, "stage": None, "by_owner": False, "text": statement,
-              "epistemic_v": "agent_reported", "at": at}
+              "epistemic_v": epi, "at": at}
         row = {"kind": kind, "content": statement, "status": "derived", "derived_by": knowledge.PROCESSOR,
                "processor_version": "learn-1", "model": None, "prompt_hash": None, "source_event_ids": sorted(found),
                "source_refs": {"ref": key, "learned_by": caller, **({"objects": sorted(map(str, objects))} if objects else {})},
-               "attributes": {"act": kind, "pipeline": "agent-learn", "learned_by": caller, "epistemic": "agent_reported",
+               "attributes": {"act": kind, "pipeline": "agent-learn", "learned_by": caller, "epistemic": epi,
                               **({"note": note[:300]} if note else {}),
                               **({"acquisition": acquisition} if acquisition else {}),
                               **({"objects": sorted(map(str, objects))} if objects else {})},
                "valid_from": at, "confidence": 0.8, "privacy_class": cls, "generation": "g1",
-               "epistemic": "agent_reported", "stage": None, "scope": "durable", "valid_to": None,
+               "epistemic": epi, "stage": None, "scope": "durable", "valid_to": None,
                "subject_entity_ids": subjects}
         first = rows[0]
         gate = knowledge.Gate(conn, generation="g1", tag=None, segment=None, where=f"{first['source']}/{first['thread_id']}")

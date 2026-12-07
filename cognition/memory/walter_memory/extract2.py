@@ -38,6 +38,12 @@ from datetime import datetime, timedelta, timezone
 from . import llm, privacy, temporal
 from .db import connection
 
+# 07/12/2026 (Monsieur: « Représente la précision lorsqu'elle apporte une valeur … exacte, déclarée, issue d'une mesure,
+# estimée, approximative, sous forme d'intervalle ou partielle »): a word, never a percentage; absent when the statement
+# carries no value
+PRECISIONS = {"exacte": "exacte", "exact": "exacte", "declaree": "déclarée", "mesure": "mesure", "mesuree": "mesure",
+              "estimation": "estimation", "estimee": "estimation", "approximation": "approximation",
+              "approximative": "approximation", "intervalle": "intervalle", "partielle": "partielle"}
 log = logging.getLogger("walter.extract2")
 
 PROCESSOR, VERSION = "l3.extract", "3"     # 3 = typed statements + reconciliation (lot 1, 2026-11-19)
@@ -169,6 +175,7 @@ Rends un JSON :
               "names": ["noms de entities dont parle l'énoncé"],
               "msgs": [numéros des messages qui l'établissent],
               "quote": "extrait EXACT (copié mot pour mot, 5 à 25 mots) d'un des messages cités",
+              "precision": "seulement si l'énoncé porte une valeur (date, âge, quantité, montant, taille, mesure) : exacte | declaree | mesure | estimation | approximation | intervalle | partielle (une année seule pour une date = partielle) ; sinon null",
               "confidence": 0.0}}]}}
 
 Types (un énoncé = un seul acte) :
@@ -224,6 +231,7 @@ Rends un JSON :
               "names": ["noms de entities dont parle l'énoncé"],
               "msgs": [numéros des messages qui l'établissent],
               "quote": "extrait EXACT (copié mot pour mot, 5 à 25 mots) d'un des messages cités",
+              "precision": "seulement si l'énoncé porte une valeur (date, âge, quantité, montant, taille, mesure) : exacte | declaree | mesure | estimation | approximation | intervalle | partielle (une année seule pour une date = partielle) ; sinon null",
               "confidence": 0.0}}]}}
 
 Types (un énoncé = un seul acte) :
@@ -840,6 +848,7 @@ def validate(item: dict, seg: list[dict], known: dict[str, dict], *, chan: str =
             "reach_on": (str(item.get("sur")).strip()[:120] if reach not in (None, "universal") and item.get("sur")
                          and str(item.get("sur")).strip().lower() not in ("null", "none") else None),
             "quote": (item.get("quote") or "")[:400], "cited": cited, "by_owner": by_owner, "by_agent": by_agent,
+            "precision": PRECISIONS.get(str(item.get("precision") or "").strip().lower().replace("é", "e")),
             "epistemic": "owner_stated" if by_owner else "third_party" if by_contact else "agent_reported",
             "epistemic_v": epistemic_v, "by_contact": by_contact, "speaker_ids": speaker_ids,
             "about_entities": about_entities,
@@ -1094,7 +1103,8 @@ def consolidate(source: str, thread_id: str, seg: list[dict], data: dict, res: d
             ev_ids = [str(m["event_id"]) for m in it["cited"]]
             stage, epistemic, valid_to = it["stage"], it["epistemic_v"], it["until"]
             attrs = {"subject": it["subject"], "act": it["act"], "domain": it["domain"], "state": stage,
-                     "epistemic": it["epistemic"], "quote": it["quote"], "pipeline": "v1"}
+                     "epistemic": it["epistemic"], "quote": it["quote"], "pipeline": "v1",
+                     **({"precision": it["precision"]} if it.get("precision") else {})}
             if source in EXTERNAL_ASSISTANTS:
                 attrs["assistant"] = EXTERNAL_ASSISTANTS[source]     # whose word an agent_reported statement is
             if it["project"]:
