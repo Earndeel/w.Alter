@@ -40,7 +40,7 @@ VERSION = "1"
 CLIENT_TAG = "builder-understanding"        # its toolset in /walter/core/config/toolsets.toml
 READ_TOOLS = ("memory_search", "memory_events", "memory_view", "memory_context", "memory_recall", "person_lookup",
               "vault_search", "finance_totals")      # finance_totals: bank aggregates only (06/12/2026)
-DEFAULTS = {"model": "claude-opus-5-5", "effort": "high", "accounts": ["anthropic-pro", "anthropic-pro-2"],
+DEFAULTS = {"model": "claude-opus-5-5", "effort": "high", "accounts": ["anthropic-pro-2"],
             "grants": {"anthropic-pro": "claude-subscription", "anthropic-pro-2": "claude-subscription-2"},
             "dev_account": "anthropic-pro-2", "dev_quiet_min": 45, "ceiling": 80, "margin": 0, "session_max": 35, "timeout_s": 2700,
             "max_api_value_usd": 40, "first_evidence": 25, "renew_share": 0.25, "renew_min": 10, "per_day": 4, "verify": True, "verify_effort": "high",
@@ -123,7 +123,7 @@ SCHEMA = {
         "points": {"type": "array", "items": {"type": "object", "properties": {
             "from": {"type": ["string", "null"]}, "aspect": {"type": "string"}, "text": {"type": "string"},
             "detail": {"type": "string"},
-            "about": {"enum": ["personne", "relation"], "description": "lecture d'une personne seulement : qui elle est, ou sa relation avec Monsieur"},
+            "about": {"enum": ["personne", "relation", "monsieur"], "description": "lecture d'une personne seulement : qui elle est, sa relation avec Monsieur, ou ce que la lecture apprend de Monsieur lui-même (aspect = la dimension de sa vie)"},
             "kind": {"enum": ["fait", "régularité", "évolution", "interprétation", "tension", "hypothèse"]},
             "nature": {"enum": ["fait de vie", "préférence", "intention", "décision", "engagement", "consigne", "valeur", "capacité",
                                 "émotion", "habitude", "relation", "état", "opinion"]},
@@ -144,7 +144,7 @@ SCHEMA = {
             "id": {"type": "string"}, "answer": {"type": "string"}, "refs": _REF}, "required": ["id", "answer", "refs"]}},
         "open_questions": {"type": "array", "items": {"type": "object", "properties": {
             "text": {"type": "string"}, "refs": _REF, "importance": {"type": "integer", "minimum": 1, "maximum": 3},
-            "about": {"enum": ["personne", "relation"]},
+            "about": {"enum": ["personne", "relation", "monsieur"]},
             "topics": {"type": "array", "items": {"type": "string"}}}, "required": ["text", "refs"]}},
         "closed_questions": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string", "description": "Q<n>"},
@@ -269,7 +269,10 @@ def brief(key: str, version: int | None = None) -> dict:
             lines.append(f"\nCette même enquête tient aussi à jour la RELATION entre Monsieur et {title} (clé {pair}) : "
                          f"{BOND_QUESTION.format(who=title)}. Chaque point dit about = « personne » (qui elle est) ou « relation » "
                          "(le lien avec Monsieur) ; une question aussi. Ce qu'une personne est n'est pas la manière dont elle interagit "
-                         "avec Monsieur ; l'ancienneté, la fréquence des échanges et l'importance relationnelle sont trois choses distinctes.")
+                         "avec Monsieur ; l'ancienneté, la fréquence des échanges et l'importance relationnelle sont trois choses distinctes. "
+                         "Ce que la lecture apprend de Monsieur LUI-MÊME (un fait de sa vie, une préférence, une valeur, une manière d'être, "
+                         "un engagement, un projet…) va dans un point about = « monsieur » avec l'aspect de sa vie concerné (famille, "
+                         "parcours, santé, argent, relations personnelles…) : il enrichit sa propre compréhension, par la même porte.")
         if prev:
             lines.append(f"\nCompréhension actuelle (version {prev['version']} du {prev['at']:%d/%m/%Y}, écrite par "
                          f"{'le Builder' if prev.get('by') == 'builder' else 'la compréhension courante'}, {prev['evidence']} preuves lues) :")
@@ -498,6 +501,24 @@ def agy_usage() -> dict:
     return out
 
 
+_AGY_TOOL = re.compile(r'"(?:tool_name|name)"\s*:\s*"(?:[\w-]+[/_.:])?(' + "|".join(READ_TOOLS) + r')"')
+
+
+def _agy_step(body: dict) -> dict:
+    """One tool step of the Antigravity stream, measured (07/12/2026, Monsieur § 17: which tools, how much read): the
+    Walter tool called, its arguments, the size of what it returned — never the returned text itself."""
+    raw = json.dumps(body, ensure_ascii=False, default=str)
+    m = _AGY_TOOL.search(raw)
+    tc = body.get("tool_call") if isinstance(body.get("tool_call"), dict) else {}
+    args = next((x for x in (body.get("args"), body.get("arguments"), tc.get("args"), tc.get("arguments"), body.get("input"))
+                 if isinstance(x, (dict, str)) and x), None)
+    out = next((x for x in (body.get("output"), body.get("tool_output"), body.get("result"), body.get("content")) if x), None)
+    return {"tool": m.group(1) if m else str(body.get("tool_name") or body.get("name") or "outil"),
+            "args": args if isinstance(args, dict) else (args[:400] if isinstance(args, str) else None),
+            "out_chars": len(json.dumps(out, ensure_ascii=False, default=str)) if out else 0, "step_chars": len(raw),
+            "keys": sorted(body.keys())[:20]}
+
+
 def session_agy(prompt: str, system: str, *, schema: dict | None, tools: bool, model: str, timeout: float | None = None) -> dict:
     """The same session through the official Antigravity CLI (Google AI Pro: Gemini 4, and Claude in its own quota):
     print mode, sandboxed, every built-in tool family refused, Walter's read-only tools allowed one by one (walter_call
@@ -542,7 +563,7 @@ def session_agy(prompt: str, system: str, *, schema: dict | None, tools: bool, m
                 if ev.get("event") == "result":
                     result = ev["result"]
                 elif body.get("step_type") == "tool" and body.get("state") == "DONE":
-                    trace.append({"tool": str(body.get("tool_name") or body.get("name") or "outil")})
+                    trace.append(_agy_step(body))
             proc.wait(timeout=60)
         except (TimeoutError, subprocess.TimeoutExpired) as e:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -559,7 +580,10 @@ def session_agy(prompt: str, system: str, *, schema: dict | None, tools: bool, m
              "output": int(u.get("output_tokens") or 0), "thinking": int(u.get("thinking_tokens") or 0)}
     meta = {"at": datetime.now(timezone.utc).isoformat(), "model": model, "account": "google-ai-pro", "engine": "antigravity",
             "mode": "agentic" if tools else "direct", "seconds": round(time.monotonic() - started),
-            "turns": (result or {}).get("num_turns"), "tools_used": len(trace), "tokens": usage, "subscription": True}
+            "turns": (result or {}).get("num_turns"), "tools_used": len(trace), "tokens": usage, "subscription": True,
+            "tools_by_name": dict(collections.Counter(t["tool"] for t in trace)),
+            "read_chars": sum(t.get("out_chars") or 0 for t in trace),
+            "repeated_calls": len(trace) - len({json.dumps([t["tool"], t.get("args")], sort_keys=True, default=str) for t in trace})}
     answer = (result or {}).get("structured_output")
     if answer is None and result and isinstance(result.get("response"), str):
         t = result["response"].strip()
@@ -637,18 +661,23 @@ def store_pair(key: str, answer: dict, b: dict, meta: dict, trace: list[dict]) -
     la personne et celle de la relation, sans nécessiter deux lectures redondantes »)."""
     from .understanding import current
     pair = b["pair"]
-    parts = _split(answer, b, home=lambda x: pair if str((x or {}).get("about") or "") == "relation" else key)
+    # 07/12/2026 (Monsieur, § 16: « chaque investigation doit enrichir ma représentation »): about = monsieur → his facet
+    homes = {"relation": lambda x: pair, "monsieur": lambda x: _aspect_key((x or {}).get("aspect"))}
+    parts = _split(answer, b, home=lambda x: homes.get(str((x or {}).get("about") or ""), lambda _: key)(x))
     if key in parts:     # the reading's gaps and links between entities belong to the person's understanding
         parts[key].update(gaps=answer.get("gaps") or [], links=answer.get("links") or [])
     out = {}
-    for k in (key, pair):
+    for k in (key, pair, *sorted(x for x in parts if x.startswith("entity:owner/"))):
         part = parts.get(k)
         if not part or not (part["points"] or part["given_up"] or part["open_questions"]):
             continue
-        with connection() as conn:
-            prev = current(conn, k)
-        bk = {"prev": prev, "title": b["title"] if k == key else f"Monsieur ↔ {b['title']}", "cls": b["cls"]}
-        res = store_answer(k, part, bk, meta, trace, max_points=len((prev or {}).get("points") or []) + len(part["points"]) + 5)
+        if k.startswith("entity:owner/"):       # his facet: its own brief (title, earlier points kept unless revised)
+            bk = brief(k)
+        else:
+            with connection() as conn:
+                prev = current(conn, k)
+            bk = {"prev": prev, "title": b["title"] if k == key else f"Monsieur ↔ {b['title']}", "cls": b["cls"]}
+        res = store_answer(k, part, bk, meta, trace, max_points=len((bk.get("prev") or {}).get("points") or []) + len(part["points"]) + 5)
         out[k] = {x: res.get(x) for x in ("status", "version", "points", "dropped") if x in res}
     main = out.get(key) or {}
     return {"status": main.get("status") or ("stored" if out else "no_points"), "stored": out}
@@ -1197,7 +1226,13 @@ Ton seul critère : ce que ces preuves permettent d'affirmer. Tu ne cherches pas
 
 Pour chaque point, décide :
 - "garder" : les preuves disent cela, et le type est honnête ;
-- "reformuler" : le point dépasse ses preuves ; donne un texte (et un détail) ramené à ce qu'elles établissent, et le type juste ;
+- "requalifier" : le texte est une lecture fidèle des preuves mais son type est trop fort (une lecture d'ensemble donnée comme
+  « fait », une « régularité » à une seule occurrence…) → donne seulement le type juste ; le texte reste tel quel ;
+- "reformuler" : SEULEMENT si le texte affirme quelque chose de faux ou d'absent des preuves (un fait, une date, une durée, une
+  quantité, un auteur, une portée — p. ex. « dix ans » quand les preuves couvrent deux ans) ; change le moins de mots possible,
+  garde le niveau de synthèse, les nuances et l'interprétation quand elles sont argumentées ; ne transforme jamais une lecture
+  d'ensemble en liste de constats ni en « les preuves associent… » ; une compréhension n'a pas besoin d'être certaine pour être
+  utile : elle doit être qualifiée juste ;
 - "retirer" : les preuves ne le soutiennent pas, ou il ne repose que sur une suggestion d'un tiers, de ChatGPT ou de W.Alter.
 La nature d'un point (préférence, intention, décision…) et sa provenance ne sont pas à juger ici : tu ne les changes jamais. Le type
 (kind) n'est que la qualification ; avec « garder », il reste tel quel.
@@ -1216,7 +1251,7 @@ Réponse : uniquement le JSON demandé, un verdict par point dans l'ordre (n = s
 VERIFY_SCHEMA = {
     "type": "object",
     "properties": {"points": {"type": "array", "items": {"type": "object", "properties": {
-        "n": {"type": "integer"}, "decision": {"enum": ["garder", "reformuler", "retirer"]},
+        "n": {"type": "integer"}, "decision": {"enum": ["garder", "requalifier", "reformuler", "retirer"]},
         "text": {"type": "string"}, "detail": {"type": "string"},
         "kind": {"enum": ["fait", "régularité", "évolution", "interprétation", "tension", "hypothèse"]},
         "connects": {"type": "array", "items": {"type": "object", "properties": {
@@ -1281,7 +1316,7 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
     s = converse("\n\n".join(blocks), VERIFY_SYSTEM, schema=VERIFY_SCHEMA, tools=False, account=account, model=model, effort=effort)
     v = {x["n"]: x for x in ((s["answer"] or {}).get("points") or []) if isinstance(x, dict) and isinstance(x.get("n"), int)}
     stats = {"model": model, "effort": effort, "account": account, "error": s["error"], "seconds": s["meta"].get("seconds"),
-             "tokens": s["meta"].get("tokens"), "points": {"garder": 0, "reformuler": 0, "retirer": 0, "sans_verdict": 0},
+             "tokens": s["meta"].get("tokens"), "points": {"garder": 0, "requalifier": 0, "reformuler": 0, "retirer": 0, "sans_verdict": 0},
              "connects": {"garder": 0, "affaiblir": 0, "retirer": 0, "sans_verdict": 0}}
     if s["error"] or not v:
         stats["failed"] = True
@@ -1290,10 +1325,12 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
     for n, p in enumerate(pts, 1):
         x = v.get(n)
         d = (x or {}).get("decision")
-        stats["points"][d if d in ("garder", "reformuler", "retirer") else "sans_verdict"] += 1
+        stats["points"][d if d in ("garder", "requalifier", "reformuler", "retirer") else "sans_verdict"] += 1
         if d == "retirer" or x is None:
             continue
         q = dict(p)
+        if d == "requalifier" and x.get("kind"):          # 07/12: the wording stands, only its qualification changes
+            q["kind"] = x["kind"]
         if d == "reformuler" and str(x.get("text") or "").strip():
             q["text"] = x["text"]
             q["detail"] = x.get("detail") or q.get("detail")
