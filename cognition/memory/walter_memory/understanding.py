@@ -1408,6 +1408,8 @@ def _gather(conn, use: Use, target: str, prev: dict | None) -> tuple[list[dict],
     alive = set(held)
     prev["unproven"] = sum(1 for p in prev["points"] if p.get("items") and not alive & set(p["items"]))
     for p in prev["points"]:
+        if p.get("items") and not alive & set(p["items"]):
+            p["fell"] = True        # every piece of knowledge it stood on fell: not kept on its messages alone
         p["items"] = [i for i in p.get("items") or [] if i in alive]
     missing = [i for i in cited if i in alive and i not in have][:CARRIED]
     if missing:
@@ -1903,7 +1905,10 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
             used.add(g["id"])
             given_up.append({"text": refs[g["id"]]["point"]["text"], "why": _whole(g.get("why")), **({} if proven else {"minor": True})})
     for k, r in refs.items():
-        if "point" in r and k not in used and r["point"].get("items") and len(points) < max_points:
+        # 07/12/2026: a point proven by original messages only (an investigation's) is kept like one proven by knowledge —
+        # it used to vanish silently at the next version that did not restate it
+        if "point" in r and k not in used and (r["point"].get("items") or (r["point"].get("events") and not r["point"].get("fell"))) \
+                and len(points) < max_points:
             points.append({**r["point"], "change": "kept"})
     if rewrite and points:          # a point's ancestor: the former point it shares most proofs with
         proofs = lambda p: {*(p.get("items") or []), *(p.get("events") or [])}
