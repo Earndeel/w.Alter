@@ -312,3 +312,20 @@ def test_a_contact_conversation_is_read_before_older_agent_sessions(monkeypatch)
         with connection() as conn:
             conn.execute("delete from extraction.threads where processor = %s", (proc,))
     assert order == ["contact-old", "contact-new", "agent-older", "agent-old"]
+
+
+def test_an_automatic_email_is_not_an_exchange():
+    """07/12/2026: an order or an invoice read in full is knowledge, not a conversation with the shop."""
+    from walter_memory import flows
+    from walter_memory.events import record_event
+    th = f"pytest-auto-{uuid.uuid4().hex[:8]}"
+    at = NOW - timedelta(hours=2)
+    record_event(event_type="email.received", source="gmail", source_id=uuid.uuid4().hex, thread_id=th, occurred_at=at,
+                 content="Votre commande a été expédiée", privacy_class="cloud_allowed",
+                 payload={"subject": "Votre commande", "automated": "commandes"},
+                 actor={"account": "test", "external_id": "ship@shop.fr", "display_name": "Shop", "emails": ["ship@shop.fr"]})
+    flows.conversations(at - timedelta(minutes=5), thread=("gmail", th))
+    with connection() as conn:
+        n = conn.execute("""select count(*) n from core.derived_items where derived_by = 'flows.conversations'
+                            and status = 'derived' and source_refs->>'ref' like %s""", (f"conv:gmail:{th}:%",)).fetchone()["n"]
+    assert n == 0

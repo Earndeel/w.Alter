@@ -330,6 +330,7 @@ def conversations(since: datetime | None = None, until: datetime | None = None, 
                 left join core.source_identities i on i.identity_id = e.actor_identity_id
                 where e.source = %s and e.thread_id = %s and e.event_type = any(%s)
                   and e.occurred_at >= %s and e.occurred_at <= %s
+                  and not e.payload ? 'automated'      -- an order or an invoice is not an exchange (07/12/2026)
                   and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
                                   and r.payload->>'target_event_id' = e.event_id::text)
                 order by e.occurred_at, e.event_id""", (src, th, list(CHAT_TYPES), lo, hi)).fetchall()
