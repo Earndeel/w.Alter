@@ -255,3 +255,9 @@ lists exactly the cited ids with the ledger's URLs, and the cited share of
 source-bearing sentences meets the threshold. Read the warnings even when the
 exit code is 0 — uncited registered sources usually mean a claim lost its
 attribution during editing.
+
+## Reconstituer une période avec Walter Memory
+
+1. Si `walter-context` est incomplet, interroge directement `mcp__walter__memory_events` avec les mêmes bornes pour chaque source. Pour août 2026, utilise `{"since":"2026-08-01","until":"2026-09-01","limit":12}` et lance une requête par `source` : `people`, `gmail`, `calendar`, `location`, `agents`. Garde les échanges avec les agents distincts des messages de personnes. Ne filtre pas d’emblée sur `event_type` si tu dois retrouver les deux sens d’un échange.
+2. Comble les lacunes avec `mcp__walter__memory_search({"query":"<lieu, projet ou activité>","since":"2026-08-01","until":"2026-09-01","limit":10})`, puis resserre avec `memory_events` et son filtre `text`. Si une requête atteint sa limite, réduis la fenêtre ou précise le filtre avant de conclure. Si Python renvoie « action sensible : accord de Monsieur requis », n’insiste pas avec une autre voie d’exécution : utilise les outils de lecture MCP directement lorsqu’ils sont autorisés.
+3. Relis les pièces décisives par `mcp__walter__memory_events({"event_id":"<identifiant retourné>"})`. Pour chaque affirmation, note la date, la source, l’identifiant et ce que la pièce établit réellement. Distingue un trajet prévu dans l’agenda, une présence déclarée dans un message et une position enregistrée ; de même, une facture préparée dans un échange avec un agent ne prouve ni son envoi ni son paiement. Signale les sources absentes ou non concluantes au lieu de traiter un résultat vide comme une preuve d’absence.
