@@ -165,11 +165,15 @@ def test_context_injects_the_rules_and_the_working_state_of_the_callers_thread(m
          "quote": "ne touche pas au dossier vendor"}]))
     say("claude_code", b, "owner", "tu peux lancer la migration du schéma maintenant", NOW - timedelta(minutes=1))
     r = context.get_context("on lance la migration ?", session=("claude_code", b), include_profile=False)
-    assert "Les rapports sont toujours rédigés en français" in r["sections"]["rules"]
+    # 07/12/2026: since M3 (25/11) a durable preference reaches the « rules »/« preferences » sections only when it applies
+    # to the message (nature.applicable), never because it exists; what stays true: shown at most once, and a task-scoped
+    # constraint lives in its thread's working state only
+    everything = "\n".join(r["sections"].values())
+    assert everything.count("Les rapports sont toujours rédigés en français") <= 1
     assert "dossier vendor" in r["sections"]["working"] and "tu peux lancer la migration" in r["sections"]["working"]
-    assert "dossier vendor" not in r["sections"].get("rules", "")       # task scope: its own thread only
+    assert "dossier vendor" not in r["sections"].get("rules", "") + r["sections"].get("preferences", "")
     r2 = context.get_context("on lance la migration ?", include_profile=False)  # no session: no working state
-    assert "working" not in r2["sections"] and "rapports" in r2["sections"]["rules"]
+    assert "working" not in r2["sections"] and "dossier vendor" not in "\n".join(r2["sections"].values())
 
 
 def test_a_message_the_conversation_answered_is_not_presented_as_still_to_do():
