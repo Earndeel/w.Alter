@@ -258,6 +258,25 @@ def route(evs: list[dict]) -> int:
 
 
 # ───────────────────────────── work: due keys → processors ─────────────────────────────
+def _media_first(rows: list[dict]) -> list[dict]:
+    """07/12/2026 (Monsieur: « Les éléments urgents ne doivent pas être bloqués derrière l'historique »): his voice notes and
+    what arrived in the last two days before the historical stock (documents, albums), then in due order."""
+    if not rows:
+        return rows
+    from datetime import timedelta
+    with connection() as conn:
+        meta = {r["id"]: r for r in conn.execute(
+            "select id::text id, kind, coalesce(captured_at, ingested_at) at from core.objects where id::text = any(%s)",
+            ([r["key"] for r in rows],))}
+    recent = datetime.now(timezone.utc) - timedelta(days=2)
+
+    def rank(r):
+        m = meta.get(r["key"]) or {}
+        fresh = bool(m.get("at") and m["at"] >= recent)
+        return (not (m.get("kind") == "audio" and fresh), not fresh, m.get("kind") != "audio")
+    return sorted(rows, key=rank)          # stable: due order within each rank
+
+
 def _run_one(processor: str, row: dict) -> dict:
     from . import episodic, flows, periods
     key, lo, hi = row["key"], row["range_from"], row["range_to"]
@@ -425,7 +444,9 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
         for proc in ORDER:
             if proc == "memory.understanding":
                 continue                      # its round runs beside the others (above)
-            rows = processing.due(proc, now)
+            rows = processing.due(proc, now, limit=2000 if proc == "media.derive" else 200)
+            if proc == "media.derive":
+                rows = _media_first(rows)
             tp = time.monotonic()
             for row in rows:
                 if time.monotonic() - t0 > max_seconds:
