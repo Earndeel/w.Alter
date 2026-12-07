@@ -193,7 +193,7 @@ def test_every_point_and_connection_is_read_again_against_its_proofs_before_it_i
     monkeypatch.setattr(investigate, "session", verdicts)
     r = investigate.verified_store(key, a, investigate.brief(key), META, [], account="anthropic-pro", model="m", effort="high")
     assert "Constat partagé 2" in seen[0] and "CONNEXION 1 (association" in seen[0]      # the verifier reads the proofs' text
-    assert r["status"] == "stored" and r["verification"]["points"] == {"garder": 1, "reformuler": 1, "retirer": 1, "sans_verdict": 0}
+    assert r["status"] == "stored" and r["verification"]["points"] == {"garder": 1, "requalifier": 0, "reformuler": 1, "retirer": 1, "sans_verdict": 0}
     with connection() as c:
         u = understanding.current(c, key)
     assert [(p["text"], p["kind"]) for p in u["points"]] == [("Ils parlent souvent de leur projet commun.", "interprétation"),
