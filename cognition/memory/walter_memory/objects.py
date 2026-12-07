@@ -77,6 +77,18 @@ def kind_of(mime: str | None, name: str) -> str:
     return "document" if m.startswith(("text/", "application/")) else "other"
 
 
+def sniffed_mime(path: Path, mime: str) -> str:
+    """A file that arrives without a type (no suffix, application/octet-stream: Beeper sends photos and voice notes that
+    way) gets the type its bytes show (`file --mime-type`, local), so it is read as what it is (07/12/2026)."""
+    if mime not in ("", "application/octet-stream"):
+        return mime
+    try:
+        found = subprocess.run(["file", "-b", "--mime-type", str(path)], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return mime
+    return found if re.fullmatch(r"[a-z]+/[\w.+-]+", found or "") and found not in ("application/octet-stream", "inode/x-empty") else mime
+
+
 def audio_only(path: Path, mime: str) -> str:
     """A video container with no picture is a sound file: voice notes of some networks arrive as `.mp4`
     (video/mp4 by the name) while they hold one audio track. The bytes decide (ffprobe); on any doubt the guess stays."""
@@ -122,7 +134,7 @@ def put_object(path: str | Path, source: str, *, source_ref: dict | None = None,
     name = original_name or path.name
     row = conn.execute("select * from core.objects where sha256 = %s", (sha,)).fetchone()
     if row is None:
-        mime = audio_only(path, mimetypes.guess_type(name)[0] or "application/octet-stream")
+        mime = audio_only(path, sniffed_mime(path, mimetypes.guess_type(name)[0] or "application/octet-stream"))
         kind = kind_of(mime, name)
         meta, exif_when = _image_meta(path) if mime.startswith("image/") else ({}, None)
         when = captured_at or exif_when
