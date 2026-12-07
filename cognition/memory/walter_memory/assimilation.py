@@ -62,7 +62,7 @@ SETTLE = {"flows.visits": 300, "flows.conversations": 60, "flows.appointments": 
 BURST_SETTLE = timedelta(minutes=15)      # plans are read once a burst has been calm this long (a deadline)
 ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "registry.world", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
-         "registry.qualify", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
+         "registry.qualify", "knowledge.dependents", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
                                                      # never delay the index, triage or flows
 SHARE = 0.6                               # one step takes at most this share of what is left of the tick
 RECONCILE_S = 6 * 3600
@@ -163,6 +163,11 @@ def _route_derived(conn, item_id: str, p: dict) -> int:
     from . import understanding
     if p.get("op") == "update":
         understanding.mark_changed(conn, item_id)
+        fell = p.get("status") if p.get("status") in ("retracted", "superseded") and p.get("old_status") != p.get("status") \
+            else "contested" if p.get("contested") and p.get("old_contested") is False else None   # contested = a mark (migration 048)
+        if fell:
+            # what rests on it is re-examined (07/12/2026, dependents.py)
+            processing.mark(conn, "knowledge.dependents", item_id, reason=fell, settle=30)
     if kind in OBSERVATIONS and kind != "appointment" and p.get("status") == "derived":
         r = conn.execute("select attributes->>'thread' t from core.derived_items where item_id = %s and attributes->>'chat_type' = 'single'",
                          (item_id,)).fetchone() if kind == "conversation" else None
@@ -304,6 +309,10 @@ def _run_one(processor: str, row: dict) -> dict:
         return {"changed": r["goals"]}
     if processor == "episodic.plans":
         return episodic.plan_burst(key)
+    if processor == "knowledge.dependents":
+        from . import dependents
+        r = dependents.recheck(key)
+        return {"changed": r["contested"] + r["points"]}
     if processor == "memory.understanding":
         from . import understanding
         r = understanding.understand(key)

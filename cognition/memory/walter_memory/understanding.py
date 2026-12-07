@@ -745,7 +745,7 @@ def support(p: dict, rs: list[dict]) -> str:
     contradictoire: a proof is contested, or the point is a tension; insuffisante: clues only; convergente: at least two
     independent voices (different speakers or sources, different messages); directe: the person concerned or a measure
     says it; else indirecte (one voice, reported)."""
-    if p.get("kind") == "tension" or any(r["status"] == "contested" for r in rs):
+    if p.get("kind") == "tension" or any((r["attributes"] or {}).get("contested") for r in rs):
         return "contradictoire"
     if p.get("clues_only"):
         return "insuffisante"
