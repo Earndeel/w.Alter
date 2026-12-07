@@ -304,10 +304,13 @@ def test_many_telemetry_events_make_no_model_call():
     events.record_events([{"event_type": "note.recorded", "source": "walter", "source_account": "pytest-gps",
                            "source_id": f"gps-{uuid.uuid4().hex}", "occurred_at": NOW, "content": f"lat {i}",
                            "privacy_class": "cloud_allowed"} for i in range(300)])
+    t0 = datetime.now(timezone.utc)
     feed_bus()
-    with connection() as conn:   # not a runtime conversation: no thread to extract, so no model call can follow
-        assert conn.execute("select count(*) n from extraction.threads where source not in "
-                            "('hermes','claude_code','codex','dsh')").fetchone()["n"] == 0
+    # not a conversation: no thread to extract, so no model call can follow. 07/12/2026: contacts, mail and ChatGPT are
+    # read too now, so only threads these notes could have opened count (source walter, dirtied by this feed)
+    with connection() as conn:
+        assert conn.execute("select count(*) n from extraction.threads where source = 'walter' and dirty_since >= %s",
+                            (t0,)).fetchone()["n"] == 0
 
 
 # ─── selective catch-up of pre-V1 history (g0 → g1 migration, 2026-11-10) ───

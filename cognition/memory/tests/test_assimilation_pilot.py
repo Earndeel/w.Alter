@@ -90,7 +90,9 @@ def test_an_external_assistant_is_read_like_an_agent_conversation_and_named():
                          {"type": "proposition", "author": "assistant", "domain": "personnel",
                           "text": "Une mousse de 8 pieds est conseillée pour débuter.", "msgs": [2], "quote": "Une mousse de 8 pieds"}]}
         return {"content": json.dumps(out), "cost_usd": 0.0, "model": "scripted", "usage": {}}
-    r = extract2.backfill(ids, tag=f"pytest-gpt-{uuid.uuid4().hex[:6]}", chat=chat_model, workers=1, window=0)
+    # replies="full": the reply is read here whatever his next message (the adaptive reading, 04/12, sets it aside
+    # when nothing points back to it — tested in test_extract2)
+    r = extract2.backfill(ids, tag=f"pytest-gpt-{uuid.uuid4().hex[:6]}", chat=chat_model, workers=1, window=0, replies="full")
     assert r["segments"] == 1 and seen
     with connection() as conn:
         rows = conn.execute("""select epistemic, stage, attributes from core.derived_items where derived_by = 'l3.extract'
