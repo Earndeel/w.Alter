@@ -396,3 +396,31 @@ def test_a_voice_note_in_a_video_container_is_stored_as_audio(tmp_path):
     assert objects.audio_only(tmp_path / "missing.mp4", "video/mp4") == "video/mp4"     # doubt → the guess stays
     assert objects.audio_only(voice, "image/png") == "image/png"
     assert media._audio_format({"original_name": voice.name, "mime": "audio/mp4"}) == "mp4"
+
+
+def test_a_scan_a_spreadsheet_and_an_untyped_file_are_read_locally(tmp_path):
+    """07/12/2026: a PDF without a text layer is read by OCR on the VM; xlsx and pptx are read; a file sent without a type
+    (Beeper photos, voice notes) is recognised from its bytes."""
+    import zipfile as _z
+    from PIL import Image, ImageDraw, ImageFont
+    from walter_memory import media as _m, objects as _o
+    img = Image.new("RGB", (1700, 500), "white")
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 64)
+    except OSError:
+        font = ImageFont.load_default()
+    ImageDraw.Draw(img).text((40, 100), "Facture Electricite Bangkok", fill="black", font=font)
+    ImageDraw.Draw(img).text((40, 260), "Montant total du mois de mars", fill="black", font=font)
+    scan = tmp_path / "scan"                      # no suffix, no type: sniffed as a PDF, then read by OCR
+    img.save(scan, "PDF", resolution=200)
+    text, how = _m.extract_document(scan, "application/octet-stream", "scan", 5000)
+    assert how == "ocr-tesseract" and "Facture" in text
+    x = tmp_path / "t.xlsx"
+    with _z.ZipFile(x, "w") as z:
+        z.writestr("xl/sharedStrings.xml", "<sst><si><t>Loyer</t></si><si><t>Electricité</t></si></sst>")
+    t, h = _m.extract_document(x, _m.XLSX, "t.xlsx", 5000)
+    assert h == "xlsx" and t.split() == ["Loyer", "Electricité"]
+    photo = tmp_path / "photo"
+    Image.new("RGB", (8, 8)).save(photo, "JPEG")
+    assert _o.sniffed_mime(photo, "application/octet-stream") == "image/jpeg"
+    assert _o.kind_of(_o.sniffed_mime(photo, "application/octet-stream"), "photo") == "image"

@@ -141,16 +141,72 @@ def _strip_xml(xml: str, para: str) -> str:
     return html.unescape(xml)
 
 
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+OCR_PAGES = 6            # a scanned PDF: its first pages read by OCR, locally (07/12/2026)
+OCR_LANGS = "fra+eng"
+
+
+def sniff(path: Path, mime: str) -> str:
+    """The real type of a file sent without one (application/octet-stream, no suffix), from its first bytes (07/12/2026)."""
+    head = path.open("rb").read(8)
+    if head.startswith(b"%PDF"):
+        return "application/pdf"
+    if head.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = z.namelist()
+        except zipfile.BadZipFile:
+            return mime
+        return DOCX if "word/document.xml" in names else XLSX if "xl/sharedStrings.xml" in names or any(
+            n.startswith("xl/") for n in names) else PPTX if any(n.startswith("ppt/slides/") for n in names) else \
+            ODT if "content.xml" in names else mime
+    if head.startswith((b"BEGIN:VC", b"BEGIN:VCALENDAR")):
+        return "text/plain"
+    return mime
+
+
+def _ocr_pdf(path: Path, max_chars: int) -> str:
+    """A PDF without a text layer (a scan): its first pages rendered and read by tesseract, on the VM, no model."""
+    out = []
+    with tempfile.TemporaryDirectory(prefix="walter-ocr-", dir="/var/tmp") as d:
+        subprocess.run(["pdftoppm", "-q", "-r", "200", "-gray", "-l", str(OCR_PAGES), "-png", str(path), f"{d}/p"],
+                       capture_output=True, timeout=300)
+        for img in sorted(Path(d).glob("p*.png")):
+            r = subprocess.run(["nice", "-n", "15", "tesseract", str(img), "-", "-l", OCR_LANGS], capture_output=True, timeout=180)
+            out.append(r.stdout.decode("utf-8", "replace").strip())
+            if sum(len(x) for x in out) >= max_chars:
+                break
+    return "\n\n".join(x for x in out if x)[:max_chars]
+
+
 def extract_document(path: Path, mime: str | None, name: str | None, max_chars: int) -> tuple[str | None, str]:
     """(text, how) for a document, locally; text None = unsupported format. Never calls a model."""
     m = (mime or "").split(";")[0].strip().lower()
     suffix = Path(name or path.name).suffix.lower()
+    if m in ("", "application/octet-stream") and not suffix:
+        m = sniff(path, m)
     if m == "application/pdf" or suffix == ".pdf":
         r = subprocess.run(["pdftotext", "-q", "-l", "200", "-enc", "UTF-8", str(path), "-"], capture_output=True,
                            timeout=120)
         if r.returncode != 0 and not r.stdout:      # same bytes, same local tool: it will never read them
             raise Unreadable(f"pdftotext exit {r.returncode}")
-        return r.stdout.decode("utf-8", "replace")[:max_chars], "pdftotext"
+        text = r.stdout.decode("utf-8", "replace")
+        if len(re.sub(r"\s", "", text)) < 40:        # no text layer: a scan, read by OCR (07/12/2026)
+            ocr = _ocr_pdf(path, max_chars)
+            if len(re.sub(r"\s", "", ocr)) >= 40:
+                return ocr, "ocr-tesseract"
+        return text[:max_chars], "pdftotext"
+    if m == XLSX or suffix == ".xlsx":
+        with zipfile.ZipFile(path) as z:
+            raw = z.read("xl/sharedStrings.xml").decode("utf-8", "replace") if "xl/sharedStrings.xml" in z.namelist() else ""
+        return _strip_xml(raw, r"</si>")[:max_chars], "xlsx"
+    if m == PPTX or suffix == ".pptx":
+        with zipfile.ZipFile(path) as z:
+            slides = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                            key=lambda n: int(re.search(r"\d+", n.rsplit("/", 1)[1]).group()))
+            raw = "\n".join(z.read(n).decode("utf-8", "replace") for n in slides)
+        return _strip_xml(raw, r"</a:p>")[:max_chars], "pptx"
     if m == DOCX or suffix == ".docx":
         with zipfile.ZipFile(path) as z:
             return _strip_xml(z.read("word/document.xml").decode("utf-8", "replace"), r"</w:p>")[:max_chars], "docx"
@@ -310,6 +366,43 @@ def derive(object_id: str, *, force: bool = False, budget: str = "recurring", ch
                 **({} if res["text"] else {"reason": "no_content"})}
         r = write(res["text"], res.get("kind") or "caption", res.get("model"), note)
         return {**r, "cost_usd": res.get("cost_usd"), "called": True}
+
+
+def requalify_untyped(*, apply: bool = False, limit: int | None = None) -> dict:
+    """Objects stored without a type (application/octet-stream, no suffix) before 07/12/2026: their bytes say what they are
+    (photos and voice notes from Beeper, mostly). The type is corrected (the former one kept in meta.requalified), the
+    derived text reset, and the object goes back to its own pipeline (images by album, audio transcribed)."""
+    from collections import Counter
+    from . import objects, processing
+    out, seen = Counter(), []
+    with connection() as conn:
+        rows = conn.execute("""select id::text id, mime, kind, original_name from core.objects where purged_at is null
+                               and coalesce(mime, '') in ('', 'application/octet-stream')
+                               and coalesce(original_name, '') !~ '\\.[A-Za-z0-9]{1,8}$' order by captured_at""").fetchall()
+    for r in rows[:limit]:
+        with tempfile.TemporaryDirectory(prefix="walter-sniff-", dir="/var/tmp") as d:
+            try:
+                path = _fetch(r["id"], d)
+            except Exception as e:  # noqa: BLE001
+                out[f"unreadable:{type(e).__name__}"] += 1
+                continue
+            mime = objects.sniffed_mime(path, r["mime"] or "")
+            kind = objects.kind_of(mime, r["original_name"] or "")
+        if mime == (r["mime"] or "") or kind == r["kind"] and mime.startswith("application/"):
+            out["unchanged"] += 1
+            continue
+        out[f"{r['kind']}→{kind}"] += 1
+        seen.append(r["id"])
+        if apply:
+            with connection() as conn:
+                conn.execute("""update core.objects set mime = %s, kind = %s, derived_text = null, derived_kind = null,
+                                       derived_model = null, derived_at = null, derived_processor = null, status = 'stored',
+                                       meta = coalesce(meta, '{}'::jsonb) || jsonb_build_object('requalified',
+                                         jsonb_build_object('from_mime', %s::text, 'from_kind', %s::text, 'at', now()))
+                                where id = %s""", (mime, kind, r["mime"], r["kind"], r["id"]))
+                if group(kind) != "image":       # images are read by album (media_albums), the rest by media.derive
+                    processing.mark(conn, "media.derive", r["id"], reason="requalified", settle=5)
+    return {"candidates": len(rows), **dict(out), "applied": apply}
 
 
 def record_failure(object_id: str, err: Exception) -> None:
