@@ -1,10 +1,14 @@
 {
+ "archived_at": "2026-12-07T04:13:20+00:00",
+ "archived_reason": "never read by any agent",
  "created_at": "2026-11-06T04:15:24.000929+00:00",
+ "domain": "productivity",
  "kind": "workflow",
  "origin": "walter-curator",
  "owner": "walter",
  "requires": [
   "google-workspace",
   "comfyui"
- ]
+ ],
+ "reserve": true
 }
