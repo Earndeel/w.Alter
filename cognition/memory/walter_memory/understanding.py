@@ -1216,7 +1216,8 @@ PERSON_DIMENSIONS = ("pour nommer l'aspect d'un point, une base commune sert de 
                      "personnalité et comportements, fonctionnement cognitif, vie émotionnelle, valeurs et convictions, "
                      "aspirations et motivations, préférences et centres d'intérêt, mode de vie et habitudes, santé, finances, "
                      "patrimoine et possessions, communication, projets et engagements, caractéristiques physiques, apparence et "
-                     "style ; reprends ce nom quand il convient, une autre dimension naît si les preuves l'exigent, une dimension "
+                     "style ; reprends ce nom quand il convient, une autre dimension (plus précise ou nouvelle) naît si les preuves l'exigent "
+                     "et sera rattachée à celles qu'elle précise, une dimension "
                      "sans preuve n'apparaît jamais ; un détail très précis et utile (taille, pointure, couleur, plat, objet, "
                      "marque…) est un point de sa dimension, avec sa source et sa date ; une mesure déclarée n'est pas une "
                      "estimation visuelle")
@@ -2377,6 +2378,8 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
         if key.startswith("entity:") and base != "owner" and not aspect:
             mark(conn, _pairs(conn, target), reason="understanding")
         mark(conn, _facets(conn, key, points, len(ev)), reason="aspect")     # its aspects, in depth (their own due decides)
+        from . import dimensions                                             # a new aspect name joins the hierarchy (07/12/2026)
+        dimensions.note(conn, [p.get("aspect") for p in points] + ([aspect] if aspect else []))
     from .consolidate import set_embedding
     with connection() as conn:
         set_embedding(conn, key, index + "\n" + overview)

@@ -188,6 +188,12 @@ def main(argv=None) -> None:
     lg.add_argument("--cloud-safe", action="store_true", help="hide local_only, pseudonymise redacted_cloud")
     lg.add_argument("--json", action="store_true")
     lg.add_argument("--ref", help="timeline/get: a logs_search ref ('session#seq' or 'log:session#seq')")
+    dm = sub.add_parser("dimensions", help="dimensions of understanding (dimensions.py): sync the registry, tie the free "
+                        "names, the tree, the knowledge of one dimension and what details it")
+    dm.add_argument("action", choices=["sync", "attach", "tree", "show"])
+    dm.add_argument("name", nargs="?", default="", help="tree: from this dimension; show: the dimension")
+    dm.add_argument("--entity", help="show: only what is about owner / an entity id / a name")
+    dm.add_argument("--limit", type=int, default=40)
     vw = sub.add_parser("views", help="Memory views: read one at a depth, list a domain, find the closest")
     vw.add_argument("action", choices=["read", "board", "stats", "find"])
     vw.add_argument("key", nargs="?", default="", help="read: a view key (entity:…, habit:owner, episode:…, period:…)")
@@ -759,6 +765,16 @@ def main(argv=None) -> None:
             print(res["content"]); print(f"\n({res['ms']} ms, {len(res['sources'])} connaissances citées)")
         if a.check and not res.get("ok"):
             raise SystemExit(1)
+    elif a.cmd == "dimensions":
+        from . import dimensions
+        if a.action == "sync":
+            _print(dimensions.sync())
+        elif a.action == "attach":
+            _print(dimensions.attach(limit=a.limit if a.limit != 40 else None))
+        elif a.action == "tree":
+            print("\n".join(dimensions.tree(root=a.name or None)))
+        else:
+            _print(dimensions.knowledge(a.name, entity=a.entity, limit=a.limit))
     elif a.cmd == "views":
         from . import views
         if a.action == "read" and (a.key or "").startswith("derived:"):

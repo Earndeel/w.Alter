@@ -1,0 +1,381 @@
+"""Dimensions of understanding: a common base, an organic hierarchy (07/12/2026).
+
+Monsieur (« Dimensions et sous-dimensions ») : the 22 dimensions are a common base, not a limit; the hierarchy is organic,
+extensible and of any depth; a free dimension is tied to the existing ones when it is relevant (« jeux vidéo » →
+préférences, activités, possessions); knowledge is found and grouped directly by dimension and sub-dimension, attached to
+several without being duplicated; no costly campaign to reclassify the past.
+
+- The registry is `views.dimension` (migration 049): the base, plus every aspect name the understandings already use, each
+  free one tied to its parents (several, any depth) or recorded as another name of one (same_as).
+- A free name is tied once, by the routine understanding's subscription model, reading the names only (never the
+  knowledge), in batches, memoized (processing.decide_once): never asked twice. Until then it is a root of its own.
+- Knowledge is attached through what already exists, read when asked (nothing copied): the understanding points that name
+  a dimension (their proofs), the in-depth aspects (entity:<x>/<aspect>), and the kinds that belong to a dimension by
+  nature (a bank month → finances, a visit → géographie et mobilité). A point never understood stays findable by search.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime, timezone
+
+from .db import connection
+
+log = logging.getLogger("walter.dimensions")
+
+PROCESSOR = "memory.dimensions"
+VERSION = "dimensions-2"            # 2: each name says whether it describes a person or a subject (07/12/2026)
+BATCH = 120                         # names per model call (names only: a few tokens each)
+
+BASE = ("identité", "biographie et parcours", "famille", "entourage", "géographie et mobilité", "formation", "profession",
+        "compétences", "personnalité et comportements", "fonctionnement cognitif", "vie émotionnelle",
+        "valeurs et convictions", "aspirations et motivations", "préférences et centres d'intérêt",
+        "mode de vie et habitudes", "santé", "finances", "patrimoine et possessions", "communication",
+        "projets et engagements", "caractéristiques physiques", "apparence et style")
+# kinds whose every item belongs to a dimension by nature (SQL LIKE patterns): deterministic, no model
+KINDS = {"finances": ["finance\\_%"], "géographie et mobilité": ["visit"],
+         "préférences et centres d'intérêt": ["preference"], "projets et engagements": ["commitment"]}
+# relation predicates whose cited knowledge belongs to a dimension (the inventory's objects, 04/12/2026)
+PREDICATES = {"patrimoine et possessions": ["owns", "wants"]}
+SEP = " › "
+
+
+def norm(name: str | None) -> str:
+    """The registry's spelling of an aspect name (the understanding's aspect_of, lower-cased)."""
+    from .understanding import aspect_of
+    return " ".join(str(aspect_of(name) or "").split()).strip().lower()
+
+
+# the aspect names the current understandings use: their points' aspects and their in-depth aspects (entity:<x>/<aspect>)
+_NAMES = """
+    with cur as (select distinct on (ve.view_key) ve.view_key, ve.source_refs, v.privacy_class
+                 from views.version ve join views.view v on v.view_key = ve.view_key and v.status = 'active'
+                 where ve.depth = 'overview' and ve.source_refs ? 'points' order by ve.view_key, ve.version desc)
+    select p->>'aspect' name, privacy_class cls from cur, jsonb_array_elements(cur.source_refs->'points') p
+    where coalesce(btrim(p->>'aspect'), '') <> ''
+    union all
+    select split_part(view_key, '/', 2), privacy_class from views.view
+    where status = 'active' and view_key like 'entity:%%/%%'"""
+
+
+# what a name is used for: a person (her portrait, a relation, the owner's preferences, habits, decisions…) or a subject
+# (a project, a software, a service, an organisation, a place)
+SUBJECT_KINDS = ("project", "service", "organization", "place", "group", "subject")
+_USES = """
+    with cur as (select distinct on (ve.view_key) ve.view_key, ve.source_refs, v.kind
+                 from views.version ve join views.view v on v.view_key = ve.view_key and v.status = 'active'
+                 where ve.depth = 'overview' and ve.source_refs ? 'points' order by ve.view_key, ve.version desc)
+    select p->>'aspect' name, cur.kind from cur, jsonb_array_elements(cur.source_refs->'points') p
+    where coalesce(btrim(p->>'aspect'), '') <> ''
+    union all
+    select split_part(view_key, '/', 2), kind from views.view where status = 'active' and view_key like 'entity:%%/%%'"""
+
+
+def uses(conn) -> dict[str, str]:
+    """name → « personne », « sujet » or « les deux », from the views that name it."""
+    seen: dict[str, set] = {}
+    for r in conn.execute(_USES):
+        seen.setdefault(norm(r["name"]), set()).add("sujet" if r["kind"] in SUBJECT_KINDS else "personne")
+    return {n: "les deux" if len(s) > 1 else next(iter(s)) for n, s in seen.items()}
+
+
+def note(conn, names) -> int:
+    """Record the aspect names not known yet (free, untied) and queue their tying. → how many were new."""
+    seen, n = set(), 0
+    for raw in names or []:
+        k = norm(raw)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        n += conn.execute("""insert into views.dimension (name, label, origin) values (%s, %s, 'free')
+                             on conflict (name) do nothing""", (k, " ".join(str(raw).split()))).rowcount
+    if n:
+        from . import processing
+        processing.mark(conn, "dimensions.attach", "pending", reason="new", settle=900, max_wait=6 * 3600)
+    return n
+
+
+def sync() -> dict:
+    """The base (with its kinds), the owner's equivalences (05/12/2026) and every aspect name in use. Idempotent."""
+    from .understanding import ASPECT_ALIASES
+    with connection() as conn:
+        for name in BASE:
+            conn.execute("""insert into views.dimension (name, label, origin, kinds, predicates, attached_by, attached_at)
+                            values (%s, %s, 'base', %s, %s, 'base', now())
+                            on conflict (name) do update set origin = 'base', kinds = excluded.kinds, predicates = excluded.predicates,
+                              attached_by = coalesce(views.dimension.attached_by, 'base')""",
+                         (name, name, KINDS.get(name, []), PREDICATES.get(name, [])))
+        for alias, target in ASPECT_ALIASES.items():          # « réconcilie les dimensions réellement redondantes »
+            t = norm(target)
+            conn.execute("insert into views.dimension (name, label, origin) values (%s, %s, 'free') on conflict do nothing", (t, target))
+            conn.execute("""insert into views.dimension (name, label, origin, same_as, attached_by, attached_at)
+                            values (%s, %s, 'free', %s, 'owner', now())
+                            on conflict (name) do update set same_as = excluded.same_as, attached_by = 'owner',
+                              attached_at = coalesce(views.dimension.attached_at, now())
+                            where views.dimension.attached_by is distinct from 'owner'""", (alias.lower(), alias, t))
+        new = note(conn, [r["name"] for r in conn.execute(_NAMES)])
+        n = conn.execute("select count(*) n, count(*) filter (where attached_by is null) pending from views.dimension").fetchone()
+    return {"new": new, "dimensions": n["n"], "pending": n["pending"]}
+
+
+def graph(conn) -> dict[str, dict]:
+    return {r["name"]: r for r in conn.execute(
+        "select name, label, parents, same_as, kinds, predicates, origin, attached_by from views.dimension")}
+
+
+def resolve(g: dict, name: str) -> str:
+    seen = set()
+    while name in g and g[name]["same_as"] and name not in seen:
+        seen.add(name)
+        name = g[name]["same_as"]
+    return name
+
+
+def ancestors(g: dict, name: str) -> set[str]:
+    out, todo = set(), [resolve(g, name)]
+    while todo:
+        x = todo.pop()
+        for p in (g.get(x) or {}).get("parents") or []:
+            p = resolve(g, p)
+            if p not in out:
+                out.add(p)
+                todo.append(p)
+    return out
+
+
+def descendants(g: dict, name: str) -> set[str]:
+    """The dimension, everything that details it (any depth), and every other name of these."""
+    root = resolve(g, name)
+    kids: dict[str, set] = {}
+    for n, r in g.items():
+        for p in r["parents"] or []:
+            kids.setdefault(resolve(g, p), set()).add(resolve(g, n))
+    out, todo = {root}, [root]
+    while todo:
+        for k in kids.get(todo.pop(), ()):
+            if k not in out:
+                out.add(k)
+                todo.append(k)
+    return out | {n for n in g if resolve(g, n) in out}
+
+
+def paths(g: dict, name: str, limit: int = 3) -> list[str]:
+    """« préférences et centres d'intérêt › jeux vidéo »: one line per way up to a root (several parents, several lines)."""
+    name = resolve(g, name)
+    out = []
+
+    def up(x, trail):
+        ps = [resolve(g, p) for p in (g.get(x) or {}).get("parents") or [] if resolve(g, p) not in trail]
+        if not ps:
+            out.append(SEP.join(reversed([*trail, x])))
+            return
+        for p in ps:
+            if len(out) < limit:
+                up(p, [*trail, x])
+    up(name, [])
+    return out
+
+
+# ── tying the free names ───────────────────────────────────────────────────────────────────────────────────────────────
+PROMPT = """Tu ranges des noms de dimensions de compréhension (des aspects d'une personne, d'une relation ou d'un sujet) dans une
+hiérarchie ouverte. Pour chaque nom de la liste « à ranger », réponds :
+- "same_as" : le nom connu qu'il désigne exactement (synonyme réel, même périmètre), sinon null ;
+- "parents" : le ou les noms (connus ou à ranger) qu'il précise, du plus précis au plus général : plusieurs quand il relève
+  vraiment de plusieurs (« jeux vidéo » → « préférences et centres d'intérêt », « activités personnelles », « patrimoine et
+  possessions »), aucun quand aucun ne convient (un aspect technique d'un logiciel n'est pas une dimension d'une personne).
+Chaque nom à ranger dit s'il décrit une « personne », un « sujet » (un projet, un logiciel, un service, un lieu) ou « les
+deux » : un nom de sujet ne va sous une dimension de la base commune (celles d'une personne) que s'il parle vraiment de la vie
+d'une personne (« voix » d'un assistant ou « design » d'une interface ne sont ni la communication ni l'apparence de quelqu'un) ;
+il peut préciser un autre nom de sujet. Ne force aucun rattachement, n'invente aucun nom, ne rattache jamais un nom à
+lui-même. JSON seul :
+{"dimensions": {"<nom à ranger>": {"same_as": null, "parents": ["..."]}}}"""
+
+
+def _ask(names: dict[str, str], known: list[str], cls: str, chat=None) -> dict:
+    from . import llm, processing, understanding
+    text = json.dumps({"connus": known, "à ranger": names}, ensure_ascii=False)
+
+    def call():
+        route = {"poste": "memory_extraction"} if chat else understanding.routine_route()   # subscription only
+        out = (chat or llm.chat)([{"role": "system", "content": PROMPT}, {"role": "user", "content": text}], **route,
+                                 processor=PROCESSOR, privacy_class=cls, budget="recurring", purpose="dimensions attach",
+                                 response_format={"type": "json_object"}, max_tokens=8000, timeout=300)
+        raw = re.sub(r"^```(json)?|```$", "", (out.get("content") or "").strip())
+        return json.loads(raw).get("dimensions") or {}, out.get("model")
+    got, _ = processing.decide_once(PROCESSOR, VERSION, {"names": names, "known": known}, call, privacy_class=cls,
+                                    input_key="dimensions")
+    return got if isinstance(got, dict) else {}
+
+
+def attach(*, chat=None, limit: int | None = None) -> dict:
+    """Tie the free names not tied yet: their parents or the name they are another name of. Unknown or circular answers are
+    dropped (logged); a name with no fitting parent is a root of its own. quota.Waiting propagates (the key waits)."""
+    from . import privacy
+    done = dropped = 0
+    while True:
+        with connection() as conn:
+            g = graph(conn)
+            pending = [n for n, r in g.items() if r["attached_by"] is None][:BATCH]
+            if limit is not None:
+                pending = pending[:max(0, limit - done)]
+            if not pending:
+                break
+            cls = conn.execute(f"select array_agg(distinct cls) c from ({_NAMES}) x where lower(btrim(name)) = any(%s)",
+                               (pending,)).fetchone()["c"] or ["cloud_allowed"]
+            used = uses(conn)
+        known = sorted(n for n, r in g.items() if r["attached_by"] is not None and not r["same_as"])
+        answer = {norm(k): v for k, v in _ask({n: used.get(n, "personne") for n in pending}, known, privacy.strictest(*cls),
+                                              chat).items() if isinstance(v, dict)}
+        with connection() as conn:
+            g = graph(conn)
+            for n in pending:
+                a = answer.get(n) or {}
+                same = norm(a.get("same_as")) or None
+                if same and (same not in g or same == n or resolve(g, same) == n):
+                    log.info("dimension %r: same_as %r dropped (unknown or itself)", n, same)
+                    dropped, same = dropped + 1, None
+                parents = []
+                for p in a.get("parents") or [] if not same else []:
+                    p = norm(p)
+                    if p not in g or p == n or p in parents or n in ancestors(g, p) | {resolve(g, p)}:
+                        log.info("dimension %r: parent %r dropped (unknown, itself or a cycle)", n, p)
+                        dropped += 1
+                        continue
+                    parents.append(p)
+                conn.execute("""update views.dimension set same_as = %s, parents = %s, attached_by = 'model', attached_at = now()
+                                where name = %s and attached_by is null""", (same, parents, n))
+                g[n] = {**g[n], "same_as": same, "parents": parents, "attached_by": "model"}
+                done += 1
+        if limit is not None and done >= limit:
+            break
+    return {"attached": done, "dropped": dropped}
+
+
+# ── reading knowledge by dimension ─────────────────────────────────────────────────────────────────────────────────────
+def _entity(conn, entity: str | None) -> str | None:
+    if not entity:
+        return None
+    if entity == "owner":
+        return "owner"
+    if re.fullmatch(r"[0-9a-f-]{36}", entity):
+        return entity
+    from . import entities
+    return entities.resolve_person(entity) or entities.resolve_project(entity)
+
+
+def knowledge(name: str, *, entity: str | None = None, limit: int = 40) -> dict:
+    """The knowledge of a dimension and of everything that details it, each item once with every dimension it is attached
+    to. entity: 'owner', an id or a name (only what is about it). Cloud-safe classes only."""
+    from . import entities, privacy
+    readable = privacy.allowed_classes("cloud_allowed")
+    with connection() as conn:
+        g = graph(conn)
+        k = resolve(g, norm(name))
+        if k not in g:
+            close = sorted(n for n in g if norm(name) in n or n in norm(name))[:10]
+            return {"status": "unknown", "dimension": name, "close": close}
+        names = descendants(g, k)
+        ent = _entity(conn, entity)
+        if entity and not ent:
+            return {"status": "unknown_entity", "entity": entity}
+        owner = entities.owner_id(conn)
+        vfilter, vargs = "", []
+        if ent == "owner":
+            vfilter = " and (v.view_key like 'entity:owner%%' or %s = any(v.entity_ids))"
+            vargs = [owner]
+        elif ent:
+            vfilter = " and (v.view_key like %s or %s = any(v.entity_ids))"
+            vargs = [f"entity:{ent}%", ent]
+        by_item: dict[str, set] = {}
+        for r in conn.execute(f"""
+                with cur as (select distinct on (ve.view_key) ve.view_key, ve.source_refs
+                             from views.version ve join views.view v on v.view_key = ve.view_key and v.status = 'active'
+                             where ve.depth = 'overview' and ve.source_refs ? 'points' and v.privacy_class = any(%s){vfilter}
+                             order by ve.view_key, ve.version desc)
+                select coalesce(nullif(btrim(p->>'aspect'), ''), nullif(split_part(cur.view_key, '/', 2), '')) aspect,
+                       nullif(split_part(cur.view_key, '/', 2), '') facet, p->'items' items
+                from cur, jsonb_array_elements(cur.source_refs->'points') p""", (readable, *vargs)):
+            dims = {resolve(g, norm(x)) for x in (r["aspect"], r["facet"]) if x} & {resolve(g, n) for n in names}
+            for d in dims:
+                for i in r["items"] or []:
+                    by_item.setdefault(i, set()).add(d)
+        kinds = {resolve(g, n): g[n]["kinds"] for n in names if g[n]["kinds"]}
+        for d, pats in kinds.items():
+            efilter, eargs = "", []
+            if ent == "owner":
+                efilter = (" and (%s = any(subject_entity_ids) or (coalesce(cardinality(subject_entity_ids), 0) = 0"
+                           " and (epistemic = 'stated_owner' or derived_by like 'flows.%%')))")
+                eargs = [owner]
+            elif ent:
+                efilter, eargs = " and %s = any(subject_entity_ids)", [ent]
+            for r in conn.execute(f"""select item_id::text id from core.derived_items where generation = 'g1'
+                                      and status in ('derived', 'verified') and kind like any(%s) and privacy_class = any(%s){efilter}
+                                      order by coalesce(valid_from, created_at) desc limit %s""",
+                                  (pats, readable, *eargs, limit * 5)):
+                by_item.setdefault(r["id"], set()).add(d)
+        preds = {resolve(g, n): g[n]["predicates"] for n in names if g[n]["predicates"]}
+        for d, ps in preds.items():          # what the relations of these predicates cite (their evidence events)
+            subj = owner if ent == "owner" else ent
+            for r in conn.execute(f"""select d.item_id::text id from core.relationships r
+                                      join core.entities o on o.entity_id = r.object_id and o.entity_type = 'object'
+                                      join core.derived_items d on d.source_event_ids && r.source_event_ids
+                                        and (d.kind = 'doc_section' or r.object_id = any(d.subject_entity_ids))
+                                      where r.predicate = any(%s) and r.status = 'derived' and r.privacy_class = any(%s)
+                                        {"and r.subject_id = %s" if subj else ""}
+                                        and d.status in ('derived', 'verified') and d.privacy_class = any(%s)
+                                      order by r.valid_from desc nulls last limit %s""",
+                                  (ps, readable, *([subj] if subj else []), readable, limit * 5)):
+                by_item.setdefault(r["id"], set()).add(d)
+        rows = conn.execute("""select item_id::text id, kind, content, coalesce(valid_from, created_at) at, valid_to, status,
+                                      (attributes->'contested') = 'true'::jsonb contested
+                               from core.derived_items where item_id = any(%s::uuid[]) and status in ('derived', 'verified')
+                                 and privacy_class = any(%s)
+                               order by coalesce(valid_from, created_at) desc""", (list(by_item), readable)).fetchall()
+        groups: dict[str, list] = {}
+        for r in rows[:limit]:
+            dims = sorted(by_item[r["id"]], key=lambda d: -len(ancestors(g, d)))       # the most precise first
+            groups.setdefault(dims[0], []).append({
+                "id": r["id"], "kind": r["kind"], "at": r["at"].date().isoformat(), "text": (r["content"] or "")[:400],
+                **({"also": dims[1:]} if dims[1:] else {}),
+                **({"until": r["valid_to"].date().isoformat()} if r["valid_to"] and r["valid_to"] < datetime.now(timezone.utc) else {}),
+                **({"contested": True} if r["contested"] else {})})
+        return {"status": "ok", "dimension": k, "paths": paths(g, k), "entity": entity, "total": len(rows),
+                "shown": min(len(rows), limit),
+                "sub_dimensions": sorted(n for n in names if n != k and resolve(g, n) == n),
+                "groups": [{"dimension": d, "paths": paths(g, d), "items": its} for d, its in
+                           sorted(groups.items(), key=lambda x: -len(x[1]))]}
+
+
+def tree(*, root: str | None = None, max_depth: int = 6) -> list[str]:
+    """The hierarchy as indented lines (a dimension with several parents appears under each)."""
+    with connection() as conn:
+        g = graph(conn)
+    kids: dict[str, list] = {}
+    for n, r in g.items():
+        if r["same_as"]:
+            continue
+        for p in r["parents"] or []:
+            kids.setdefault(resolve(g, p), []).append(n)
+    roots = [resolve(g, norm(root))] if root else sorted(
+        (n for n, r in g.items() if not r["same_as"] and not r["parents"] and (r["origin"] == "base" or n in kids)),
+        key=lambda n: (g[n]["origin"] != "base", n))
+    aliases: dict[str, list] = {}
+    for n, r in g.items():
+        if r["same_as"]:
+            aliases.setdefault(resolve(g, n), []).append(n)
+    out = []
+
+    def walk(n, depth, trail):
+        al = f" (= {', '.join(sorted(aliases[n]))})" if aliases.get(n) else ""
+        out.append("  " * depth + n + al)
+        if depth < max_depth:
+            for c in sorted(kids.get(n, [])):
+                if c not in trail:
+                    walk(c, depth + 1, trail | {c})
+    for r in roots:
+        walk(r, 0, {r})
+    loose = sum(1 for n, r in g.items() if not r["same_as"] and not r["parents"] and r["origin"] == "free" and n not in kids)
+    pending = sum(1 for r in g.values() if r["attached_by"] is None)
+    out.append(f"({loose} dimensions libres sans parent ni enfant, {pending} pas encore rangées)")
+    return out
