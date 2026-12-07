@@ -1,0 +1,11 @@
+{
+ "base_sha": "681b4fb6d7e535878be35ccb1c7b12a68f5fbceb62e5ee82b8c9c4c3aa7f4065",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-07T04:12:57.504897+00:00",
+ "domain": "walter",
+ "kind": "patch",
+ "reason": "Adds a VM-specific diagnostic path to the existing memory-alert skill. The session distinguished a completed but slow health check (~83 s against a 60 s supervisor limit) from 20 s recall timeouts, then attributed ~81 s of a 97 s profiled run to two purge-ledger lookups over 48,114 targets. It also exposed two failed PostgreSQL role-discovery assumptions. No repair or recovery was verified. [session walter/vm/7bccb72b-b8b6-4dc7-a345-02405cafc688]",
+ "runtime": "learner",
+ "session_id": "walter/vm/7bccb72b-b8b6-4dc7-a345-02405cafc688",
+ "target": "walter-integration-verification"
+}
