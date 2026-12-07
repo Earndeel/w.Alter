@@ -428,7 +428,8 @@ def memory_correct(said: str, correction: str, target: str = "", kind: str = "co
 
 
 @mcp.tool()
-def memory_view(key: str = "", query: str = "", depth: str = "overview", max_tokens: int = 1500, at: str = "") -> str:
+def memory_view(key: str = "", query: str = "", depth: str = "overview", max_tokens: int = 1500, at: str = "",
+                dimension: str = "", entity: str = "") -> str:
     """Walter Memory's consolidated views (Memory V1), rebuilt from current knowledge and evidence: a subject of work
     (g1:subject:…), an episode (episode:…: hypotheses keep their status — candidate / probable / confirmed), a period
     (period:day:YYYY-MM-DD, period:week:YYYY-Www, period:month:YYYY-MM). Give `key` to read one at a depth: index
@@ -444,7 +445,15 @@ def memory_view(key: str = "", query: str = "", depth: str = "overview", max_tok
     commitments, possible follow-ups (nothing is created), contexts, measured rhythm, replaced information; a name
     shared by several people lists them, never merged). Key
     derived:<id> (a memory_search `typed_ref`) reads one knowledge item with its evidence. Give `query` instead to
-    find the views closest to some words. Cloud-safe: local-only views are never returned."""
+    find the views closest to some words. Give `dimension` (e.g. « santé », « préférences et centres d'intérêt », or
+    a sub-dimension) for the knowledge of that dimension and of everything that details it (any depth), each item once
+    with every dimension it belongs to, grouped by sub-dimension; `entity` = owner, an id or a name to keep only what is
+    about it; dimension="*" lists the hierarchy. Cloud-safe: local-only views are never returned."""
+    if dimension:
+        if dimension.strip() == "*":
+            return _walter_memory("dimensions", "tree", timeout=60)
+        return _walter_memory("dimensions", "show", dimension, *(["--entity", entity] if entity else []),
+                              "--limit", str(max(5, min(int(max_tokens) // 40, 120))), timeout=60)
     if key:
         d = depth if depth in ("index", "overview", "synthesis", "details", "sources", "state") else "overview"
         return _walter_memory("views", "read", key, "--depth", d, "--max-tokens", str(max(100, min(int(max_tokens), 8000))),
