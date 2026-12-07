@@ -308,7 +308,9 @@ def test_a_weekday_is_never_counted_more_often_than_the_weeks():
             c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, privacy_class, valid_from, attributes)
                          values ('session', 'séance', 'derived', 'flows.work_sessions', 'g1', 'cloud_allowed', %s, %s)""",
                       (at, json.dumps({"owner_messages": 1, "end": at.isoformat()})))
-        rows = [r["text"] for r in understanding._habits(c, "owner", ["cloud_allowed"]) if "jour de semaine" in r["text"]]
+        # every class readable: real local_only sessions of the same weekdays would otherwise hide them (07/12/2026)
+        rows = [r["text"] for r in understanding._habits(c, "owner", ["cloud_allowed", "redacted_cloud", "local_only"])
+                if "jour de semaine" in r["text"]]
     assert len(rows) == 7 and all("8 jours sur 8" in t for t in rows)
 
 
@@ -316,7 +318,8 @@ def test_a_count_takes_the_strictest_class_of_what_it_counts():
     with connection() as c:
         place = c.execute("insert into core.entities (entity_type, canonical_name, status) values ('place', %s, 'active') returning entity_id::text",
                           (f"Lieu {uuid.uuid4().hex[:6]}",)).fetchone()["entity_id"]
-        for d, cls in enumerate(("local_only", "redacted_cloud", "cloud_allowed", "cloud_allowed"), 1):
+        # 07/12/2026: 40 distinct days, so the test place ranks among the real top-12 places of eight weeks
+        for d, cls in ((d, ("local_only", "redacted_cloud", "cloud_allowed", "cloud_allowed")[d % 4]) for d in range(1, 41)):
             at = NOW - timedelta(days=d)
             c.execute("""insert into core.derived_items (kind, content, status, derived_by, generation, privacy_class, valid_from, attributes)
                          values ('visit', 'visite', 'derived', 'flows.visits', 'g1', %s, %s, %s)""",
