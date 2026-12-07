@@ -1167,17 +1167,29 @@ USES: dict[str, Use] = {
                    _selected(f"(status = 'contested' or attributes->>'act' in ('result', 'state', 'hypothesis') or kind = 'fact') "
                              f"and content ~ '{TROUBLE}' and coalesce(valid_from, created_at) > now() - interval '60 days'"), worth=12),
 }
+# 07/12/2026 (Monsieur, « Représentation des personnes ») : a common base for naming a person's aspects, never a closed
+# schema — dimensions emerge from the evidence, an empty one never appears, a very precise detail (a size, a dish, a
+# colour) is a point of its dimension. Shared by the routine understanding and the investigations (same constants).
+PERSON_DIMENSIONS = ("pour nommer l'aspect d'un point, une base commune sert de repère (ni obligatoire ni fermée) : identité, "
+                     "biographie et parcours, famille, entourage, géographie et mobilité, formation, profession, compétences, "
+                     "personnalité et comportements, fonctionnement cognitif, vie émotionnelle, valeurs et convictions, "
+                     "aspirations et motivations, préférences et centres d'intérêt, mode de vie et habitudes, santé, finances, "
+                     "patrimoine et possessions, communication, projets et engagements, caractéristiques physiques, apparence et "
+                     "style ; reprends ce nom quand il convient, une autre dimension naît si les preuves l'exigent, une dimension "
+                     "sans preuve n'apparaît jamais ; un détail très précis et utile (taille, pointure, couleur, plat, objet, "
+                     "marque…) est un point de sa dimension, avec sa source et sa date ; une mesure déclarée n'est pas une "
+                     "estimation visuelle")
 OWNER_QUESTION = ("qui est Monsieur lui-même, d'après tout ce qui est dit de lui : ce qui le constitue et le distingue, son parcours "
                   "et ses périodes, ce qui le fait agir (intentions, valeurs, contraintes) et ce qui en résulte, comment ces "
                   "dimensions dépendent les unes des autres, ce qui évolue ; les dimensions sont celles que les preuves portent, "
-                  "aucune n'est imposée")
+                  "aucune n'est imposée ; " + PERSON_DIMENSIONS)
 OWNER_TITLES = {"preference": "Ses préférences", "habit": "Ses habitudes", "behaviour": "Sa façon de travailler et de décider",
                 "objective": "Ses objectifs", "decision": "Ses décisions", "problem": "Les difficultés en cours"}
 OWNER_USES = tuple(u for u in USES if u not in ("entity", "relation", "bond"))
 PERSON_QUESTION = ("qui est {who} elle-même ou lui-même, d'après les preuves : sa vie, ses rôles, sa situation, ses projets, ce qui "
                    "compte pour elle ou lui, ses évolutions, ce qui est en attente de son côté, ce qui reste incertain ; PAS sa relation "
                    "avec Monsieur (origine, histoire, échanges, ce qui compte entre eux : c'est une compréhension à part) ; distingue ce "
-                   "que la personne déclare, ce qui est observé, ce que Monsieur en perçoit et ce que Walter en déduit")
+                   "que la personne déclare, ce qui est observé, ce que Monsieur en perçoit et ce que Walter en déduit ; " + PERSON_DIMENSIONS)
 BOND_QUESTION = ("la relation entre Monsieur et {who} — pas qui est cette personne (compréhension à part) : son origine, son histoire "
                  "et ses phases, les expériences partagées, les engagements pris de part et d'autre (tenus, en attente), les préférences "
                  "de communication observées, les intérêts et les projets communs, ses évolutions et ce qui reste incertain, ce qui "
@@ -1587,38 +1599,55 @@ _ROUTE: dict = {}
 
 
 def routine_route() -> dict:
-    """The routine understanding's model on its subscription only (06/12/2026, Monsieur: « Aucune route payante de secours »):
-    the Router's choice for the poste memory_extraction, called as an exact `model@provider` on its subscription route, so the
-    gateway never falls back on a paid route; within the background pace of [understanding] (the subscription's slack, never
-    development's or daily use's) and at most `per_hour` revisions an hour. Otherwise the key waits (quota.Waiting)."""
+    """The routine understanding's model on a subscription only (06/12/2026, Monsieur: « Aucune route payante de secours »):
+    the Router's choice for the poste memory_extraction, called as an exact `model@provider` on a subscription route, so the
+    gateway never falls back on a paid route; within each subscription's background pace and at most `per_hour` revisions an
+    hour. Otherwise the key waits (quota.Waiting).
+    07/12/2026 (Monsieur: « Exploite intelligemment Neon, Sol… Préserve les abonnements réservés »): the Router's own
+    subscription substitutes for that poste are tried in its order — ChatGPT (Sol) within [understanding] ceiling/margin,
+    then Google AI Pro (Neon, which daily use does not need) within [understanding.google] — so the queue no longer starves
+    while ChatGPT is ahead of its pace. Claude is never used here (n°1 is the engine's, n°2 the Builder's)."""
     import subprocess
     from . import organic, quota
-    cfg = {"subscription": "openai-plus", "ceiling": 70, "margin": 5, "per_hour": 12, **(organic.settings().get("understanding") or {})}
+    u = organic.settings().get("understanding") or {}
+    cfg = {"subscription": "openai-plus", "ceiling": 70, "margin": 5, "per_hour": 12, **{k: v for k, v in u.items() if not isinstance(v, dict)}}
+    subs = [("codex", {"subscription": cfg["subscription"], "ceiling": cfg["ceiling"], "margin": cfg["margin"]})]
+    g_cfg = {"subscription": "google-ai-pro", "ceiling": 85, "margin": -50, **(u.get("google") or {})}
+    if g_cfg.get("enabled", True):
+        subs.append(("antigravity", {k: g_cfg[k] for k in ("subscription", "ceiling", "margin")}))
     now = datetime.now(timezone.utc)
     if not _ROUTE or now.timestamp() - _ROUTE.get("t", 0) > 3600:
         try:
             d = json.loads(subprocess.run(["walter-router", "route", "memory_extraction"], capture_output=True, text=True,
                                           timeout=60).stdout)
-            sub = next((e for e in d.get("execution") or [] if e.get("access") == "subscription"), None)
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            d, sub = {}, None
+            d = {}
+        ex = {}
+        for e in d.get("execution") or []:
+            if e.get("access") == "subscription" and e.get("provider") not in ex:
+                ex[e["provider"]] = e
         _ROUTE.clear()
-        _ROUTE.update(t=now.timestamp(), model=f"{d['model_id']}@{sub['provider']}" if sub and d.get("model_id") else None,
-                      effort=(sub or {}).get("reasoning"))
-    if not _ROUTE.get("model"):
-        _ROUTE.clear()
-        raise quota.Waiting({"reason": "aucune route sur abonnement pour la compréhension courante", "until": (now + timedelta(hours=1)).isoformat()})
-    g = quota.background({"subscription": cfg["subscription"], "ceiling": cfg["ceiling"], "margin": cfg["margin"]})
-    if not g["ok"]:
-        raise quota.Waiting({"reason": g.get("reason") or "abonnement au-delà du rythme de fond",
-                             "until": (now + timedelta(minutes=30)).isoformat()})
+        _ROUTE.update(t=now.timestamp(), ex=ex, model_id=d.get("model_id"))
     with connection() as conn:
         n = conn.execute("""select count(*) n from system.model_calls where processor = %s and purpose like 'understand %%'
                             and at > now() - interval '1 hour'""", (PROCESSOR,)).fetchone()["n"]
     if n >= int(cfg["per_hour"]):
         raise quota.Waiting({"reason": f"{n} révisions dans l'heure (rythme borné : {cfg['per_hour']})",
                              "until": (now + timedelta(minutes=15)).isoformat()})
-    return {"model": _ROUTE["model"], **({"reasoning_effort": _ROUTE["effort"]} if _ROUTE.get("effort") else {})}
+    why = []
+    for provider, c in subs:
+        e = (_ROUTE.get("ex") or {}).get(provider)
+        if not e:
+            why.append(f"pas de route {provider} sur abonnement")
+            continue
+        g = quota.background(c)
+        if not g["ok"]:
+            why.append(g.get("reason") or f"{c['subscription']} au-delà de son rythme")
+            continue
+        model = f"{_ROUTE['model_id']}@{provider}" if provider == "codex" and _ROUTE.get("model_id") else f"{e['model']}@{provider}"
+        return {"model": model, **({"reasoning_effort": e["reasoning"]} if e.get("reasoning") else {})}
+    raise quota.Waiting({"reason": " ; ".join(why) or "aucune route sur abonnement pour la compréhension courante",
+                         "until": (now + timedelta(minutes=30)).isoformat()})
 
 
 def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: str = "recurring", tag: str | None = None,

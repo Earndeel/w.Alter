@@ -8,7 +8,9 @@
   audio     → transcript   Walter Router poste `stt` through the walter-llm gateway (llm.chat, input_audio part)
   document  → extract      local extraction, no model: pdftotext, plain text / markdown / html / calendar / vcard,
                            docx / odt (zip + XML); bounded to [media] max_text_chars
-  image     → ocr|caption  Walter Router poste `vision` (OFF by default: the owner fixes the catch-up budget first)
+  image     → ocr|caption  by album, in context, with the knowledge it shows (media_albums.py, 07/12/2026: triage
+                           without a model, one call per album on the ChatGPT subscription); `derive --force` keeps
+                           the single-image path (Router poste `vision`)
   video     → —            off (out of scope, SOCLE § 3)
 
 Read side: the text appears with its message at read time (events.attachments / compact / get_events(event_id) /
@@ -116,7 +118,8 @@ def route(conn, object_id: str, payload: dict) -> int:
     """A new object (memory.object, text = false) → its derivation key, when its kind is switched on."""
     if not object_id or not enabled(payload.get("kind")):
         return 0
-    processing.mark(conn, PROCESSOR, str(object_id), reason=payload.get("kind") or "object", settle=5, max_wait=60)
+    processing.mark(conn, PROCESSOR, str(object_id), reason=payload.get("kind") or "object",
+                    settle=120 if group(payload.get("kind")) == "image" else 5, max_wait=600)   # a burst of photos = one album
     return 1
 
 
@@ -247,6 +250,9 @@ def derive(object_id: str, *, force: bool = False, budget: str = "recurring", ch
     if not g or not enabled(row["kind"]):
         return {**out, "status": "disabled"}
     dkind = DERIVED_KIND[g]
+    if g == "image" and not force:       # 07/12/2026: images are read by album, in context, on the subscription
+        from . import media_albums
+        return media_albums.derive_live(row["id"])
     if g == "video":
         return {**out, "status": "disabled", "note": "video derivation is not implemented (SOCLE A5 scope)"}
 
@@ -424,6 +430,9 @@ def backfill(kind: str = "audio", *, limit: int | None = None, max_usd: float | 
 
 # ───────────────────────────── CLI (walter-memory media …) ─────────────────────────────
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["albums"]:            # walter-memory media albums plan|run (media_albums.py)
+        from . import media_albums
+        return media_albums.main(argv[1:])
     p = argparse.ArgumentParser(prog="walter-memory media", description="Raw Vault media derivation (A5)")
     sub = p.add_subparsers(dest="action", required=True)
     sub.add_parser("status", help="counts by kind: derived / empty / pending / failing (aggregates only)")

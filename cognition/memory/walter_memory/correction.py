@@ -214,10 +214,15 @@ def correct(said: str, correction: str, *, target: str | None = None, kind: str 
 LEARN_KINDS = ("fact", "preference", "commitment", "decision", "goal", "constraint")
 
 
-def learn(statement: str, proof: list[str], *, kind: str = "fact", caller: str = "walter", note: str = "") -> dict:
+def learn(statement: str, proof: list[str], *, kind: str = "fact", caller: str = "walter", note: str = "",
+          subjects: list[str] | None = None, acquisition: str | None = None, objects: list[str] | None = None) -> dict:
     """A durable fact found in an original → knowledge citing it. `proof` = event ids it was read in (at least one,
     existing, not retracted); `statement` = one sentence that stands alone (who, what, when). Agent-reported: never
-    presented as the owner's word."""
+    presented as the owner's word.
+    07/12/2026 (media assimilation, Monsieur: « Walter doit savoir … comment il le connaît »): `subjects` = the entities
+    the statement is about when the caller knows them better than « the senders of the proof » (a photo Monsieur
+    received may show something of HIS); `acquisition` = how it was acquired (« analyse multimodale »…), `objects` =
+    the Raw Vault objects read (the photo itself), both kept on the item beside its proof events."""
     statement = " ".join((statement or "").split())
     if len(statement) < 12:
         return {"status": "refused", "why": "une phrase autonome est nécessaire (qui, quoi, quand)"}
@@ -239,15 +244,18 @@ def learn(statement: str, proof: list[str], *, kind: str = "fact", caller: str =
             return {"status": "refused", "why": "preuve introuvable ou retirée", "missing": missing}
         at = max(r["occurred_at"] for r in rows)
         cls = privacy.strictest(*(r["privacy_class"] or "cloud_allowed" for r in rows))
-        subjects = sorted({r["actor"] for r in rows if r["actor"] and r["event_type"] != "message.sent"})
+        subjects = sorted(set(subjects)) if subjects is not None else \
+            sorted({r["actor"] for r in rows if r["actor"] and r["event_type"] != "message.sent"})
         key = f"learn:{hashlib.sha1(('|'.join(sorted(ids)) + '|' + statement).encode()).hexdigest()[:16]}"
         st = {"kind": kind, "act": kind, "stage": None, "by_owner": False, "text": statement,
               "epistemic_v": "agent_reported", "at": at}
         row = {"kind": kind, "content": statement, "status": "derived", "derived_by": knowledge.PROCESSOR,
                "processor_version": "learn-1", "model": None, "prompt_hash": None, "source_event_ids": sorted(found),
-               "source_refs": {"ref": key, "learned_by": caller},
+               "source_refs": {"ref": key, "learned_by": caller, **({"objects": sorted(map(str, objects))} if objects else {})},
                "attributes": {"act": kind, "pipeline": "agent-learn", "learned_by": caller, "epistemic": "agent_reported",
-                              **({"note": note[:300]} if note else {})},
+                              **({"note": note[:300]} if note else {}),
+                              **({"acquisition": acquisition} if acquisition else {}),
+                              **({"objects": sorted(map(str, objects))} if objects else {})},
                "valid_from": at, "confidence": 0.8, "privacy_class": cls, "generation": "g1",
                "epistemic": "agent_reported", "stage": None, "scope": "durable", "valid_to": None,
                "subject_entity_ids": subjects}
