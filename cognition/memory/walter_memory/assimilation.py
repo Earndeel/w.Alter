@@ -408,18 +408,25 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
         return {}
     out: dict[str, dict] = {}
     t0 = time.monotonic()
+    side = None
     try:
+        # 07/12/2026 (Monsieur: « Évite qu'un recalcul secondaire ou une seule catégorie de données monopolise toutes les
+        # ressources »): the understanding step waits on models, the others on the database — it no longer comes last
+        # in the tick (4 000 imported e-mails queued days and dependents that ate every tick: 0 understanding for 50
+        # min); its round starts with the tick, beside the deterministic steps, in Monsieur's order of priorities
+        if not organic.paused("understanding"):
+            from . import understanding
+            rows_u = understanding.ordered(processing.due("memory.understanding", now, limit=2000))
+            if rows_u:
+                side = threading.Thread(target=_understand_round, name="understand-round", daemon=True,
+                                        args=(rows_u, t0, t0, max_seconds,
+                                              out.setdefault("memory.understanding", {"keys": 0, "changed": 0, "errors": 0})))
+                side.start()
         for proc in ORDER:
-            if proc == "memory.understanding" and organic.paused("understanding"):
-                continue                      # keys stay queued, taken up when the stage is active again
-            rows = processing.due(proc, now)
-            if proc == "memory.understanding":      # Monsieur's order of priorities (06/12/2026), not the queue's dates
-                from . import understanding
-                rows = understanding.ordered(processing.due(proc, now, limit=2000))
-            tp = time.monotonic()
             if proc == "memory.understanding":
-                _understand_round(rows, t0, tp, max_seconds, out.setdefault(proc, {"keys": 0, "changed": 0, "errors": 0}))
-                continue
+                continue                      # its round runs beside the others (above)
+            rows = processing.due(proc, now)
+            tp = time.monotonic()
             for row in rows:
                 if time.monotonic() - t0 > max_seconds:
                     return out
@@ -445,6 +452,8 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
                 o["keys"] += 1
                 o["changed"] += c
     finally:
+        if side is not None:
+            side.join()                       # calls already started always finish and are recorded
         _lock.release()
     return out
 
