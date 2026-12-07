@@ -116,6 +116,15 @@ ceiling = 70
 margin = 5
 per_hour = 12
 
+[understanding.google]
+# 07/12/2026 (Monsieur: « Exploite intelligemment Neon, Sol… »): when ChatGPT is ahead of its pace, the routine takes the
+# Router's next subscription substitute for memory_extraction, Gemini on Google AI Pro (daily use does not need it), up to
+# `ceiling` % of its week and `margin` points ahead of the linear pace (negative = ahead allowed). enabled = false → ChatGPT only.
+enabled = true
+subscription = "google-ai-pro"
+ceiling = 85
+margin = -50
+
 [tranches]
 # The Builder (Opus 5.5 High, his Claude subscription) understands a slice once its shareable messages are read, from the
 # catch-up run, within investigate.capacity (account under its week's pace, five-hour window ≤ session_max, development
@@ -269,8 +278,15 @@ raw_local_sources = ["revolut"]
 # (Router poste `vision`, off until Monsieur fixes the catch-up budget); video → not derived (out of scope).
 audio = "on"
 document = "on"
-image = "off"
+# 07/12/2026 (Monsieur: « Je valide l'analyse des médias disponibles … sans attendre une nouvelle autorisation pour chaque
+# lot »): images ON, read by album in context (media_albums.py) on the ChatGPT subscription only (exact model@codex, never a
+# paid fallback), within the media pace below; noise (stickers, GIFs, icons, newsletter images) stays pending and accessible.
+image = "on"
 video = "off"
+subscription = "openai-plus"
+ceiling = 60          # never past this % of the week for media
+margin = -15          # may run up to 15 points ahead of the linear pace (a one-off read of a few million tokens)
+effort = "low"
 # above these sizes an object is recorded as derived with empty text, meta.media.reason = "too_large"
 max_audio_mb = 25
 max_document_mb = 50

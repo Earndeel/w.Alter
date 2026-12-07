@@ -64,6 +64,7 @@ ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "t
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
          "registry.qualify", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
                                                      # never delay the index, triage or flows
+SHARE = 0.6                               # at most this share of a tick for one step while later steps wait
 RECONCILE_S = 6 * 3600
 COMMITMENT_DAYS = 62
 
@@ -341,9 +342,12 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
             if proc == "memory.understanding":      # Monsieur's order of priorities (06/12/2026), not the queue's dates
                 from . import understanding
                 rows = understanding.ordered(processing.due(proc, now, limit=2000))
+            tp = time.monotonic()
             for row in rows:
                 if time.monotonic() - t0 > max_seconds:
                     return out
+                if time.monotonic() - tp > max_seconds * SHARE:   # a backlog of one step (e.g. 700 invalidated days)
+                    break                                       # never starves the later steps for hours (07/12/2026)
                 o = out.setdefault(proc, {"keys": 0, "changed": 0, "errors": 0})
                 try:
                     r = _run_one(proc, row)
