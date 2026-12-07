@@ -44,8 +44,8 @@ REL_BLOCKS = {"identity": ("identity",), "commitments": ("commitments", "follow_
               "recent": ("exchanges",), "projects": ("contexts",)}
 RECENT_MESSAGES = 10
 TITLES = {"recent": "Derniers échanges (verbatim, du plus ancien au plus récent)", "style": "Style d'écriture (mesuré)",
-          "analysis": "Analyse de Walter (interprétation sourcée, pas un fait)", "projects": "Projets impliquant l'entité",
-          "bond": "Compréhension de la relation avec Monsieur (interprétation sourcée, pas un fait)"}
+          "analysis": "Analyse de Walter (compréhension sourcée : chaque point dit s'il est fait, régularité, évolution, tension, interprétation ou hypothèse)", "projects": "Projets impliquant l'entité",
+          "bond": "Compréhension de la relation avec Monsieur (sourcée : chaque point dit sa nature)"}
 
 
 def _tokens(s: str) -> int:
@@ -150,7 +150,10 @@ def _discreet_gate(points: list[dict], ref: str | None) -> tuple[list[dict], int
     message itself touches that sphere (Monsieur 05/12/2026: understood always, shown only when relevant)."""
     if privacy.discreet(ref):
         return points, 0
-    keep = [p for p in points if not privacy.discreet(p.get("aspect"), p.get("text"), p.get("detail"))]
+    # a message that names the point's own dimension (« sa santé », « son divorce ») touches it (07/12/2026)
+    asked = set(re.findall(r"\w{5,}", (ref or "").lower()))
+    keep = [p for p in points if not privacy.discreet(p.get("aspect"), p.get("text"), p.get("detail"))
+            or asked & set(re.findall(r"\w{5,}", str(p.get("aspect") or "").lower()))]
     return keep, len(points) - len(keep)
 
 
