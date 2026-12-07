@@ -435,3 +435,39 @@ def test_the_retry_time_of_a_real_limit():
                                "session": {"used_percent": 100, "resets_at": s.isoformat()}}, now) == r
     assert quota._spent_until({"used_percent": 27, "resets_at": r.isoformat(),
                                "session": {"used_percent": 40, "resets_at": s.isoformat()}}, now) is None
+
+
+def test_items_sharing_a_timestamp_keep_one_order_so_a_period_is_not_rebuilt():
+    """2026-12-07, disk at 90 %: one extraction batch gives its items the same valid_from, and `order by at` alone let
+    PostgreSQL return them in any order — same inputs, another hash, the same lines reordered: a new version on every
+    tick (~80 000 a day). Ties are now ordered by id; the period built twice writes one version."""
+    day = DAY - timedelta(days=40)
+    t = at(9, day=day)
+    with connection() as conn:
+        ids = sorted(conn.execute("""insert into core.derived_items (kind, content, status, derived_by, source_refs,
+                                         valid_from, privacy_class, generation, epistemic, stage, scope)
+                                     select 'decision', 'Monsieur décide le point ' || g || ' ' || %s, 'derived',
+                                            'l3.extract', '{}'::jsonb, %s, 'cloud_allowed', 'g1', 'stated_owner',
+                                            'decided', 'durable'
+                                     from generate_series(1, 12) g returning item_id::text""",
+                                  (uuid.uuid4().hex[:6], t)).fetchall(), key=lambda r: r["item_id"])
+        ids = [r["item_id"] for r in ids]
+        start, end, key = periods.window("day", day)
+        got = [k["id"] for k in periods.inputs(conn, start, end, ["cloud_allowed"], local=False)["knowledge"]
+               if k["at"] == t]
+        conn.execute("set enable_indexscan = off")     # another plan must not change the order either
+        conn.execute("set enable_bitmapscan = off")
+        again = [k["id"] for k in periods.inputs(conn, start, end, ["cloud_allowed"], local=False)["knowledge"]
+                 if k["at"] == t]
+    try:
+        assert got == ids and again == ids
+        periods.build("day", day)
+        with connection() as conn:
+            n0 = conn.execute("select count(*) n from views.version where view_key = %s", (key,)).fetchone()["n"]
+        assert periods.build("day", day)["cloud"]["rebuilt"] is False
+        with connection() as conn:
+            assert conn.execute("select count(*) n from views.version where view_key = %s", (key,)).fetchone()["n"] == n0
+    finally:
+        with connection() as conn:
+            conn.execute("delete from views.evidence where ref_id = any(%s)", (ids,))
+            conn.execute("delete from core.derived_items where item_id = any(%s::uuid[])", (ids,))

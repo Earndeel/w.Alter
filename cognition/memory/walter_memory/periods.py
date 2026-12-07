@@ -61,6 +61,9 @@ def title_of(kind: str, start: datetime, end: datetime) -> str:
 
 
 def inputs(conn, start: datetime, end: datetime, allowed: list[str], *, local: bool = True) -> dict:
+    # Every list has a total order (2026-12-07): items extracted in one batch share their timestamp, and an order on it
+    # alone let PostgreSQL return them in any order, so the same inputs hashed differently and the same lines rendered
+    # reordered — each tick wrote a new version (~80 000 a day, views.version 1 GB, the root disk at 90 %).
     know = conn.execute("""select d.item_id::text id, d.kind, d.content, d.status, d.stage, d.scope, d.epistemic, d.valid_to,
                                   d.privacy_class, coalesce(d.valid_from, d.created_at) at,
                                   d.attributes->>'superseded_by' superseded_by, d.subject_entity_ids,
@@ -72,22 +75,23 @@ def inputs(conn, start: datetime, end: datetime, allowed: list[str], *, local: b
                              and d.kind = any(%s) and coalesce(d.valid_from, d.created_at) >= %s
                              and coalesce(d.valid_from, d.created_at) < %s and d.privacy_class = any(%s)
                              and d.status in ('derived', 'verified', 'superseded')
-                           order by at""", (allowed, list(TITLES), start, end, allowed)).fetchall()
+                           order by at, d.item_id""", (allowed, list(TITLES), start, end, allowed)).fetchall()
     obs = conn.execute("""select item_id::text id, kind, content, attributes, privacy_class, valid_from at
                           from core.derived_items where generation = 'g1' and status = 'derived'
                             and kind in ('work_session', 'appointment', 'visit', 'conversation')
                             and valid_from >= %s and valid_from < %s and privacy_class = any(%s)
-                          order by valid_from""", (start, end, allowed)).fetchall()
+                          order by valid_from, item_id""", (start, end, allowed)).fetchall()
     eps = conn.execute("""select v.view_key, v.title, v.epistemic, v.starts_at, v.privacy_class from views.view v
                           where v.kind = 'episode' and v.generation = 'g1' and v.status = 'active'
                             and v.starts_at >= %s and v.starts_at < %s and v.privacy_class = any(%s)
                             and (v.view_key like %s) = %s
-                          order by v.starts_at""", (start, end, allowed, "%:local", "local_only" in allowed)).fetchall()
+                          order by v.starts_at, v.view_key""", (start, end, allowed, "%:local", "local_only" in allowed)).fetchall()
     open_c = conn.execute("""select item_id::text id, content, coalesce(valid_from, created_at) at, privacy_class
                              from core.derived_items where generation = 'g1' and derived_by = 'l3.extract'
                                and kind = 'commitment' and status in ('derived','verified') and coalesce(stage,'open') = 'open'
                                and coalesce(valid_from, created_at) < %s and privacy_class = any(%s)
-                               and (valid_to is null or valid_to > %s)""", (end, allowed, end)).fetchall()
+                               and (valid_to is null or valid_to > %s)
+                             order by at, item_id""", (end, allowed, end)).fetchall()
     names = {}
     ids = {str(e) for k in know for e in k["subject_entity_ids"] or []}
     if ids:
