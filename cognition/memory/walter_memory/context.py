@@ -194,23 +194,25 @@ def people_cards(names, *, exclude=(), budget: int = 300) -> dict:
     return {"text": text, "matched": list(r["matched"].values()), "ambiguous": r["ambiguous"], "unknown": r["unknown"]}
 
 
-def _understanding_lines(entity_id: str, query: str = "", per_key: int = 1) -> list[str]:
-    """Walter's understanding of the person and of the relation (views entity:<id> and bond:<id>), first point of each (whole, never cut),
-    said as interpretation; the detail is one memory_view away (phase 2, 06/12/2026: « le contexte doit réellement
-    utiliser les compréhensions »). The intimate sphere stays held back unless the message touches it."""
+def _understanding_lines(entity_id: str, query: str = "", budget: int = 300) -> list[str]:
+    """Walter's understanding of the person and of the relation (views entity:<id> and bond:<id>) as Context serves it
+    (understanding.served_understanding): the points closest to the message first, as many as `budget` tokens hold,
+    each with its own qualification (fait, régularité, évolution, interprétation…) and its proofs, so a fact or a
+    measure is never presented as an interpretation; the rest is one memory_view away. 07/12/2026 (Monsieur, § 19:
+    « Pourquoi exactement un seul point ? » — the quantity follows the request and the depth, not a fixed number).
+    The intimate sphere stays held back unless the message touches it."""
     from . import understanding
     out = []
     try:
         with connection() as conn:
-            for key, title in ((f"entity:{entity_id}", "compréhension de Walter"), (f"bond:{entity_id}", "la relation selon Walter")):
-                u = understanding.current(conn, key)
-                if not u or not privacy.cloud_readable(u["cls"]):
-                    continue
-                pts, _ = understanding._discreet_gate(u["points"], query)
-                pts = [p for p in pts if p.get("text")][:per_key]
-                if pts:
-                    out.append(f"  {title} (interprétation sourcée du {u['at']:%d/%m/%Y}, pas un fait ; memory_view({key})) : "
-                               + " ; ".join(p["text"] for p in pts))
+            for key, share in ((f"entity:{entity_id}", 0.6), (f"bond:{entity_id}", 0.4)):
+                # a question about the relation itself touches the relation's intimate points (its own sphere)
+                gate = "relation affective" if key.startswith("bond:") and re.search(
+                    r"\b(relation|lien|couple|entre nous|nous deux|on en est)\b", query.lower()) else None
+                s = understanding.served_understanding(conn, key, query, int(budget * share), changes=False, gate=gate)
+                if s and s.get("text"):
+                    out += ["  " + l for l in s["text"].splitlines() if l.strip()]
+                    out.append(f"  (la suite et les preuves : memory_view({key}))")
     except Exception:  # noqa: BLE001 — the card never fails for its understanding
         return []
     return out
@@ -933,10 +935,15 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     if b["people"] > 0:
         t = time.perf_counter()
         in_state = (sections.get("state") and state_key or "").removeprefix("person:")
-        lines = [l for eid in named for l in ((_card_lines(eid) if eid != in_state   # the relation already says it
-                                               else _thread_lines(social.person_card(eid, "cloud_allowed")["conversations"]))
-                                              + _understanding_lines(eid, query))]
-        text, used = _clip(lines, b["people"])
+        # LOD (07/12/2026, Monsieur § 19): the understanding's share follows the request — one person named = the message
+        # is about her, three times the section's budget of points chosen by the message; several = shared; the card
+        # keeps its own budget per person; three people at most at that depth
+        who = named[:3]
+        deep = int(b["people"] * 3 / max(1, len(who)))
+        lines = [l for eid in who for l in ((_card_lines(eid) if eid != in_state   # the relation already says it
+                                             else _thread_lines(social.person_card(eid, "cloud_allowed")["conversations"]))
+                                            + _understanding_lines(eid, query, deep))]
+        text, used = _clip(lines, (2 * b["people"] + deep) * max(1, len(who)))   # the card measures ~1-2× the section budget
         if text:
             sections["people"] = text
         trace["sections"]["people"] = {"tokens": used, "ms": round((time.perf_counter() - t) * 1000)}
