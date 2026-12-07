@@ -114,7 +114,9 @@ answered = les Q auxquelles une preuve répond ; open_questions = les questions 
 reste ouverte : closed_questions = les Q reformulées, fusionnées (into = la question qui la remplace), résolues par une preuve,
 devenues sans objet (obsolète) ou sans valeur (close), chacune avec why ;
 gaps = ce qui reste à assimiler ou à vérifier dans les données ; links = les liens entre entités que les preuves établissent ;
-method = en quelques phrases, ce que tu as exploré et croisé."""
+method = en quelques phrases, ce que tu as exploré et croisé.
+Chaque élément d'un point (un trait de style, un goût, une date, une durée) doit avoir dans refs au moins une preuve qui le
+montre : la vérification ne lit que les preuves citées et retire ce qu'elles ne montrent pas."""
 
 _REF = {"type": "array", "items": {"type": "string"}}
 SCHEMA = {
