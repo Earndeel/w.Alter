@@ -110,11 +110,12 @@ margin = -20            # Google AI Pro serves neither development nor daily use
 # The routine revision (« actualiser simplement », 06/12/2026, Monsieur: « Aucune route payante de secours », « sur la marge
 # de l'abonnement ChatGPT après votre premier reset ») — the Router's model for memory_extraction on its subscription route
 # only (understanding.routine_route), while the subscription's week is under its linear pace minus `margin` and under
-# `ceiling` %, at most `per_hour` revisions an hour; otherwise the key waits. Order: understanding.ordered.
+# `ceiling` %; otherwise the key waits. Order: understanding.ordered. 07/12/2026 (Monsieur: « Ne remplace pas simplement un
+# plafond arbitraire par un autre »): no hourly count any more (per_hour retired); several keys run side by side as the
+# provider, the VM and the database allow (understanding.pace, adaptive), never two about the same entity.
 subscription = "openai-plus"
 ceiling = 70
 margin = 5
-per_hour = 12
 
 [understanding.google]
 # 07/12/2026 (Monsieur: « Exploite intelligemment Neon, Sol… »): when ChatGPT is ahead of its pace, the routine takes the

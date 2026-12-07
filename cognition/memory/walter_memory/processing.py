@@ -74,6 +74,14 @@ def done(row: dict) -> bool:
     return bool(r)
 
 
+def settled(processor: str, key: str, since) -> bool:
+    """A key whose work another key's call already did (07/12/2026: a person read with her relation): removed unless it
+    was marked again after `since` (then what arrived since stays due)."""
+    with connection() as conn:
+        return bool(conn.execute("""delete from processing.queue where processor = %s and key = %s and updated_at <= %s
+                                    returning 1""", (processor, key, since)).fetchone())
+
+
 def failed(row: dict, err: Exception) -> None:
     n = row["attempts"] + 1
     wait = BACKOFF_S[min(n, len(BACKOFF_S)) - 1]

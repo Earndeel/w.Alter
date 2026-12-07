@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import privacy
+from . import acquisition, privacy
 from .db import connection
 
 log = logging.getLogger(__name__)
@@ -692,7 +692,7 @@ POINT_KINDS = ("fait", "régularité", "évolution", "interprétation", "tension
 POINT_NATURES = ("fait de vie", "préférence", "intention", "décision", "engagement", "consigne", "valeur", "capacité", "émotion",
                  "habitude", "relation", "état", "opinion")
 PROVENANCES = ("dit par Monsieur", "dit par un tiers", "observé", "mesuré", "rapporté par un agent", "interprété par Walter",
-               "déduit par Walter")   # 06/12 phase 2: a deduction (a year from an age) is neither said nor interpreted
+               "déduit par Walter") + acquisition.MODES   # 07/12/2026: the common modes (acquisition.py); the older words stay readable   # 06/12 phase 2: a deduction (a year from an age) is neither said nor interpreted
 _SAID = {"stated_owner": "dit par Monsieur", "stated_third_party": "dit par un tiers", "observed": "observé",
          "agent_reported": "rapporté par un agent", "inferred": "interprété par Walter"}
 _MEASURED = ("flows.", "finances", "visits", "gps", "social.")
@@ -706,20 +706,25 @@ def point_meta(conn, points: list[dict]) -> None:
     """Nature and provenance of points that do not carry them yet, read from their own knowledge (no model). The nature is
     the act most of its proofs share (half at least, or none is said); the provenances are every kind of source it rests on."""
     from collections import Counter
-    need = [p for p in points if p.get("items") and (p.get("nature") not in POINT_NATURES or not p.get("provenance"))]
+    need = [p for p in points if p.get("items")]       # support is read again each time: a proof may have been contested since
     ids = sorted({i for p in need for i in p["items"]})
     if not ids:
         return
     rows = {r["id"]: r for r in conn.execute(
-        """select item_id::text id, epistemic, kind, attributes->>'act' act, derived_by from core.derived_items
-           where item_id = any(%s::uuid[])""", (ids,))}
+        """select d.item_id::text id, d.epistemic, d.kind, d.attributes->>'act' act, d.derived_by, d.attributes,
+                  d.subject_entity_ids::text[] subjects, e.source, d.status, d.source_event_ids[1]::text ev,
+                  coalesce(d.attributes->>'speaker_id', d.epistemic, e.source) voice
+           from core.derived_items d left join core.events e on e.event_id = d.source_event_ids[1]
+           where d.item_id = any(%s::uuid[])""", (ids,))}
+    owner = _owner_id(conn)
     for p in need:
         rs = [rows[i] for i in p["items"] if i in rows]
         if not rs:
             continue
+        p["support"] = support(p, rs)
         if not p.get("provenance"):
-            said = Counter("mesuré" if str(r["derived_by"] or "").startswith(_MEASURED) else _SAID.get(r["epistemic"] or "")
-                           for r in rs)
+            said = Counter(acquisition.mode(epistemic=r["epistemic"], derived_by=r["derived_by"], attributes=r["attributes"],
+                                            subjects=r["subjects"], source=r["source"], owner=owner) for r in rs)
             said.pop(None, None)
             if said:
                 p["provenance"] = [k for k, _ in said.most_common()]
@@ -734,10 +739,29 @@ def point_meta(conn, points: list[dict]) -> None:
                     p["meta_from"] = "connaissances"
 
 
+def support(p: dict, rs: list[dict]) -> str:
+    """How the point's evidence holds, in words (07/12/2026, Monsieur: « directes, indirectes, indépendantes, convergentes,
+    contradictoires ou insuffisantes » — no score): read from its own knowledge, never asked to a model.
+    contradictoire: a proof is contested, or the point is a tension; insuffisante: clues only; convergente: at least two
+    independent voices (different speakers or sources, different messages); directe: the person concerned or a measure
+    says it; else indirecte (one voice, reported)."""
+    if p.get("kind") == "tension" or any(r["status"] == "contested" for r in rs):
+        return "contradictoire"
+    if p.get("clues_only"):
+        return "insuffisante"
+    voices = {r["voice"] for r in rs if r["voice"]}
+    if len(voices) >= 2 and len({r["ev"] for r in rs}) >= 2:
+        return "convergente"
+    modes = {acquisition.mode(epistemic=r["epistemic"], derived_by=r["derived_by"], attributes=r["attributes"],
+                              subjects=r["subjects"], source=r["source"]) for r in rs}
+    return "directe" if modes & {"déclaration directe", "mesure", "observation", "document", "analyse multimodale"} else "indirecte"
+
+
 def meta_said(p: dict) -> str:
     """« fait · préférence · dit par Monsieur » — qualification, nature, provenance, each when known."""
     return " · ".join(x for x in (p.get("kind"), p.get("nature") if p.get("nature") != p.get("kind") else None,
-                                  ", ".join(p.get("provenance") or [])[:80] or None) if x)
+                                  ", ".join(p.get("provenance") or [])[:80] or None,
+                                  f"preuves {p['support']}" if p.get("support") else None) if x)
 # A connection a point makes (Builder investigations, owner 04/12/2026: « distingue les relations factuelles, les associations,
 # les régularités, les interprétations et les hypothèses causales » ; a link says why it exists, what it explains, how well
 # founded it is, and rests on its own proofs — « une connexion ne doit pas être créée parce qu'elle paraît séduisante »).
@@ -801,7 +825,7 @@ def _rows(conn, where: str, args: dict, limit: int, readable: list[str], *, vari
                coalesce(source_event_ids, '{{}}')::text[] ev, coalesce(subject_entity_ids[1]::text, '') ent,
                coalesce(attributes->>'domain', attributes->>'reach', kind) dom, md5(lower(regexp_replace(content, '\\W+', ' ', 'g'))) words
         from core.derived_items where generation = any(%(gens)s) and status in ('derived', 'verified', 'contested')
-          and (valid_to is null or valid_to > now()) and kind not in ('summary', 'understanding')
+          and ({HISTORY}) and kind not in ('summary', 'understanding')
           and privacy_class = any(%(cls)s) and {where}
         order by at desc, item_id limit {SCAN}""", {**args, "cls": readable, "gens": list(GENERATIONS)}).fetchall()
     groups: dict[str, list] = {}
@@ -816,13 +840,23 @@ def _rows(conn, where: str, args: dict, limit: int, readable: list[str], *, vari
     chosen = heads if len(heads) <= limit else _spread(heads, limit, varied)
     twins = {m[0]["id"]: [x["id"] for x in m[1:]] for m in groups.values()}
     rows = conn.execute("""select item_id::text id, kind, content, stage, epistemic, attributes, privacy_class cls, created_at seen,
-                                  coalesce(valid_from, created_at) at, source_event_ids::text[] ev, subject_entity_ids::text[] ents
+                                  coalesce(valid_from, created_at) at, source_event_ids::text[] ev, subject_entity_ids::text[] ents,
+                                  derived_by, valid_to
                            from core.derived_items where item_id = any(%s::uuid[])""", ([c["id"] for c in chosen],)).fetchall()
     out, now = [], datetime.now(timezone.utc)
     for r in sorted(rows, key=lambda r: r["at"], reverse=True):
         a = r["attributes"] or {}
         decisive = r["epistemic"] == "stated_owner" or a.get("act") in ("decision", "commitment", "instruction")
         who = label(r["epistemic"], a, r["stage"]) or "source non précisée"
+        how = acquisition.mode(epistemic=r["epistemic"], derived_by=r["derived_by"], attributes=a, subjects=r["ents"])
+        if how == "déclaration directe" and r["epistemic"] == "stated_third_party":     # the person speaks of herself
+            who = who.replace("dit par un tiers", "dit par la personne concernée")
+        elif how in ("analyse multimodale", "document", "recherche publique", "mesure"):  # 07/12/2026: how it was acquired
+            who = how if who == "source non précisée" else f"{who}, {how}"
+        if a.get("precision") and a["precision"] != "exacte":
+            who += f", valeur {a['precision']}"
+        if r["valid_to"] and r["valid_to"] <= now:         # historically true, not false (07/12/2026)
+            who += f", vrai jusqu'au {r['valid_to']:%d/%m/%Y}"
         if who.startswith("proposé par Walter") and now - r["at"] > STALE_PROPOSAL:
             who += f", sans suite depuis le {r['at']:%d/%m/%Y}"
         same = twins.get(r["id"]) or []
@@ -830,6 +864,13 @@ def _rows(conn, where: str, args: dict, limit: int, readable: list[str], *, vari
                     "who": who, "text": r["content"], "events": r["ev"] or [], "more": same, "same": len(same),
                     "ents": r["ents"] or [], "epistemic": r["epistemic"], "w": 2 if decisive else 1})
     return out
+
+
+# 07/12/2026 (Monsieur: « Une connaissance historiquement exacte mais devenue périmée ne doit pas être traitée comme une
+# connaissance fausse »): what was true until a date stays evidence of the past (its line says until when); only the task
+# states of a finished work thread — expired for that reason — stay out
+HISTORY = ("valid_to is null or valid_to > now() or coalesce(attributes->>'expired_reason', '') <> 'travail terminé (fil inactif)' "
+           "or coalesce(attributes->>'act', kind) in ('fact', 'state', 'result', 'experience', 'preference')")
 
 
 def _spread(heads: list, limit: int, varied: bool) -> list:
@@ -1196,6 +1237,14 @@ BOND_QUESTION = ("la relation entre Monsieur et {who} — pas qui est cette pers
                  "aide à préparer le prochain échange ; l'ancienneté, la fréquence des échanges et l'importance de la relation sont "
                  "trois choses différentes ; distingue les déclarations, les observations, les perceptions de Monsieur et les "
                  "interprétations de Walter")
+PAIR_QUESTION = ("deux compréhensions en une seule lecture des mêmes preuves, chaque point portant \"about\" : "
+                 "« personne » = qui est {who} elle-même ou lui-même : sa vie, ses rôles, sa situation, ses projets, ce qui compte pour "
+                 "elle ou lui, ses évolutions, ce qui reste incertain ; « relation » = la relation entre Monsieur et {who} : son origine, "
+                 "son histoire et ses phases, les expériences partagées, les engagements de part et d'autre (tenus, en attente), les "
+                 "préférences de communication observées, les intérêts et projets communs, ce qui aide à préparer le prochain échange ; "
+                 "l'ancienneté, la fréquence des échanges et l'importance de la relation sont trois choses différentes. Un point va dans "
+                 "l'une ou l'autre, jamais dans les deux ; les P… et Q… sont ceux de la compréhension de la personne. Distingue ce que la "
+                 "personne déclare, ce qui est observé, ce que Monsieur en perçoit et ce que Walter en déduit ; " + PERSON_DIMENSIONS)
 # 06/12/2026 (Monsieur: « ne plus faire de compréhension cognitive de routine sur les composants internes de W.Alter »): their
 # reference is their documentation; their knowledge stays searchable, no understanding is marked for them
 NO_ROUTINE = ("component", "agent")
@@ -1596,6 +1645,62 @@ def ordered(rows: list[dict]) -> list[dict]:
 
 
 _ROUTE: dict = {}
+_PACE: dict = {"width": 2}
+RATE_LIMIT = re.compile(r"(?i)\b429\b|rate.?limit|quota|resource.?exhausted|too many requests|overloaded|\b529\b|\b503\b")
+
+
+def pace() -> dict:
+    """How many routine understandings may run side by side now (07/12/2026, Monsieur: « Ne remplace pas simplement un
+    plafond arbitraire par un autre » — the pace follows the real constraints, not a count per hour):
+      - the subscriptions' week and short window: routine_route checks them before every call (quota.background), so the
+        historical stock goes as fast as the subscription allows and waits when it does not — never a paid fallback;
+      - the provider: a refusal for rate or capacity in the last 10 minutes → nothing new until it passes; any other error
+        or a latency twice the usual one → half the width; a clean, normal batch → one more (additive increase,
+        multiplicative decrease, so the width settles where the provider answers well);
+      - the VM: under load (load average per core ≥ 0.9) one at a time, ≥ 1.5 none — the engine and the live doors first;
+      - the database: never more than the connection pool can serve beside the other steps.
+    Write conflicts are not a width question: two keys about the same entity never run together (lanes())."""
+    import os
+    from .db import pool
+    with connection() as conn:
+        r = conn.execute("""select count(*) filter (where status = 'error' and at > now() - interval '20 minutes') errors,
+                                   max(at) filter (where status = 'error') last_error_at,
+                                   max(error) filter (where status = 'error' and at > now() - interval '10 minutes') last_error,
+                                   percentile_cont(0.5) within group (order by latency_ms) filter (where status = 'ok'
+                                       and at > now() - interval '3 days') usual,
+                                   avg(latency_ms) filter (where status = 'ok' and at > now() - interval '15 minutes') recent
+                            from system.model_calls where processor = %s""", (PROCESSOR,)).fetchone()
+    load = os.getloadavg()[0] / (os.cpu_count() or 1)
+    w = int(_PACE.get("width", 2))
+    if r["last_error"] and RATE_LIMIT.search(r["last_error"]):
+        return {"width": 0, "why": "le fournisseur limite le débit (refus récent)", "load": round(load, 2)}
+    if r["errors"]:
+        w = max(1, w // 2)
+    elif r["usual"] and r["recent"] and r["recent"] > 2 * r["usual"]:
+        w = max(1, w // 2)
+    elif _PACE.get("clean"):
+        w += 1
+    w = min(w, max(1, pool().max_size - 3))
+    _PACE.update(width=w, clean=False)
+    if load >= 1.5:
+        return {"width": 0, "why": f"VM chargée ({load:.2f} par cœur)", "load": round(load, 2)}
+    if load >= 0.9:
+        return {"width": 1, "why": f"VM chargée ({load:.2f} par cœur)", "load": round(load, 2)}
+    return {"width": w, "why": "rythme du fournisseur", "load": round(load, 2),
+            "usual_s": round((r["usual"] or 0) / 1000), "recent_s": round((r["recent"] or 0) / 1000)}
+
+
+def paced(ok: bool) -> None:
+    """The outcome of the calls of one round, for the next pace() (clean = every call answered normally)."""
+    _PACE["clean"] = bool(ok)
+
+
+def lanes(key: str) -> set[str]:
+    """The entities a key writes about: two keys sharing one are never understood at the same time (same person's view,
+    facets, bond, a relation with them)."""
+    use_name, target = split(merged_key(key))
+    base, _aspect = facet(target)
+    return set(base.split("+"))
 
 
 def routine_route() -> dict:
@@ -1628,13 +1733,7 @@ def routine_route() -> dict:
                 ex[e["provider"]] = e
         _ROUTE.clear()
         _ROUTE.update(t=now.timestamp(), ex=ex, model_id=d.get("model_id"))
-    with connection() as conn:
-        n = conn.execute("""select count(*) n from system.model_calls where processor = %s and purpose like 'understand %%'
-                            and at > now() - interval '1 hour'""", (PROCESSOR,)).fetchone()["n"]
-    if n >= int(cfg["per_hour"]):
-        raise quota.Waiting({"reason": f"{n} révisions dans l'heure (rythme borné : {cfg['per_hour']})",
-                             "until": (now + timedelta(minutes=15)).isoformat()})
-    why = []
+    why = []                 # the pace is the subscriptions' (below) and the provider's (pace()), no hourly count
     for provider, c in subs:
         e = (_ROUTE.get("ex") or {}).get(provider)
         if not e:
@@ -1668,6 +1767,8 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
             if not force and any(r["status"] != "active" for r in rows):
                 return {"status": "latent"}
         etype = rows[0]["entity_type"] if base != "owner" and "+" not in base else None
+        if use_name == "bond" and etype != "person":     # a relation is with a person (07/12/2026: business accounts retyped)
+            return {"status": "latent", "why": f"pas une personne ({etype})"}
         title = (f"Monsieur ↔ {_name(conn, base)}" if use_name == "bond" else _name(conn, base)) + (f" — {aspect}" if aspect else "")
         prev = current(conn, key)
         ev, gone = _gather(conn, use, target, prev)
@@ -1675,6 +1776,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
     s = significance(use, ev, prev, gone)
     solid = int(sum(1 if r["ref"] == "derived" else r["w"] for r in ev if not r.get("clue")))
     investigated = bool(prev and prev.get("investigated"))
+    pair = _pair(key, use_name, etype, aspect, base, investigated, ev) if not dry_run else None
     course = None
     if not force and not dry_run:
         from . import investigate
@@ -1711,6 +1813,8 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
         return {"status": "to_builder", "consider": c.get("status"), **s}
     if rewrite and investigated:    # a Builder investigation is never rewritten by a routine call: revised point by point,
         rewrite = False             # and whether it deserves a new investigation is weighed (investigate.consider)
+    if pair:
+        ev = pair["ev"]
     refs, text = _render(use, title, ev, prev, ents, rewrite)
     cls = privacy.strictest("cloud_allowed", *(r["cls"] for r in ev))
     if dry_run:
@@ -1733,6 +1837,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
         question = FACET_QUESTION.format(aspect=aspect, who=_name_of(base)) if aspect else \
             OWNER_QUESTION if use_name == "entity" and target == "owner" else \
             BOND_QUESTION.format(who=_name_of(base)) if use_name == "bond" else \
+            PAIR_QUESTION.format(who=_name_of(base)) if pair else \
             PERSON_QUESTION.format(who=_name_of(base)) if use_name == "entity" and etype == "person" else use.question
         system = PROMPT.format(question=question, room=_room(ev), more_form=MORE_FORM if more else "",
                                more_rule=MORE_RULE if more else "", links_form=LINKS_FORM if ents else "", links_rule=LINKS_RULE if ents else "")
@@ -1740,7 +1845,8 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
         def call():
             route = {"poste": "memory_extraction"} if chat else routine_route()   # never a paid fallback (06/12/2026)
             out = (chat or llm.chat)([{"role": "system", "content": system}, {"role": "user", "content": text}], **route,
-                                     processor=PROCESSOR, privacy_class=cls, budget=budget, purpose=f"understand {use_name}",
+                                     processor=PROCESSOR, privacy_class=cls, budget=budget,
+                                     purpose=f"understand {use_name}" + ("+bond" if pair else ""),
                                      response_format={"type": "json_object"}, max_tokens=9000, timeout=400)
             raw = re.sub(r"^```(json)?|```$", "", (out.get("content") or "").strip())
             return {"answer": json.loads(raw), "model": out.get("model")}, out.get("model")
@@ -1762,9 +1868,19 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
             got, reused, data = ask(False)
     except (ValueError, TypeError) as e:
         return {"status": "unreadable", "why": str(e)[:120]}
+    bond = None
+    if pair:        # the relation's points → its own understanding (first version), the rest → the person's
+        rel = [p for p in data.get("points") or [] if isinstance(p, dict) and str(p.get("about") or "").startswith("relation")]
+        data = {**data, "points": [p for p in data.get("points") or [] if not any(p is r for r in rel)]}
+        bpoints, _g, bdropped = _checked(USES["bond"], {"points": [{**p, "from": None} for p in rel]}, refs, None)
+        if bpoints:
+            bond = _store(pair["key"], USES["bond"], f"Monsieur ↔ {_name_of(base)}", target, bpoints, [], {}, refs, ev, cls,
+                          got.get("model"), None, seen, tag, [], False)
+            processing.settled(PROCESSOR, pair["key"], pair["started"])
+        bond = {"status": (bond or {}).get("status") or "no_points", "points": len(bpoints), "dropped": bdropped}
     points, given_up, dropped = _checked(use, data, refs, prev, rewrite)
     if not points:
-        return {"status": "no_points", "dropped": dropped, **s}
+        return {"status": "no_points", "dropped": dropped, **({"bond": bond} if bond else {}), **s}
     if investigated:
         try:
             from . import investigate
@@ -1773,7 +1889,30 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
             pass
     return _store(key, use, title, target, points, given_up, data, refs, ev, cls, got.get("model"), prev, seen, tag,
                   _entity_links(data, refs, ents) if use.links else [], rewrite) | {"rewrite": rewrite, "dropped": dropped, "reused": reused,
+                                                                                    **({"bond": bond} if bond else {}),
                                                                                     "asked_more": len(extra), **s}
+
+
+def _pair(key: str, use_name: str, etype: str | None, aspect: str | None, base: str, investigated: bool, ev: list[dict]) -> dict | None:
+    """A person and Monsieur's relation with her read in ONE call (07/12/2026, Monsieur: « la mutualisation de la
+    compréhension d'une personne et de ma relation avec elle … lorsque les preuves se recoupent, un même appel peut enrichir
+    plusieurs compréhensions »), the way a deep reading already does (investigate.store_pair): when the relation has no
+    understanding yet, its evidence (measured exchanges, messages, what bears on the bond) is added to the person's, and the
+    points come back split by `about`. The relation then has its first version; its later revisions follow its own course.
+    Not for a relation already understood (its own numbering would be mixed with the person's), nor too thin a relation
+    (fewer proofs than a relation's first understanding needs: it waits for its own), nor a Builder's reading."""
+    if use_name != "entity" or etype != "person" or aspect or base == "owner" or "+" in base or investigated:
+        return None
+    bkey = f"bond:{base}"
+    with connection() as conn:
+        if current(conn, bkey):
+            return None
+        bev, _gone = _gather(conn, USES["bond"], base, None)
+    seen = {(r["ref"], r["id"]) for r in ev}
+    more = [r for r in bev if (r["ref"], r["id"]) not in seen]
+    if int(sum(1 if r["ref"] == "derived" else r["w"] for r in bev if not r.get("clue"))) < USES["bond"].first:
+        return None
+    return {"key": bkey, "ev": ev + more, "started": datetime.now(timezone.utc), "added": len(more)}
 
 
 def _others(conn, ev: list[dict], target: str) -> list[dict]:
