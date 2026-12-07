@@ -471,3 +471,25 @@ def test_items_sharing_a_timestamp_keep_one_order_so_a_period_is_not_rebuilt():
         with connection() as conn:
             conn.execute("delete from views.evidence where ref_id = any(%s)", (ids,))
             conn.execute("delete from core.derived_items where item_id = any(%s::uuid[])", (ids,))
+
+
+def test_fresh_voice_notes_pass_before_the_historical_media_stock():
+    """07/12/2026: a voice note that just arrived is never transcribed after hundreds of historical documents."""
+    import hashlib
+    from walter_memory import assimilation
+    from walter_memory.db import connection
+    ids = []
+    with connection() as conn:
+        for kind, age in (("document", 400), ("image", 300), ("audio", 0), ("image", 0), ("audio", 500)):
+            sha = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+            ids.append(conn.execute("""insert into core.objects (sha256, size_bytes, mime, kind, storage_key, original_name, source,
+                                         privacy_class, captured_at) values (%s, 1, 'x/y', %s, %s, 'f', 'pytest', 'cloud_allowed',
+                                         now() - make_interval(days => %s)) returning id::text""", (sha, kind, f"t/{sha}", age)).fetchone()["id"])
+    try:
+        rows = [{"key": i} for i in ids]
+        order = [r["key"] for r in assimilation._media_first(rows)]
+        assert order[0] == ids[2] and order[1] == ids[3]          # fresh voice note, then what else just arrived
+        assert order[2:] == [ids[4], ids[0], ids[1]]               # then the old stock, voice notes first
+    finally:
+        with connection() as conn:
+            conn.execute("delete from core.objects where id = any(%s::uuid[])", (ids,))
