@@ -24,7 +24,8 @@ external_id_patterns = ['^@[a-z]+bot:beeper\.local$', '^@telegram_777000:']
 # a network's own account writing in a chat (display name, exact)
 display_names = ["Telegram", "WhatsApp", "Messenger", "Instagram", "Facebook"]
 # automatic senders by address
-email_patterns = ['^(no-?reply|do-?not-?reply|notifications?|mailer-daemon|newsletters?|bounces?|alerts?)[^@]*@']
+email_patterns = ['^(no-?reply|do-?not-?reply|notifications?|mailer-daemon|newsletters?|bounces?|alerts?)[^@]*@',
+                  '^[^@]*[-_.](no-?reply|do-?not-?reply)[^@]*@']   # drive-shares-dm-noreply@… (07/12/2026)
 
 [bot]
 # Telegram guarantees that a bot's username ends in "bot"
