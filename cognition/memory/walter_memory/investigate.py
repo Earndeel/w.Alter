@@ -1335,6 +1335,9 @@ def verify(answer: dict, b: dict, *, account: str, model: str, effort: str) -> t
     for n, p in enumerate(pts, 1):
         x = v.get(n)
         d = (x or {}).get("decision")
+        if d == "reformuler" and " ".join(str(x.get("text") or "").split()) == " ".join(str(p.get("text") or "").split()):
+            d = "requalifier"     # same words, only the type or the detail moved: counted (and applied) as what it is
+            x = {**x, "kind": x.get("kind") or p.get("kind")}
         stats["points"][d if d in ("garder", "requalifier", "reformuler", "retirer") else "sans_verdict"] += 1
         if d == "retirer" or x is None:
             continue
