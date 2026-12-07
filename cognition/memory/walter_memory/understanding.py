@@ -288,6 +288,17 @@ def _flag(p: dict, corr: dict) -> str:
         return f" ⚠ une preuve de ce point a été corrigée par Monsieur : « {said[:160]} » (sa parole l'emporte)"
     if p.get("corrected"):
         return f" (corrigé par Monsieur le {str(p['corrected'][-1].get('at', ''))[:10]})"
+    return fallen_note(p)
+
+
+def fallen_note(x: dict) -> str:
+    """What an automatic correction left on a point or a connection (dependents.py, 07/12/2026): its text is never
+    rewritten without a model — it says which proof fell, and what still rests on the others is kept as it was."""
+    if x.get("to_review"):
+        return f" ⚠ à réexaminer : {x['to_review']}"
+    if x.get("fallen"):
+        whys = sorted({str(f.get("why")) for f in x["fallen"] if f.get("why")})
+        return f" (une de ses preuves a été {' / '.join(whys) or 'retirée'} ; ce qui ne reposait que sur elle reste à vérifier)"
     return ""
 
 
@@ -336,7 +347,7 @@ BASIS_SAID = {"solide": "fondement solide", "partielle": "fondement partiel",
 def _connect_line(c: dict, indent: str = "    ") -> str:
     basis = BASIS_SAID.get(c.get("basis") or "", f"fondement {c.get('basis') or 'non qualifié'}")
     return (f"{indent}↔ {c.get('label') or c.get('to') or 'lien'} ({c.get('nature') or 'lien'}, {basis}) : {c.get('why') or ''}"
-            + (f" — éclaire : {c['explains']}" if c.get("explains") else ""))
+            + (f" — éclaire : {c['explains']}" if c.get("explains") else "") + fallen_note(c))
 
 
 def relevant_connections(points: list[dict], message: str | None, limit: int = CONNECT_MAX) -> dict[int, list[dict]]:
@@ -740,21 +751,9 @@ def point_meta(conn, points: list[dict]) -> None:
 
 
 def support(p: dict, rs: list[dict]) -> str:
-    """How the point's evidence holds, in words (07/12/2026, Monsieur: « directes, indirectes, indépendantes, convergentes,
-    contradictoires ou insuffisantes » — no score): read from its own knowledge, never asked to a model.
-    contradictoire: a proof is contested, or the point is a tension; insuffisante: clues only; convergente: at least two
-    independent voices (different speakers or sources, different messages); directe: the person concerned or a measure
-    says it; else indirecte (one voice, reported)."""
-    if p.get("kind") == "tension" or any((r["attributes"] or {}).get("contested") for r in rs):
-        return "contradictoire"
-    if p.get("clues_only"):
-        return "insuffisante"
-    voices = {r["voice"] for r in rs if r["voice"]}
-    if len(voices) >= 2 and len({r["ev"] for r in rs}) >= 2:
-        return "convergente"
-    modes = {acquisition.mode(epistemic=r["epistemic"], derived_by=r["derived_by"], attributes=r["attributes"],
-                              subjects=r["subjects"], source=r["source"]) for r in rs}
-    return "directe" if modes & {"déclaration directe", "mesure", "observation", "document", "analyse multimodale"} else "indirecte"
+    """How the point's evidence holds, in words: the common reading (acquisition.support), a tension being contradictory
+    by nature and a point resting on clues only insufficient."""
+    return acquisition.support(rs, tension=p.get("kind") == "tension", clues_only=bool(p.get("clues_only")))
 
 
 def meta_said(p: dict) -> str:
@@ -2146,9 +2145,9 @@ def _texts(title, points, qs, n_ev, gaps, by_id, given_up, answered, closed_now,
     index = f"{title} — {head[:160]}"
     overview = f"# {title} : ce que Walter en comprend ({now:%d/%m/%Y}, {n_ev} preuves lues)\n" + "\n".join(
         f"- " + (f"({p['aspect']}) " if p.get("aspect") else "") + f"{p['text']} [{meta_said(p)}" + (f", {p['duration']}" if p.get("duration") else "") + f", {len(p['items']) + len(p['events'])} preuve(s)"
-        + (f", jusqu'au {p['latest']}" if p.get("latest") else "") + "]"
+        + (f", jusqu'au {p['latest']}" if p.get("latest") else "") + "]" + fallen_note(p)
         + "".join(f"\n    ↔ {c['label']} ({c['nature']}, fondement {c['basis']}) : {c['why']}" + (f" — éclaire : {c['explains']}" if c.get("explains") else "")
-                  for c in p.get("connects") or []) for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "") + (
+                  + fallen_note(c) for c in p.get("connects") or []) for p in points) + ("\nÀ vérifier : " + " ; ".join(qs) if qs else "") + (
         "\nEncore à assimiler : " + " ; ".join(g["text"] for g in gaps) if gaps else "")
     details = f"# {title} : preuves\n" + "\n".join(
         f"- {p['text']}\n" + (f"    {p['detail']}\n" if p.get("detail") else "") + "\n".join(f"    · derived:{i}" + (f" [{by_id[i]['at']:%d/%m/%Y} · {by_id[i]['who']}] {by_id[i]['text'][:200]}"
@@ -2377,6 +2376,10 @@ def _store(key, use, title, target, points, given_up, data, refs, ev, cls, model
                                              "items": sorted({r["id"] for r in l["rows"]})})
         if key.startswith("entity:") and base != "owner" and not aspect:
             mark(conn, _pairs(conn, target), reason="understanding")
+        if key.startswith("entity:") and base != "owner":
+            from . import hypotheses                                         # a name-only pair learns from it (07/12/2026)
+            for i in ids:
+                hypotheses.note(conn, i)
         mark(conn, _facets(conn, key, points, len(ev)), reason="aspect")     # its aspects, in depth (their own due decides)
         from . import dimensions                                             # a new aspect name joins the hierarchy (07/12/2026)
         dimensions.note(conn, [p.get("aspect") for p in points] + ([aspect] if aspect else []))

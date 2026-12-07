@@ -73,3 +73,19 @@ def test_a_contradiction_mark_is_announced_on_the_bus_and_queues_the_recheck():
         assimilation._route_derived(c, a, p)
         q = c.execute("select reason from processing.queue where processor = 'knowledge.dependents' and key = %s", (a,)).fetchone()
     assert q and q["reason"] == "contested"
+
+
+def test_an_automatic_correction_keeps_the_text_and_its_nuances_and_says_what_fell():
+    """08/12/2026: no rewriting without a model — the proof leaves, the point and its link say so."""
+    from walter_memory import understanding
+    refs = {"points": [
+        {"text": "Vit à Lyon, sans doute près du parc", "kind": "interprétation", "items": ["a", "b"],
+         "connects": [{"label": "travail", "nature": "association", "basis": "partielle", "why": "même quartier", "items": ["a"]}]},
+        {"text": "Aime le jazz", "kind": "fait", "items": ["a"]}]}
+    out, notes, n = dependents.drop_proof(refs, "a", "corrigée", by="c")
+    p, q = out["points"]
+    assert n == 2 and p["text"] == "Vit à Lyon, sans doute près du parc" and p["kind"] == "interprétation" and p["items"] == ["b"]
+    assert p["connects"][0]["basis"] == "partielle" and p["connects"][0]["to_review"] and p["fallen"][0]["by"] == "c"
+    assert "c" not in p["items"] and q["to_review"] == "sa seule preuve a été corrigée"
+    assert "reste à vérifier" in understanding.fallen_note(p) and "à réexaminer" in understanding.fallen_note(q)
+    assert "à réexaminer" in understanding._connect_line(p["connects"][0])

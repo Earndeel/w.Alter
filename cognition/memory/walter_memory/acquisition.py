@@ -89,6 +89,51 @@ def label(m: str | None, *, speaker: str | None = None) -> str:
     return f"{m} ({speaker})" if speaker and m == "déclaration d'un tiers" else m
 
 
+SUPPORTS = ("directe", "indirecte", "convergente", "contradictoire", "insuffisante")
+
+
+def support(rows: list[dict], *, tension: bool = False, clues_only: bool = False, owner: str | None = None) -> str:
+    """How well a statement's evidence holds, in words (07/12/2026, Monsieur: « directes, indirectes, indépendantes,
+    convergentes, contradictoires ou insuffisantes » — no score, never the extraction's confidence; 07/12 soir: the same
+    reading for a knowledge item as for an understanding point). `rows`: one per proof, with voice (who speaks: a
+    speaker, else the source), ev (the message), and the item's epistemic / derived_by / attributes / subjects / source.
+    contradictoire: a proof is contested or the statement is a tension; insuffisante: clues only (no message to cite);
+    convergente: two independent voices in two different messages; directe: the person concerned, a measure, an
+    observation or a document says it; else indirecte (one voice, reported or deduced)."""
+    if tension or any((r.get("attributes") or {}).get("contested") for r in rows):
+        return "contradictoire"
+    if clues_only or not rows or all(r.get("status") == "legacy_derived" for r in rows):
+        return "insuffisante"
+    voices = {r.get("voice") for r in rows if r.get("voice")}
+    if len(voices) >= 2 and len({r.get("ev") for r in rows if r.get("ev")}) >= 2:
+        return "convergente"
+    modes = {mode(epistemic=r.get("epistemic"), derived_by=r.get("derived_by"), attributes=r.get("attributes"),
+                  subjects=r.get("subjects"), source=r.get("source"), owner=owner) for r in rows}
+    return "directe" if modes & {"déclaration directe", "mesure", "observation", "document", "analyse multimodale"} else "indirecte"
+
+
+def item_support(conn, ids: list[str]) -> dict[str, str]:
+    """{item id: support word}, each proof of the item (its messages) a voice: who spoke in it, else its source. An item
+    restated later (same_as) gained the new message as a proof — a second voice makes it convergent."""
+    from . import entities
+    if not ids:
+        return {}
+    owner = entities.owner_id(conn)
+    rows: dict[str, list[dict]] = {}
+    for r in conn.execute("""
+            select d.item_id::text id, d.epistemic, d.derived_by, d.attributes, d.status, d.subject_entity_ids::text[] subjects,
+                   ev.ev::text ev, e.source,
+                   coalesce(l.entity_id::text, d.attributes->>'speaker_id', e.source, d.derived_by) voice
+            from core.derived_items d
+            left join lateral unnest(d.source_event_ids) ev(ev) on true
+            left join core.events e on e.event_id = ev.ev
+            left join lateral (select entity_id from core.identity_links l where l.identity_id = e.actor_identity_id
+                               and l.status = 'confirmed' order by confidence desc limit 1) l on true
+            where d.item_id = any(%s::uuid[])""", (list(ids),)):
+        rows.setdefault(r["id"], []).append(dict(r))
+    return {i: support(rs, owner=owner) for i, rs in rows.items()}
+
+
 def describe(conn, item_id: str) -> dict:
     """Every provenance facet of one item, read from where it lives (nothing stored for this)."""
     from . import entities
@@ -116,4 +161,4 @@ def describe(conn, item_id: str) -> dict:
                                                             "quote": bool(a.get("quote"))},
             "date": r["valid_from"], "until": r["valid_to"],
             "temporality": "historique (vrai jusqu'à sa fin de validité, pas faux)" if outdated else "en cours",
-            "status": r["status"]}
+            "support": item_support(conn, [item_id]).get(item_id), "status": r["status"]}

@@ -68,9 +68,7 @@ CAVEAT = {
 }
 # rules on the headers of the mail no Gmail search above named (06/12/2026), first match wins; security comes first
 import gmail_filter  # noqa: E402
-SECURITY = re.compile(r"(?i)(mot de passe|password|réinitialis|reset|nouvelle connexion|new (sign[- ]in|login|device)|"
-                      r"connexion (à|a) votre compte|alerte de sécurité|security alert|vérifi\w* (votre|ton) (adresse|e-?mail|"
-                      r"identité)|verify your (email|account|identity)|two[- ]factor|2fa|double authentification)")
+SECURITY = gmail_filter.SECURITY
 ACCOUNT = re.compile(r"(?i)(abonnement|subscription|renouvel|renewal|essai gratuit|free trial|trial|bienvenue|welcome|"
                      r"votre compte|your account|membership|adhésion|résiliation|cancel(l)?ation|plan |forfait)")
 NEWSLETTER = re.compile(r"(?i)(newsletter|news@|info@|marketing|promo|digest|hello@|team@)")
@@ -165,7 +163,10 @@ def run(dry_run: bool) -> dict:
             kind_of.setdefault(i, k)
     # the rest of the mailbox (06/12/2026): every e-mail not kept as human correspondence gets its reference
     with connection() as conn:
-        kept = {r["source_id"] for r in conn.execute("select source_id from core.events where source = 'gmail'")}
+        # human correspondence is not listed again; automatic mail kept in full (07/12/2026) still is: the headers
+        # record is what the inventory crossing and the counts read
+        kept = {r["source_id"] for r in conn.execute("""select source_id from core.events where source = 'gmail'
+                                                         and not payload ? 'automated'""")}
     rest = [i for i in list_ids(g, "-in:chats -in:spam -in:trash") if i not in kind_of and i not in kept]
     summary = {"messages": len(kind_of) + len(rest), "kept_as_correspondence": len(kept)}
     if dry_run:

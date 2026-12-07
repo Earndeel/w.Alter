@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from google_api import Google, SyncTokenExpired  # noqa: E402
-from gmail_filter import ME, keep  # noqa: E402
+from gmail_filter import ME, keep, useful  # noqa: E402
 from walter_memory import events, ingestion, objects  # noqa: E402
 from walter_memory.db import connection  # noqa: E402
 
@@ -79,7 +79,15 @@ def to_event(m: dict, me: str) -> tuple[dict, list[dict]]:
                       "cc": [a for _, a in getaddresses([h.get("cc", "")]) if a], "subject": h.get("subject"),
                       "labels": labels, "gmail_thread_id": m["threadId"], "message_id_header": h.get("message-id"),
                       "attachments": [{k: a[k] for k in ("name", "mime", "size")} for a in atts]}}
+    kind = None if sent else useful(labels=labels, from_header=h.get("from"), subject=h.get("subject"), snippet=m.get("snippet"))
+    if kind and not _personal(addr):
+        ev["payload"]["automated"] = kind        # read in full, said to be automatic (07/12/2026)
     return ev, atts
+
+
+def _personal(addr: str) -> bool:
+    from gmail_filter import AUTOMATED, PERSONAL
+    return bool(PERSONAL.search(addr or "")) and not AUTOMATED.search(addr or "")
 
 
 def store(g: Google, me: str, msgs: list[dict]) -> int:
@@ -221,6 +229,36 @@ def _reconcile_due(hours: int = 24) -> bool:
     return r["at"] is None or r["at"] < datetime.now(timezone.utc) - timedelta(hours=hours)
 
 
+def automated_history(g: Google, me: str, *, limit: int | None = None) -> dict:
+    """The useful automatic e-mails of the past (07/12/2026), read in full once: their ids come from the headers
+    gmail_commerce already read (cache), the same `useful` rule decides, the same `store` writes them (attachments to
+    the vault). Idempotent: what is already an event is skipped."""
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    inst = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, check=True).stdout.strip()
+    seen = json.loads((Path(inst) / "cache" / "memory" / "gmail_commerce.json").read_text())
+    with connection() as conn:
+        have = {r["source_id"] for r in conn.execute("select source_id from core.events where source = 'gmail'")}
+    todo = [i for i, m in sorted(seen.items(), key=lambda kv: kv[1]["at"], reverse=True) if i not in have
+            and useful(labels=m.get("labels") or [], from_header=f"{m.get('sender')} <x@{m.get('domain')}>", subject=m.get("subject"))]
+    todo = todo[:limit] if limit else todo
+
+    def full(mid):
+        try:
+            return g.get(f"{API}/messages/{mid}", format="full")
+        except Exception as e:        # noqa: BLE001 — deleted meanwhile or unreadable now: the next run tries again
+            ingestion.record_failure(CONNECTOR, f"automated history: {type(e).__name__}: {e}", item_ref=mid)
+            return None
+    n = 0
+    with ThreadPoolExecutor(8) as pool:
+        for k in range(0, len(todo), 50):
+            msgs = [m for m in pool.map(full, todo[k:k + 50]) if m and not ({"SPAM", "TRASH", "CHAT"} & set(m.get("labelIds") or []))]
+            msgs = [m for m in msgs if useful(labels=m.get("labelIds") or [], from_header=_headers(m).get("from"),
+                                              subject=_headers(m).get("subject"), snippet=m.get("snippet"))]
+            n += store(g, me, msgs) if msgs else 0
+    return {"candidates": len(todo), "stored": n}
+
+
 def main() -> None:
     ingestion.register_connector(CONNECTOR, "gmail", "pull", "Gmail of the owner's mailboxes (read-only, human only)",
                                  timedelta(minutes=15))
@@ -232,6 +270,10 @@ def main() -> None:
         g = Google()
         prof = g.get(f"{API}/profile")
         me = prof["emailAddress"]
+        if "--automated-history" in sys.argv:
+            lim = next((int(a.split("=", 1)[1]) for a in sys.argv[1:] if a.startswith("--limit=")), None)
+            print(json.dumps(automated_history(g, me, limit=lim)))
+            return
         key = f"v2:{me}"
         cp = ingestion.get_checkpoint(CONNECTOR, key)
         cp.setdefault("history_id", prof["historyId"])     # incremental starts from the moment backfill began
