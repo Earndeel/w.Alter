@@ -54,7 +54,10 @@ MESSAGE_TYPES = ("message.sent", "message.received")    # sent = the owner, rece
 # transcriptions audio »): the owner's 1:1 conversations with his contacts go through the same extraction, the same
 # reconciliation and the same write gate; received = the contact (a third party), never the assistant. Live only from
 # extraction.state['contacts_start'] ([extraction] contacts = "single" | "off"): no automatic sweep of the history.
-CONTACT_SOURCES = ("beeper",)
+CONTACT_SOURCES = ("beeper", "kardex_legacy")
+# 08/12/2026 (Monsieur: « Kardex historique : dédoublonne avec Beeper et exploite seulement les informations uniques »):
+# the old Kardex's 1:1 messages (imported 01/10, before contacts_start, so never taken by the live sweep) are read by the
+# history reading like Beeper's; those with a Beeper twin are covered as duplicates first (initial.cover_legacy_twins)
 # 03/12/2026 (owner: « mes conversations ChatGPT … une grande partie de mes réflexions ») — an assistant that is not
 # W.Alter: read like an agent conversation (Monsieur ↔ assistant), by backfill only (an export, no live stream), with the
 # assistant named; what it says is its own word (« rapporté par ChatGPT »), never W.Alter's nor a fact of his life.
