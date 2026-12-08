@@ -103,8 +103,8 @@ model = "gemini-4-neon@antigravity"   # his Google AI Pro only: never a paid rou
 effort = "low"          # 04/12: at high, ~12 k thinking tokens per call spent the 5 h window in one run; extraction = « Sol Low »
 # 05/12 Monsieur: « oui j'autorise le local only pour tous » — Claude and Gemini readers too (raw bank rows stay out: [privacy] raw_local_sources)
 ceiling = "local_only"
-pace_ceiling = 90
-margin = -20            # Google AI Pro serves neither development nor daily use: up to 20 points ahead of the week's linear pace
+pace_ceiling = 99
+margin = -100           # 08/12/2026 (Monsieur: « Ne conserve pas artificiellement un quota »): no pace; Google AI Pro serves neither development nor daily use
 
 [understanding]
 # The routine revision (« actualiser simplement », 06/12/2026, Monsieur: « Aucune route payante de secours », « sur la marge
@@ -114,10 +114,12 @@ margin = -20            # Google AI Pro serves neither development nor daily use
 # plafond arbitraire par un autre »): no hourly count any more (per_hour retired); several keys run side by side as the
 # provider, the VM and the database allow (understanding.pace, adaptive), never two about the same entity.
 subscription = "openai-plus"
-ceiling = 70
+# 08/12/2026 (Monsieur: « Ne conserve pas artificiellement un quota … termine rapidement ; préserve … mon second reset ChatGPT »): 
+# routine understanding on ChatGPT to 85 % (10 points under the second-reset line)
+ceiling = 85
 # 07/12/2026 night (Monsieur: « Exploite pleinement les ressources disponibles » to end the initialisation): 5 → −25, so
 # the routine understanding also runs on ChatGPT ahead of the linear pace; the ceiling (70 %) and the reserve rules stay
-margin = -25
+margin = -100
 
 [understanding.google]
 # 07/12/2026 (Monsieur: « Exploite intelligemment Neon, Sol… »): when ChatGPT is ahead of its pace, the routine takes the
@@ -125,8 +127,10 @@ margin = -25
 # `ceiling` % of its week and `margin` points ahead of the linear pace (negative = ahead allowed). enabled = false → ChatGPT only.
 enabled = true
 subscription = "google-ai-pro"
-ceiling = 85
-margin = -50
+# 08/12/2026 (Monsieur: « Ne conserve pas artificiellement un quota … termine rapidement ; préserve … mon second reset ChatGPT »): 
+# Gemini (Neon) as far as its week goes
+ceiling = 99
+margin = -100
 
 [tranches]
 # The Builder (Opus 5.5 High, his Claude subscription) understands a slice once its shareable messages are read, from the
@@ -287,8 +291,10 @@ document = "on"
 image = "on"
 video = "off"
 subscription = "openai-plus"
-ceiling = 60          # never past this % of the week for media
-margin = -40          # may run up to 40 points ahead of the linear pace (a one-off read of a few million tokens)
+# 08/12/2026 (Monsieur: « Ne conserve pas artificiellement un quota … termine rapidement ; préserve … mon second reset ChatGPT »): 
+# no linear pace for the end of the initialisation; 85 % keeps 10 points under the 95 % line where his second reset would be needed
+ceiling = 85
+margin = -100
 # 07/12/2026 night (Monsieur: « Exploite pleinement les ressources disponibles … Préserve impérativement … mon second reset
 # ChatGPT. Respecte les réserves nécessaires au fonctionnement quotidien »): −15 held the media at 31 % for hours while
 # the week allows 95 % with one reset kept (05/12); the ceiling of 60 % keeps 35 points for daily use until the 13/12
@@ -320,7 +326,7 @@ effort = "low"
 subscription = "google-ai-pro"
 # 05/12 Monsieur: « oui j'autorise le local only pour tous » — Claude and Gemini readers too (raw bank rows stay out: [privacy] raw_local_sources)
 ceiling = "local_only"
-ceiling_pct = 95
+ceiling_pct = 99
 margin = -100
 workers = 4
 # 05/12: on 110k-char blocks Neon kept ~6 statements per 100 messages (Sol, same blocks of the same source: ~18; Neon
