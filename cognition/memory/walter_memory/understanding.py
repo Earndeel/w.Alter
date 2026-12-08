@@ -720,6 +720,7 @@ def point_meta(conn, points: list[dict]) -> None:
     need = [p for p in points if p.get("items")]       # support is read again each time: a proof may have been contested since
     ids = sorted({i for p in need for i in p["items"]})
     if not ids:
+        _event_meta(conn, [p for p in points if not p.get("provenance") and p.get("events")])
         return
     rows = {r["id"]: r for r in conn.execute(
         """select d.item_id::text id, d.epistemic, d.kind, d.attributes->>'act' act, d.derived_by, d.attributes,
@@ -748,6 +749,65 @@ def point_meta(conn, points: list[dict]) -> None:
                 if 2 * n >= len(rs):
                     p["nature"] = top
                     p["meta_from"] = "connaissances"
+    _event_meta(conn, [p for p in points if not p.get("provenance") and p.get("events")])
+
+
+AGENT_SOURCES = ("hermes", "claude_code", "codex", "dsh", "walter", "chatgpt")
+
+
+def _event_meta(conn, points: list[dict]) -> None:
+    """08/12/2026 (Monsieur: « des sources non précisées » in his portrait): a point resting on original messages rather than
+    on knowledge items takes its provenance from them — who wrote them, on which channel — read from the events, no model."""
+    from collections import Counter
+    ids = sorted({e for p in points for e in p["events"]})
+    if not ids:
+        return
+    rows = {r["id"]: r for r in conn.execute(
+        "select event_id::text id, event_type, source from core.events where event_id = any(%s::uuid[])", (ids,))}
+
+    def said(r) -> str:
+        t, src = r["event_type"] or "", r["source"] or ""
+        if t in ("message.sent", "email.sent"):
+            return "déclaration directe"
+        if t in ("message.received", "email.received"):
+            return "rapporté par un agent" if src in AGENT_SOURCES else "déclaration d'un tiers"
+        if t.startswith(("object.", "document.")) or src == "documents":
+            return "document"
+        if t.startswith(("media.", "image.", "video.", "audio.")):
+            return "analyse multimodale"
+        return "observation"
+    for p in points:
+        c = Counter(said(rows[e]) for e in p["events"] if e in rows)
+        if c:
+            p["provenance"] = [k for k, _ in c.most_common()]
+            p["meta_from"] = "messages d'origine"
+
+
+def fill_meta(limit: int | None = None) -> dict:
+    """The current understandings whose points lack a provenance get it from their own proofs (items, else original
+    messages), in place: no text, kind or basis changes (08/12/2026)."""
+    done = views = 0
+    with connection() as conn:
+        rows = conn.execute("""select distinct on (ve.view_key) ve.view_key, ve.depth, ve.version, ve.source_refs
+                               from views.version ve join views.view v on v.view_key = ve.view_key and v.status = 'active'
+                               where ve.depth = 'overview' and ve.source_refs ? 'points'
+                               order by ve.view_key, ve.version desc""").fetchall()
+        for r in rows:
+            pts = r["source_refs"].get("points") or []
+            need = [p for p in pts if not p.get("provenance")]
+            if not need:
+                continue
+            point_meta(conn, need)
+            got = sum(1 for p in need if p.get("provenance"))
+            if got:
+                conn.execute("update views.version set source_refs = jsonb_set(source_refs, '{points}', %s::jsonb) "
+                             "where view_key = %s and depth = 'overview' and version = %s",
+                             (json.dumps(pts, ensure_ascii=False, default=str), r["view_key"], r["version"]))
+                done += got
+                views += 1
+            if limit and views >= limit:
+                break
+    return {"views": views, "points": done}
 
 
 def support(p: dict, rs: list[dict]) -> str:
@@ -1232,10 +1292,20 @@ PERSON_DIMENSIONS = ("pour nommer l'aspect d'un point, une base commune sert de 
                      "sans preuve n'apparaît jamais ; un détail très précis et utile (taille, pointure, couleur, plat, objet, "
                      "marque…) est un point de sa dimension, avec sa source et sa date ; une mesure déclarée n'est pas une "
                      "estimation visuelle")
+# 08/12/2026 (Monsieur: « La fréquence d'un sujet dans mes données ne doit pas être confondue avec son importance dans ma
+# vie » — most of his written exchanges are with AI agents about tools and builds, and those tool preferences were landing in
+# his personality, values, tastes and cognition): every reading of the owner, routine or deep, carries this rule
+OWNER_WEIGHT = (" ; la fréquence d'un sujet dans ses données n'est pas son importance dans sa vie : une grande part de ses échanges "
+                "écrits se fait avec des agents d'IA, sur des outils et des chantiers techniques — distingue ce qui le définit, ce "
+                "qu'il fait professionnellement, ce qu'il développe, ce qu'il aime, ce qu'il possède, ce qu'il vit, ce qu'il a vécu, "
+                "ce qu'il veut devenir, ce qu'il cherche ponctuellement et ce qui concerne d'autres personnes ; ses préférences "
+                "d'outils (IA, modèles, agents, logiciels) et ses consignes de travail à Walter vont dans sa façon de travailler ou "
+                "dans les dimensions de ces outils, pas dans sa personnalité, ses valeurs, ses goûts ou son fonctionnement cognitif, "
+                "sauf quand une preuve montre qu'elles en disent davantage sur lui (et le point dit alors pourquoi)")
 OWNER_QUESTION = ("qui est Monsieur lui-même, d'après tout ce qui est dit de lui : ce qui le constitue et le distingue, son parcours "
                   "et ses périodes, ce qui le fait agir (intentions, valeurs, contraintes) et ce qui en résulte, comment ces "
                   "dimensions dépendent les unes des autres, ce qui évolue ; les dimensions sont celles que les preuves portent, "
-                  "aucune n'est imposée ; " + PERSON_DIMENSIONS)
+                  "aucune n'est imposée ; " + PERSON_DIMENSIONS + OWNER_WEIGHT)
 OWNER_TITLES = {"preference": "Ses préférences", "habit": "Ses habitudes", "behaviour": "Sa façon de travailler et de décider",
                 "objective": "Ses objectifs", "decision": "Ses décisions", "problem": "Les difficultés en cours"}
 OWNER_USES = tuple(u for u in USES if u not in ("entity", "relation", "bond"))
@@ -1266,6 +1336,11 @@ FACET_QUESTION = ("ce que les preuves montrent de {who} sous l'aspect « {aspect
                   "qui revient et ce qui change (et pourquoi, si c'est établi), les exceptions, les liens avec ses autres dimensions "
                   "(décisions, relations, lieux, projets, santé, ressources…), ce qui se contredit ou reste incertain ; seulement ce qui "
                   "touche à cet aspect")
+
+
+def facet_question(aspect: str, base: str) -> str:
+    """The question of one aspect of an entity; of the owner's, with the rule that frequency is not importance (08/12/2026)."""
+    return FACET_QUESTION.format(aspect=aspect, who=_name_of(base)) + (OWNER_WEIGHT if base == "owner" else "")
 
 
 def _name_of(base: str) -> str:
@@ -1847,7 +1922,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
                              (seen.isoformat() if seen else None, key))
             return {"status": "put_off", "verdict": verdict, **s}
     def ask(more: bool):
-        question = FACET_QUESTION.format(aspect=aspect, who=_name_of(base)) if aspect else \
+        question = facet_question(aspect, base) if aspect else \
             OWNER_QUESTION if use_name == "entity" and target == "owner" else \
             BOND_QUESTION.format(who=_name_of(base)) if use_name == "bond" else \
             PAIR_QUESTION.format(who=_name_of(base)) if pair else \
@@ -2225,6 +2300,81 @@ def amend(key: str, change, *, reason: str, decided_by: str = "deterministic:und
     return {"status": "amended", "key": key, "version": version, "notes": len(notes)}
 
 
+CUT_MARK = "suite coupée à 300 caractères"
+COMPLETE_PROMPT = """Des énoncés d'une compréhension de Walter (sur {title}) ont été coupés à 300 caractères par un ancien code.
+Pour chacun, tu as son début exact, son détail et ses preuves. Réécris l'énoncé ENTIER : garde son début mot pour mot,
+termine-le d'après les preuves (même sens, rien d'inventé, aucune troncature, pas de « […] »). Si les preuves ne
+permettent pas de le terminer, termine la phrase commencée sans rien ajouter. Réponds en JSON {{"points": {{"<n>": "<énoncé entier>"}}}}."""
+
+
+def complete_cut(key: str, *, full: dict[int, str] | None = None, chat=None, source: str = "preuves", ask_model: bool = True) -> dict:
+    """The points an old code cut at 300 characters (« suite coupée… ») completed in a new version (amend: every earlier
+    version, proof and point property kept; a ledger note per point). `full` = texts found as they were written (the
+    Builder's own journal), else one model call for the whole view on the routine subscription route, over each point's
+    own proofs. A completion that does not keep the point's beginning word for word is refused (nothing replaced)."""
+    from . import llm
+    with connection() as conn:
+        prev = current(conn, key)
+        if not prev:
+            return {"status": "missing", "key": key}
+        src = conn.execute("select source_refs, model from views.version where view_key = %s and depth = 'overview' and version = %s",
+                           (key, prev["version"])).fetchone()
+        title = conn.execute("select title, privacy_class from views.view where view_key = %s", (key,)).fetchone()
+        pts = (src["source_refs"] or {}).get("points") or []
+        cut = {i: p for i, p in enumerate(pts) if CUT_MARK in (p.get("text") or "")}
+        if not cut:
+            return {"status": "none", "key": key}
+        got, model = dict(full or {}), None
+        ask = [i for i in cut if i not in got] if ask_model else []
+        if ask:
+            items = sorted({x for i in ask for x in cut[i].get("items") or []})
+            evs = sorted({x for i in ask for x in cut[i].get("events") or []})
+            body = {r["id"]: r["content"] or "" for r in conn.execute(      # bank-derived flows never leave the VM
+                """select item_id::text id, content from core.derived_items where item_id = any(%s::uuid[])
+                   and derived_by <> 'flows.finances'""", (items,))}
+            said = {r["id"]: r["content"] or "" for r in conn.execute(
+                "select event_id::text id, content from core.events where event_id = any(%s::uuid[])", (evs,))}
+            text = "\n\n".join(
+                f"## {i}\nDébut exact : {cut[i]['text'].split(' […]')[0]}\n" + (f"Détail : {cut[i]['detail']}\n" if cut[i].get("detail") else "")
+                + "Preuves :\n" + "\n".join(f"- {body[x]}" for x in cut[i].get("items") or [] if body.get(x))
+                + "".join(f"\n- (message) {said[x][:1500]}" for x in (cut[i].get("events") or [])[:6] if said.get(x))
+                for i in ask)
+    if ask:
+        route = {"poste": "memory_extraction"} if chat else routine_route()
+        out = (chat or llm.chat)([{"role": "system", "content": COMPLETE_PROMPT.format(title=title["title"])},
+                                  {"role": "user", "content": text}], **route, processor=PROCESSOR, privacy_class=title["privacy_class"],
+                                 budget="recurring", purpose="complete cut points", response_format={"type": "json_object"},
+                                 max_tokens=9000, timeout=400)
+        model = out.get("model")
+        try:
+            ans = json.loads(re.sub(r"^```(json)?|```$", "", (out.get("content") or "").strip())).get("points") or {}
+        except (ValueError, AttributeError):
+            ans = {}
+        for i in ask:
+            if isinstance(ans.get(str(i)), str):
+                got[i] = ans[str(i)].strip()
+    done, refused = {}, []
+    for i, t in got.items():
+        head = cut[i]["text"].split(" […]")[0]
+        if t and CUT_MARK not in t and "[…]" not in t and len(t) > len(head) - 5 and t.startswith(head[:150]):
+            done[i] = t
+        else:
+            refused.append(i)
+    if not done:
+        return {"status": "refused", "key": key, "refused": len(refused)}
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def change(refs):
+        for i, t in done.items():
+            p = refs["points"][i]
+            p["completed"] = {"at": at, "from": source, "model": model, "was": p["text"]}
+            p["text"] = t
+        return refs, [f"énoncé complété ({source}) : {t[:120]}…" for t in done.values()]
+    r = amend(key, change, reason=f"énoncés coupés à 300 caractères par l'ancien code, complétés ({source})",
+              decided_by=f"{'model' if model else 'deterministic'}:understanding.complete_cut")
+    return {**r, "completed": len(done), "refused": len(refused), "model": model}
+
+
 def merge_facet(src: str, dst: str, *, reason: str, decided_by: str = "deterministic:understanding.merge_facet") -> dict:
     """One dimension folded into another without a model: its points join the target (a point saying the same thing as one
     already there gives it its proofs instead), its questions join the target's log, then the source view is retired —
@@ -2559,7 +2709,8 @@ def interview_view(q: dict) -> dict:
     Owner, 03/12/2026: no interview — he answers written questions by voice notes, which are only transcribed."""
     d = interview()
     lines = ["# Questions écrites à Monsieur — guide (lu dans Walter Memory, rien n'est stocké ici)",
-             "Il répond par notes vocales, simplement transcrites. Questions écrites, courtes, quelques-unes à la fois ; ne jamais "
+             "Il répond par notes vocales, simplement transcrites, ou au fil d'un appel vocal quand l'échange s'y prête (08/12/2026 : "
+             "conversations naturelles, une question à la fois, jamais en série). Questions courtes, quelques-unes à la fois ; ne jamais "
              "redemander ce qui est déjà su ; distinguer dans ses réponses ce qu'il affirme, ce dont il se souvient mal, ce qu'il "
              "suppose. Ses réponses sont lues comme toute conversation : elles révisent sa compréhension et ferment les questions.",
              "", "## Déjà connu (ne pas redemander)"]

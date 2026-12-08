@@ -129,10 +129,23 @@ def m(kind, text, minutes_ago):
     ([m("o", "et le reste ?", 7), m("a", "Voici.", 6)], True, "quiet"),
     ([m("o", "tu peux faire un jeton api pour hostinger", 2), m("a", "C'est fait.", 1)], True, "directive"),
     ([m("o", "pourquoi ça a expiré ?", 2), m("a", "Parce que…", 1)], False, None),
+    ([m("o", "retiens que mon vol est le 15", 2), m("a", "Noté.", 1)], True, "remember"),
+    ([m("o", "c'est faux, Annie est ma cousine", 2), m("a", "Je corrige.", 1)], True, "remember"),
 ])
 def test_adaptive_trigger(msgs, due, reason):
     segs, tail, why = extract2.adaptive_due(msgs, NOW)
     assert bool(segs) == due and why == reason
+
+
+def test_a_human_exchange_is_read_at_once_when_he_asks_to_keep_or_triage_found_it_important():
+    ev = {**m("a", "Je me marie le 3 mai !", 1), "event_id": uuid.uuid4()}
+    calm = [{**m("o", "super", 1), "event_id": uuid.uuid4()}, ev]
+    assert not extract2._pressing(calm)
+    assert extract2._pressing([{**m("o", "souviens-toi : sa fille s'appelle Lina", 1), "event_id": uuid.uuid4()}])
+    with connection() as conn:
+        conn.execute("""insert into triage.decisions (event_id, occurred_at, source, thread_id, action, urgency, shadow)
+                        values (%s, now(), 'beeper', 't', 'notify', 'now', true)""", (ev["event_id"],))
+    assert extract2._pressing(calm)
 
 
 def test_shadow_records_state_and_decision_without_injecting():
