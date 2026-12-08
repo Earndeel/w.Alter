@@ -184,3 +184,24 @@ def test_a_reader_with_its_own_block_size_gets_the_queued_block_cut_to_it_and_it
     assert len(small) > 1 and sum(len(c["msgs"]) for b in small for c in b) == 200
     assert initial._hash("contact", {"name": "neon", "block_chars": 25000}) == "init-contact-neon25k"
     assert initial._hash("contact", {"name": "sol"}) == "init-contact"
+
+
+def test_the_old_kardex_messages_beeper_also_holds_are_set_aside_as_duplicates_and_the_unique_ones_stay_to_read():
+    from walter_memory import initial
+    t = uuid.uuid4().hex[:8]
+    at = NOW - timedelta(days=400)
+
+    def ev(source, text, n):
+        return events.record_events([{"event_type": "message.received", "source": source, "source_account": "pytest",
+                                      "source_id": f"{source}-{t}-{n}", "thread_id": f"{source}:{t}", "occurred_at": at,
+                                      "content": text, "privacy_class": "cloud_allowed",
+                                      "payload": {"chat": {"type": "single"}}}])["event_ids"][0]
+    ev("beeper", f"On se voit jeudi {t}", 1)
+    twin = ev("kardex_legacy", f"On se voit jeudi {t}", 2)
+    unique = ev("kardex_legacy", f"Mon frère arrive le 3 mai {t}", 3)
+    r = initial.cover_legacy_twins()
+    assert r["twins"] >= 1
+    with connection() as conn:
+        covered = {str(x["event_id"]) for x in conn.execute(
+            "select event_id from extraction.covered where event_id = any(%s::uuid[])", ([str(twin), str(unique)],))}
+    assert str(twin) in covered and str(unique) not in covered

@@ -75,6 +75,27 @@ def _rows(conn, since: str, until: str | None, classes: list[str] | None, source
                         (since, until, until, classes, classes, sources, sources, *extra)).fetchall()
 
 
+def cover_legacy_twins(apply: bool = True) -> dict:
+    """The old Kardex's messages that Beeper also holds (same words, within a day) are covered as duplicates — set aside
+    with their reason, kept and readable, never read twice (08/12/2026). Idempotent: only what is still uncovered."""
+    with connection() as conn:
+        rows = conn.execute("""select k.event_id, k.thread_id, k.occurred_at, k.ingested_at from core.events k
+            where k.source = 'kardex_legacy'
+              and not exists (select 1 from extraction.covered c where c.processor = %s and c.event_id = k.event_id)
+              and exists (select 1 from core.events b where b.source like 'beeper%%' and b.content_hash = k.content_hash
+                          and b.occurred_at between k.occurred_at - interval '1 day' and k.occurred_at + interval '1 day')""",
+                            (x.PROCESSOR,)).fetchall()
+        by = defaultdict(list)
+        for r in rows:
+            by[r["thread_id"]].append(dict(r))
+        if apply:
+            for thread, msgs in by.items():
+                x._segment_row(conn, source="kardex_legacy", thread_id=thread, status="filtered", msgs=msgs,
+                               rejected=[{"event_id": str(m["event_id"]), "reason": "doublon d'un message Beeper (ancien Kardex)"}
+                                         for m in msgs[:50]])
+    return {"twins": len(rows), "threads": len(by), "applied": apply}
+
+
 def _fold(t: str) -> str:
     return re.sub(r"\s+", " ", (t or "").strip().lower())
 
