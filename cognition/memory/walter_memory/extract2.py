@@ -137,6 +137,10 @@ MARKERS = re.compile(r"(?i)(je valide|valid[eé]|on garde|on part sur|je veux|je
                      r"toujours|désormais|dorénavant|finalement|plutôt|arr[eê]te|\bstop\b|décid|renomm|supprim|\bgarde|"
                      r"retire|oublie|priorit|d.abord|à partir de|il faut|faut (le|la|les|qu)|surtout|uniquement|interdit|"
                      r"oblig|n.envoie|envoi[es]?\b|commit|lance|vas[- ]?y)")
+# 08/12/2026 (Monsieur: « les corrections explicites, les demandes de mémorisation … doivent être traitées rapidement »):
+# what asks Walter to keep or to correct something is read as soon as its turn closes, like a decision
+REMEMBER = re.compile(r"(?i)(\bretiens\b|souviens[- ]toi|rappelle[- ]toi|\bnote (bien|que|ça)\b|m[ée]moris|n.oublie pas|"
+                      r"c.est faux|c.est pas vrai|je me suis tromp|\bcorrection\b|\bje corrige\b)")
 LONG_MESSAGE = 600
 ADAPT_QUIET = timedelta(minutes=5)
 ADAPT_TURNS = 3
@@ -619,6 +623,21 @@ def due_segments(msgs: list[dict], now: datetime | None = None) -> tuple[list[li
     return segs, cur
 
 
+def _pressing(msgs: list[dict]) -> bool:
+    """A human exchange that cannot wait for its calm (08/12/2026, Monsieur: « les nouvelles informations importantes, les
+    corrections explicites, les demandes de mémorisation et les changements significatifs doivent être traités
+    rapidement »): one of his messages asks to keep or corrects something, or triage (Walter Decision, already run on
+    each incoming message) judged one of them worth telling him or answering. No new decision: triage's is reused."""
+    if any(m["event_type"] == "message.sent" and REMEMBER.search(m.get("content") or "") for m in msgs):
+        return True
+    ids = [str(m["event_id"]) for m in msgs if m["event_type"] != "message.sent"]
+    if not ids:
+        return False
+    with connection() as conn:
+        return bool(conn.execute("""select 1 from triage.decisions where event_id = any(%s::uuid[])
+                                    and (action in ('notify', 'prepare_reply') or urgency = 'now') limit 1""", (ids,)).fetchone())
+
+
 def adaptive_due(msgs: list[dict], now: datetime | None = None) -> tuple[list[list[dict]], list[dict], str | None]:
     """Adaptive policy (P1.1): segments ready now, the waiting tail, and why. The tail is interpreted at once when its
     turn is closed (the assistant answered) and an owner message in it is long or sets something (MARKERS); otherwise
@@ -639,6 +658,8 @@ def adaptive_due(msgs: list[dict], now: datetime | None = None) -> tuple[list[li
         reason = "quiet"
     elif closed and any(len(t) >= LONG_MESSAGE for t in clean):
         reason = "long"
+    elif closed and any(REMEMBER.search(t) for t in clean):
+        reason = "remember"
     elif closed and any(MARKERS.search(t) for t in clean):
         reason = "marker"
     elif closed and any(DIRECTIVE.search(t) for t in clean):
@@ -1251,6 +1272,9 @@ def process_thread(source: str, thread_id: str, *, chat=None, budget: str = "rec
                                                         # of 1:1 traffic = 311 calls instead of 441 at 5 min of calm).
                                                         # No message is skipped as trivial: a lone « oui » or 👍 may
                                                         # accept a proposal made earlier.
+        if tail and _pressing(tail):    # 08/12/2026: what triage found important, or what he asks to keep or
+            segs, tail = segs + [tail], []      # corrects, is read now — the rest of the exchange is the next segment
+            out["reason"] = "important"
     elif (mode or policy()) == "adaptive":
         segs, tail, out["reason"] = adaptive_due(usable, now)
     else:

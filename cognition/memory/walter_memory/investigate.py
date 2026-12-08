@@ -254,10 +254,10 @@ def brief(key: str, version: int | None = None) -> dict:
     with connection() as conn:
         title = _name(conn, base) + (f" — {aspect}" if aspect else "")
         prev = current(conn, key, version)
-        from .understanding import BOND_QUESTION, FACET_QUESTION, OWNER_QUESTION, PERSON_QUESTION, _name_of
+        from .understanding import BOND_QUESTION, OWNER_QUESTION, PERSON_QUESTION, _name_of, facet_question
         person = use_name == "entity" and base != "owner" and not aspect and "+" not in base and (conn.execute(
             "select entity_type from core.entities where entity_id = %s", (base,)).fetchone() or {}).get("entity_type") == "person"
-        question = FACET_QUESTION.format(aspect=aspect, who=_name_of(base)) if aspect else \
+        question = facet_question(aspect, base) if aspect else \
             OWNER_QUESTION if use_name == "entity" and base == "owner" else \
             PERSON_QUESTION.format(who=title) if person else \
             BOND_QUESTION.format(who=title) if use_name == "bond" else USES[use_name].question
@@ -692,7 +692,7 @@ def direct(key: str, *, engine: str = "opus", account: str | None = None, model:
     ONE call, by the routine model (engine="sol": the poste memory_extraction) or by Opus at the given effort on the
     subscription (engine="opus"). Never stored; the points are checked the routine way to count what would hold."""
     from . import llm, privacy
-    from .understanding import (FACET_QUESTION, OWNER_QUESTION, PROMPT, USES, LINKS_FORM, LINKS_RULE, _checked, _gather,
+    from .understanding import (facet_question, OWNER_QUESTION, PROMPT, USES, LINKS_FORM, LINKS_RULE, _checked, _gather,
                                 _name, _name_of, _others, _render, _room, current, facet, split)
     cfg = settings()
     use_name, target = split(key)
@@ -704,7 +704,7 @@ def direct(key: str, *, engine: str = "opus", account: str | None = None, model:
         ev, _ = _gather(conn, use, target, prev)
         ents = _others(conn, ev, base) if use.links and base != "owner" and not aspect else []
     refs, text = _render(use, title, ev, prev, ents, False)
-    question = FACET_QUESTION.format(aspect=aspect, who=_name_of(base)) if aspect else \
+    question = facet_question(aspect, base) if aspect else \
         OWNER_QUESTION if use_name == "entity" and base == "owner" else use.question
     system = PROMPT.format(question=question, room=_room(ev), more_form="", more_rule="",
                            links_form=LINKS_FORM if ents else "", links_rule=LINKS_RULE if ents else "")

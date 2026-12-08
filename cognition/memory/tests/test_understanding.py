@@ -326,3 +326,42 @@ def test_a_count_takes_the_strictest_class_of_what_it_counts():
                       (cls, at, json.dumps({"place_id": place, "start": at.isoformat(), "end": at.isoformat()})))
         rows = [r for r in understanding._habits(c, "owner", ["cloud_allowed", "redacted_cloud", "local_only"]) if "Lieu" in r["text"]]
     assert rows and rows[-1]["cls"] == "local_only"
+
+
+def test_a_point_cut_by_the_old_code_is_completed_from_its_proofs_keeping_its_beginning_and_history():
+    e = thing()
+    [item([e], f"Constat numéro {i}") for i in range(6)]
+    understanding.understand(f"entity:{e}", chat=Model({"points": [point("Fondé.", ["K1", "K2"])]}), decide=never)
+    key = f"entity:{e}"
+    head = "Monsieur a commencé ce projet en 2024 et l'a poursuivi"
+    cut = head + " […] (suite coupée à 300 caractères par l'ancien code ; à compléter à la prochaine lecture)"
+
+    def mark(refs):
+        refs["points"][0]["text"] = cut
+        return refs, ["coupé"]
+    v = understanding.amend(key, mark, reason="test")["version"]
+    wrong = Model({"points": {"0": "Un tout autre énoncé."}})
+    assert understanding.complete_cut(key, chat=wrong)["status"] == "refused"          # beginning not kept: nothing replaced
+    full = head + " jusqu'en 2025, d'après les constats."
+    good = Model({"points": {"0": full}})
+    r = understanding.complete_cut(key, chat=good)
+    assert r["status"] == "amended" and r["completed"] == 1 and "Constat numéro" in good.seen[0]
+    with connection() as c:
+        u = understanding.current(c, key)
+        old = c.execute("select source_refs from views.version where view_key = %s and depth = 'overview' and version = %s",
+                        (key, v)).fetchone()["source_refs"]
+    p = u["points"][0]
+    assert p["text"] == full and p["completed"]["was"] == cut and p["items"]               # proofs and old text kept
+    assert old["points"][0]["text"] == cut                                                 # the earlier version is untouched
+
+
+def test_a_point_without_its_provenance_gets_it_from_its_original_messages():
+    from walter_memory import events
+    sid = f"pytest-meta-{uuid.uuid4().hex[:8]}"
+    ev = events.record_events([{"event_type": "message.sent", "source": "beeper", "source_account": "pytest", "source_id": sid,
+                                "occurred_at": NOW, "content": "Je pars à Lyon", "privacy_class": "cloud_allowed"}])["event_ids"][0]
+    pts = [{"text": "Il part à Lyon.", "kind": "fait", "items": [], "events": [str(ev)]}]
+    with connection() as c:
+        understanding.point_meta(c, pts)
+    assert pts[0]["provenance"] == ["déclaration directe"] and pts[0]["meta_from"] == "messages d'origine"
+    assert pts[0]["text"] == "Il part à Lyon." and pts[0]["kind"] == "fait"
