@@ -88,3 +88,29 @@ def test_an_aspect_reads_only_its_nearest_base_dimension():
          "géographie et mobilité": {"parents": [], "same_as": None, "origin": "base"}}
     assert nearest_base(g, "patrimoine") == {"patrimoine et possessions"}
     assert nearest_base(g, "ancrage et patrimoine") == {"géographie et mobilité"}
+
+
+def test_a_name_is_tied_with_where_it_is_used(monkeypatch):
+    """08/12/2026 (Monsieur: « Une dimension doit être comprise dans son contexte »): the tying model sees, for each name,
+    the nature and name of the entity whose understanding uses it — never the bare name only."""
+    import json as _json
+    import uuid as _uuid
+    from walter_memory import dimensions
+    from walter_memory.db import connection
+    name = f"aspect-{_uuid.uuid4().hex[:6]}"
+    seen = []
+
+    def chat(messages, **kw):
+        seen.append(messages[1]["content"])
+        return {"content": _json.dumps({"dimensions": {name: {"same_as": None, "parents": []}}}), "model": "fake"}
+    real = dimensions.graph
+    monkeypatch.setattr(dimensions, "graph", lambda conn: {n: r for n, r in real(conn).items()      # only this name pending:
+                                                           if n == name or r["attached_by"] is not None})  # real ones untouched
+    with connection() as conn:
+        conn.execute("insert into views.dimension (name, label, origin) values (%s, %s, 'free')", (name, name))
+    try:
+        dimensions.attach(chat=chat, limit=1)
+        assert seen and '"employé"' in seen[0] and '"nature"' in seen[0]
+    finally:
+        with connection() as conn:
+            conn.execute("delete from views.dimension where name = %s", (name,))

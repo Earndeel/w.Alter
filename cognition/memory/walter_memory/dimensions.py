@@ -25,8 +25,8 @@ from .db import connection
 log = logging.getLogger("walter.dimensions")
 
 PROCESSOR = "memory.dimensions"
-VERSION = "dimensions-2"            # 2: each name says whether it describes a person or a subject (07/12/2026)
-BATCH = 120                         # names per model call (names only: a few tokens each)
+VERSION = "dimensions-3"            # 2: person or subject (07/12/2026); 3: each name with where it is used (08/12/2026)
+BATCH = 60                          # names per model call (each with up to three uses in context)
 
 BASE = ("identité", "biographie et parcours", "famille", "entourage", "géographie et mobilité", "formation", "profession",
         "compétences", "personnalité et comportements", "fonctionnement cognitif", "vie émotionnelle",
@@ -79,6 +79,51 @@ def uses(conn) -> dict[str, str]:
     for r in conn.execute(_USES):
         seen.setdefault(norm(r["name"]), set()).add("sujet" if r["kind"] in SUBJECT_KINDS else "personne")
     return {n: "les deux" if len(s) > 1 else next(iter(s)) for n, s in seen.items()}
+
+
+_CONTEXTS = """
+    with cur as (select distinct on (ve.view_key) ve.view_key, ve.source_refs, v.kind, v.title
+                 from views.version ve join views.view v on v.view_key = ve.view_key and v.status = 'active'
+                 where ve.depth = 'overview' and ve.source_refs ? 'points' order by ve.view_key, ve.version desc)
+    select lower(btrim(coalesce(nullif(p->>'aspect', ''), split_part(cur.view_key, '/', 2)))) name, cur.kind, cur.title,
+           left(p->>'text', 160) example
+    from cur, jsonb_array_elements(cur.source_refs->'points') p
+    where lower(btrim(coalesce(nullif(p->>'aspect', ''), split_part(cur.view_key, '/', 2)))) = any(%s)"""
+
+
+def contexts(conn, names: list[str], per: int = 3) -> dict[str, list[dict]]:
+    """name → up to `per` uses: the nature and name of the entity whose understanding uses it, and what is said there
+    (08/12/2026, Monsieur: « Une dimension doit être comprise dans son contexte »)."""
+    out: dict[str, list[dict]] = {}
+    seen: dict[str, set] = {}
+    for r in conn.execute(_CONTEXTS, (list(names),)):
+        n = norm(r["name"])
+        k = (r["kind"], r["title"])
+        if len(out.get(n, [])) >= per or k in seen.setdefault(n, set()):
+            continue
+        seen[n].add(k)
+        out.setdefault(n, []).append({"nature": NATURE.get(r["kind"], r["kind"] or "?"), "entité": r["title"],
+                                      "exemple": " ".join((r["example"] or "").split())})
+    return out
+
+
+NATURE = {"person": "personne", "project": "projet", "service": "service", "organization": "organisation", "place": "lieu",
+          "group": "groupe"}
+
+
+def used_by(conn, ent: str | None, owner: str | None) -> set[str]:
+    """The aspect names the understandings of one entity use (the owner: his portrait, facets and owner views)."""
+    if not ent:
+        return set()
+    like = "entity:owner%" if ent == "owner" else f"entity:{ent}%"
+    rows = conn.execute("""
+        with cur as (select distinct on (ve.view_key) ve.view_key, ve.source_refs
+                     from views.version ve join views.view v on v.view_key = ve.view_key and v.status = 'active'
+                     where ve.depth = 'overview' and ve.source_refs ? 'points' and v.view_key like %s
+                     order by ve.view_key, ve.version desc)
+        select coalesce(nullif(p->>'aspect', ''), split_part(cur.view_key, '/', 2)) name
+        from cur, jsonb_array_elements(cur.source_refs->'points') p""", (like,)).fetchall()
+    return {norm(r["name"]) for r in rows if r["name"]}
 
 
 def note(conn, names) -> int:
@@ -193,20 +238,24 @@ def paths(g: dict, name: str, limit: int = 3) -> list[str]:
 
 # ── tying the free names ───────────────────────────────────────────────────────────────────────────────────────────────
 PROMPT = """Tu ranges des noms de dimensions de compréhension (des aspects d'une personne, d'une relation ou d'un sujet) dans une
-hiérarchie ouverte. Pour chaque nom de la liste « à ranger », réponds :
-- "same_as" : le nom connu qu'il désigne exactement (synonyme réel, même périmètre), sinon null ;
-- "parents" : le ou les noms (connus ou à ranger) qu'il précise, du plus précis au plus général : plusieurs quand il relève
-  vraiment de plusieurs (« jeux vidéo » → « préférences et centres d'intérêt », « activités personnelles », « patrimoine et
-  possessions »), aucun quand aucun ne convient (un aspect technique d'un logiciel n'est pas une dimension d'une personne).
-Chaque nom à ranger dit s'il décrit une « personne », un « sujet » (un projet, un logiciel, un service, un lieu) ou « les
-deux » : un nom de sujet ne va sous une dimension de la base commune (celles d'une personne) que s'il parle vraiment de la vie
-d'une personne (« voix » d'un assistant ou « design » d'une interface ne sont ni la communication ni l'apparence de quelqu'un) ;
-il peut préciser un autre nom de sujet. Ne force aucun rattachement, n'invente aucun nom, ne rattache jamais un nom à
-lui-même. JSON seul :
+hiérarchie ouverte. Chaque nom « à ranger » vient avec où il est employé : la nature de l'entité (personne, projet, service,
+organisation, lieu), son nom, et un exemple de ce qui y est dit. Comprends le nom DANS ce contexte avant de le ranger : un
+même mot n'a pas le même sens partout. L'identité d'une marque ou d'un produit n'est pas l'identité d'une personne ; la
+fidélité visuelle d'un rendu ou d'une génération d'image n'est pas un trait de personnalité ; les bandes-annonces d'une
+application ne sont pas la communication de quelqu'un ; le litige d'une autre personne est un aspect de SA vie, pas de celle
+du propriétaire. Pour chaque nom, réponds :
+- "same_as" : le nom connu qu'il désigne exactement dans ce contexte (synonyme réel, même périmètre), sinon null ;
+- "parents" : le ou les noms connus qu'il précise vraiment dans ce contexte, du plus précis au plus général ; plusieurs quand
+  il relève vraiment de plusieurs ; aucun quand aucun ne convient. Les dimensions de la base commune (celles d'une personne :
+  identité, famille, personnalité et comportements, communication, apparence et style…) ne reçoivent que ce qui décrit la vie
+  d'une personne ; un aspect d'un projet, d'un logiciel, d'un service ou d'une marque va sous un autre nom de sujet ou reste
+  une racine. Un nom qui désigne un seul épisode ou nomme une personne précise (« divorce et litige avec X ») est un sujet
+  particulier : rattache-le à l'aspect général qu'il illustre pour l'entité concernée, jamais plus haut que nécessaire.
+Ne force aucun rattachement, n'invente aucun nom, ne rattache jamais un nom à lui-même. JSON seul :
 {"dimensions": {"<nom à ranger>": {"same_as": null, "parents": ["..."]}}}"""
 
 
-def _ask(names: dict[str, str], known: list[str], cls: str, chat=None) -> dict:
+def _ask(names: dict, known: list[str], cls: str, chat=None) -> dict:
     from . import llm, processing, understanding
     text = json.dumps({"connus": known, "à ranger": names}, ensure_ascii=False)
 
@@ -222,15 +271,21 @@ def _ask(names: dict[str, str], known: list[str], cls: str, chat=None) -> dict:
     return got if isinstance(got, dict) else {}
 
 
-def attach(*, chat=None, limit: int | None = None) -> dict:
+def attach(*, chat=None, limit: int | None = None, again: bool = False, ledger: str | None = None) -> dict:
     """Tie the free names not tied yet: their parents or the name they are another name of. Unknown or circular answers are
-    dropped (logged); a name with no fitting parent is a root of its own. quota.Waiting propagates (the key waits)."""
+    dropped (logged); a name with no fitting parent is a root of its own. quota.Waiting propagates (the key waits).
+    again (08/12/2026, Monsieur: « Corrige les rattachements réellement erronés »): ask once more, in context, for every name
+    the model tied before contexts were given; what changes is written to `ledger` (JSON lines: name, before, after).
+    The owner's equivalences and the base are never asked again."""
     from . import privacy
-    done = dropped = 0
+    done = dropped = changed = 0
+    asked: set[str] = set()
     while True:
         with connection() as conn:
             g = graph(conn)
-            pending = [n for n, r in g.items() if r["attached_by"] is None][:BATCH]
+            pending = [n for n, r in g.items() if n not in asked and
+                       (r["attached_by"] is None or (again and r["attached_by"] == "model"))][:BATCH]
+            asked |= set(pending)
             if limit is not None:
                 pending = pending[:max(0, limit - done)]
             if not pending:
@@ -238,9 +293,10 @@ def attach(*, chat=None, limit: int | None = None) -> dict:
             cls = conn.execute(f"select array_agg(distinct cls) c from ({_NAMES}) x where lower(btrim(name)) = any(%s)",
                                (pending,)).fetchone()["c"] or ["cloud_allowed"]
             used = uses(conn)
+            ctx = contexts(conn, pending)
         known = sorted(n for n, r in g.items() if r["attached_by"] is not None and not r["same_as"])
-        answer = {norm(k): v for k, v in _ask({n: used.get(n, "personne") for n in pending}, known, privacy.strictest(*cls),
-                                              chat).items() if isinstance(v, dict)}
+        answer = {norm(k): v for k, v in _ask({n: {"nature": used.get(n, "personne"), "employé": ctx.get(n, [])} for n in pending},
+                                              known, privacy.strictest(*cls), chat).items() if isinstance(v, dict)}
         with connection() as conn:
             g = graph(conn)
             for n in pending:
@@ -257,13 +313,23 @@ def attach(*, chat=None, limit: int | None = None) -> dict:
                         dropped += 1
                         continue
                     parents.append(p)
-                conn.execute("""update views.dimension set same_as = %s, parents = %s, attached_by = 'model', attached_at = now()
-                                where name = %s and attached_by is null""", (same, parents, n))
+                before = {"same_as": g[n]["same_as"], "parents": list(g[n]["parents"] or [])}
+                if again and g[n]["attached_by"] == "model" and n not in answer:
+                    continue                    # not answered: what it had stays
+                r = conn.execute("""update views.dimension set same_as = %s, parents = %s, attached_by = 'model', attached_at = now()
+                                    where name = %s and (attached_by is null or (%s and attached_by = 'model'))""",
+                                 (same, parents, n, again)).rowcount
+                if r and again and (before["same_as"] != same or sorted(before["parents"]) != sorted(parents)):
+                    changed += 1
+                    if ledger:
+                        with open(ledger, "a") as f:
+                            f.write(json.dumps({"name": n, "before": before, "after": {"same_as": same, "parents": parents},
+                                                "at": datetime.now(timezone.utc).isoformat()}, ensure_ascii=False) + "\n")
                 g[n] = {**g[n], "same_as": same, "parents": parents, "attached_by": "model"}
                 done += 1
         if limit is not None and done >= limit:
             break
-    return {"attached": done, "dropped": dropped}
+    return {"attached": done, "dropped": dropped, **({"changed": changed} if again else {})}
 
 
 # ── reading knowledge by dimension ─────────────────────────────────────────────────────────────────────────────────────
@@ -290,10 +356,13 @@ def knowledge(name: str, *, entity: str | None = None, limit: int = 40) -> dict:
             close = sorted(n for n in g if norm(name) in n or n in norm(name))[:10]
             return {"status": "unknown", "dimension": name, "close": close}
         names = descendants(g, k)
+        if g[k].get("origin") == "base":   # 08/12/2026: a name belongs to the base dimension(s) it is closest to, not to every
+            names = {n for n in names if n == k or k in nearest_base(g, n)}   # base a long chain of parents reaches
         ent = _entity(conn, entity)
         if entity and not ent:
             return {"status": "unknown_entity", "entity": entity}
         owner = entities.owner_id(conn)
+        mine = used_by(conn, ent, owner)
         vfilter, vargs = "", []
         if ent == "owner":
             vfilter = " and (v.view_key like 'entity:owner%%' or %s = any(v.entity_ids))"
@@ -336,7 +405,8 @@ def knowledge(name: str, *, entity: str | None = None, limit: int = 40) -> dict:
                 **({"contested": True} if r["contested"] else {})})
         return {"status": "ok", "dimension": k, "paths": paths(g, k), "entity": entity, "total": len(rows),
                 "shown": min(len(rows), limit),
-                "sub_dimensions": sorted(n for n in names if n != k and resolve(g, n) == n),
+                # 08/12/2026: an entity's own sub-dimensions (Elie's « identité bijoux » is not under his identity)
+                "sub_dimensions": sorted(n for n in names if n != k and resolve(g, n) == n and (not ent or n in mine)),
                 "groups": [{"dimension": d, "paths": paths(g, d), "items": its} for d, its in
                            sorted(groups.items(), key=lambda x: -len(x[1]))]}
 
