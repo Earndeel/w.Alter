@@ -117,3 +117,34 @@ def test_memory_context_never_waits_long_on_a_dead_gateway():
     assert context.memory("rendez-vous demain", url="http://127.0.0.1:9", timeout=1, token=lambda: "t") == ""
     assert context.memory("x", token=lambda: "") == ""           # no credential: skipped, not an error
     assert time.monotonic() - t < 2
+
+
+def test_an_incoming_call_carries_the_open_questions_and_an_outgoing_one_does_not(monkeypatch, tmp_path):
+    monkeypatch.setattr(context, "soul_parts", lambda: [("engine", "Je suis Walter.")])
+    monkeypatch.setattr(context, "memory", lambda q: "")
+    monkeypatch.setattr(context, "questions", lambda: ["- [famille · essentielle] Qui compte le plus pour vous ?"])
+
+    class E:
+        async def history(self, sid, n):
+            return []
+    ins, _ = asyncio.run(context.build(E(), "s", direction="in", reason="", history_n=4, instance_root=str(tmp_path)))
+    assert "Ce que Walter cherche encore à comprendre" in ins and "Qui compte le plus pour vous ?" in ins
+    out, _ = asyncio.run(context.build(E(), "s", direction="out", reason="Rappel", history_n=4, instance_root=str(tmp_path)))
+    assert "Qui compte le plus" not in out
+
+
+def test_questions_are_the_open_life_questions_of_the_memory_view(monkeypatch):
+    import io
+    import json as _json
+    view = ("# Questions\n## Déjà connu (ne pas redemander)\n- famille : 3 points\n"
+            "## Questions ouvertes sur sa vie (…)\n- [famille · essentielle] A ?\n- [santé · utile] B ?\n"
+            "## À lui faire confirmer\n- [x · hypothèse] C\n")
+
+    class R(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(context.urllib.request, "urlopen", lambda req, timeout: R(_json.dumps({"content": view}).encode()))
+    assert context.questions(token=lambda: "t") == ["- [famille · essentielle] A ?", "- [santé · utile] B ?"]

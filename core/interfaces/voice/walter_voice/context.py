@@ -115,6 +115,40 @@ def memory(query: str, *, url: str = MEMORY_URL, timeout: float = MEMORY_TIMEOUT
     return str(out.get("text") or out.get("context") or "")[:12000]
 
 
+QUESTIONS_MAX = 8
+QUESTIONS_RULES = """## Ce que Walter cherche encore à comprendre de Monsieur
+Questions nées de ses données, les plus importantes d'abord, recalculées à chaque appel (ce qu'il a déjà dit n'y est
+plus). Ce n'est pas un questionnaire : seulement quand l'échange s'y prête — il a du temps, il parle de lui, ou il
+propose de discuter — une seule à la fois, dans le fil de ce qu'il raconte, avec ses mots, et jamais pendant une
+demande précise. S'il n'a pas envie, n'insiste pas. Ce qu'il répond est gardé avec l'appel et révise sa compréhension."""
+
+
+def questions(*, url: str = MEMORY_URL, timeout: float = MEMORY_TIMEOUT_S, token=memory_token, n: int = QUESTIONS_MAX) -> list[str]:
+    """08/12/2026 (Monsieur: « Utilise les questions … dans des conversations vocales naturelles », adaptive, no static
+    questionnaire): the open questions about his life, read from Walter Memory's questions view (computed on read from
+    what is understood now), the first few. Optional: the call never waits on it."""
+    tok = token()
+    if not tok:
+        return []
+    req = urllib.request.Request(url + "/v1/views/read", method="POST",
+                                 data=json.dumps({"key": "questions", "depth": "state"}).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = json.loads(r.read() or b"{}")
+    except Exception as e:  # noqa: BLE001
+        log.warning("context: questions unavailable (%s)", type(e).__name__)
+        return []
+    text = str(out.get("content") or out.get("text") or "")
+    lines, inside = [], False
+    for ln in text.splitlines():
+        if ln.startswith("## "):
+            inside = ln.startswith("## Questions ouvertes")
+        elif inside and ln.startswith("- [") :
+            lines.append(ln)
+    return lines[:n]
+
+
 async def build(engine, session_id: str, *, direction: str, reason: str, history_n: int, instance_root: str | None):
     history = []
     try:
@@ -123,11 +157,13 @@ async def build(engine, session_id: str, *, direction: str, reason: str, history
         log.warning("context: history unavailable (%s)", getattr(e, "code", type(e).__name__))
     recent = " ".join(h["text"] for h in history[-4:] if h["role"] == "user")
     query = reason or recent or "Monsieur m'appelle au téléphone"
-    souls, comm, mem = await asyncio.gather(asyncio.to_thread(soul_parts), asyncio.to_thread(communication, instance_root),
-                                            asyncio.to_thread(memory, query))
+    souls, comm, mem, qs = await asyncio.gather(asyncio.to_thread(soul_parts), asyncio.to_thread(communication, instance_root),
+                                                asyncio.to_thread(memory, query), asyncio.to_thread(questions))
     blocks = [t for _, t in souls] + [comm, CALL_RULES]
     blocks.append("## Cet appel\n" + ("Monsieur t'appelle." if direction == "in" else
                                       f"C'est toi qui appelles Monsieur. Raison : {reason or 'non précisée'}."))
     if mem:
         blocks.append("## Mémoire (contexte préparé pour cet appel)\n" + mem)
+    if qs and direction == "in":         # his call, his time: an outgoing call has its own reason
+        blocks.append(QUESTIONS_RULES + "\n" + "\n".join(qs))
     return "\n\n".join(b for b in blocks if b), [{"role": h["role"], "text": h["text"][:2000]} for h in history]
