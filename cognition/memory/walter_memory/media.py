@@ -50,11 +50,11 @@ log = logging.getLogger("walter.media")
 PROCESSOR = "media.derive"            # processing.queue / stats key
 VERSION = "media/v1"                  # core.objects.derived_processor
 STT_POSTE, VISION_POSTE = "stt", "vision"
-DEFAULTS = {"audio": "on", "document": "on", "image": "off", "video": "off", "max_audio_mb": 25,
-            "max_document_mb": 50, "max_image_mb": 15, "max_text_chars": 20000, "per_run": 200,
+DEFAULTS = {"audio": "on", "document": "on", "image": "off", "video": "off", "archive": "on", "max_audio_mb": 25,
+            "max_document_mb": 50, "max_archive_mb": 1024, "max_image_mb": 15, "max_text_chars": 20000, "per_run": 200,
             "est_usd_audio": 0.0003, "est_usd_image": 0.002}
-GROUP = {"audio": "audio", "document": "document", "image": "image", "screenshot": "image", "video": "video"}
-DERIVED_KIND = {"audio": "transcript", "document": "extract", "image": "ocr", "video": "caption"}
+GROUP = {"audio": "audio", "document": "document", "image": "image", "screenshot": "image", "video": "video", "archive": "archive"}
+DERIVED_KIND = {"audio": "transcript", "document": "extract", "image": "ocr", "video": "caption", "archive": "extract"}
 MODEL_GROUPS = ("audio", "image", "video")
 REJECTED_AFTER = 4                    # every route refused the input itself this many times in a row → a final state
 # STT request shape of the Router's `stt` poste (serve/oneshot.transcribe): input_audio part + this instruction
@@ -164,6 +164,26 @@ def sniff(path: Path, mime: str) -> str:
     if head.startswith((b"BEGIN:VC", b"BEGIN:VCALENDAR")):
         return "text/plain"
     return mime
+
+
+def archive_inventory(path: Path, max_chars: int) -> str:
+    """A ZIP's contents as text: how many files of each kind, then their names and sizes (folders skipped)."""
+    from collections import Counter
+    from datetime import datetime
+    with zipfile.ZipFile(path) as z:
+        files = [i for i in z.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")]
+    kinds = Counter((Path(i.filename).suffix.lower() or "(sans extension)") for i in files)
+    head = (f"Archive ZIP : {len(files)} fichiers ({sum(i.file_size for i in files) / 1e6:.1f} Mo décompressés) — "
+            + ", ".join(f"{n} {k}" for k, n in kinds.most_common()))
+    lines = [head] + [f"- {i.filename} ({i.file_size / 1e3:.0f} ko, {datetime(*i.date_time):%d/%m/%Y})" for i in files]
+    out, size = [], 0
+    for ln in lines:
+        if size + len(ln) + 1 > max_chars:
+            out.append(f"… et {len(lines) - len(out)} autres fichiers")
+            break
+        out.append(ln)
+        size += len(ln) + 1
+    return "\n".join(out)
 
 
 def _ocr_pdf(path: Path, max_chars: int) -> str:
@@ -331,6 +351,12 @@ def derive(object_id: str, *, force: bool = False, budget: str = "recurring", ch
             return {**out, "status": "refused", "reason": str(e)}
     with tempfile.TemporaryDirectory(prefix="walter-media-", dir="/var/tmp") as d:
         path = _fetch(row["id"], d)
+        if g == "archive":      # 08/12/2026: what an archive holds, listed on the VM (no model): searchable by its
+            try:                # files' names; its files themselves are not unpacked into the vault (yet)
+                text = archive_inventory(path, int(settings().get("max_text_chars", 20000)))
+            except (zipfile.BadZipFile, OSError):
+                return write("", dkind, None, {"result": "skipped", "reason": "unreadable"})
+            return write(text, dkind, "inventaire", {"result": "text" if text else "empty"})
         if g == "document":
             try:
                 text, how = extract_document(path, row["mime"], row["original_name"],

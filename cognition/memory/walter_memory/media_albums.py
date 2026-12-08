@@ -438,7 +438,7 @@ def derive_live(object_id: str) -> dict:
         if tier == "noise":
             return {"object_id": r["id"], "status": "skipped", "reason": why}
         near = [x for x in _rows(conn, thread=(r["source"], r["thread_id"]))
-                and timedelta(0) <= r["occurred_at"] - x["occurred_at"] <= ALBUM_GAP and x["id"] != r["id"]
+                if timedelta(0) <= r["occurred_at"] - x["occurred_at"] <= ALBUM_GAP and x["id"] != r["id"]
                 and triage(x, close)[0] != "noise"] if r.get("thread_id") else []
     album = sorted(near, key=lambda x: x["occurred_at"])[-(ALBUM_MAX - 1):] + [r]
     out = read_album(album)
