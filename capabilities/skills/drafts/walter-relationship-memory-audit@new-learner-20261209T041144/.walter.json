@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-09T04:11:44.161406+00:00",
+ "description": "Use when answering questions about a relationship from Walter's memory, checking whether a communication pattern was actually recorded, or drafting a follow-up grounded in prior exchanges.",
+ "domain": "walterversionedmemory",
+ "kind": "new",
+ "reason": "The session demonstrated a repeatable workflow across bond state, person details, search hits, source events, and recent thread history. The key pitfall was that the current record measured Monsieur's outgoing style, while a separate older record described the other participant's style. This is a Walter memory verification procedure, not a duplicate of live Beeper chat handling. [session walter/vm/4ceabf78-704b-4696-b090-6b058cd2261b]",
+ "runtime": "learner",
+ "session_id": "walter/vm/4ceabf78-704b-4696-b090-6b058cd2261b",
+ "target": "walter-relationship-memory-audit"
+}
