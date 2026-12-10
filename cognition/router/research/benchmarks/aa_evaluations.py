@@ -48,6 +48,10 @@ INDEXES = {"idx_engineering": "engineering", "idx_economics": "economics", "idx_
            "idx_medical": "healthcare-and-medical", "idx_legal": "legal", "idx_strategy_ops": "strategy-and-ops"}
 # evaluations whose scores are not (or not all) in the model-page catalogue: read from their own page as well
 PAGE_ONLY = ("healthbench", "healthbench_pro", "cyber")
+# evaluation pages whose leaderboard (initialModels[].score) is that evaluation itself. AA dropped the `cyberIndex` field
+# from the Cyber Index page's model objects around 2026-12-09 and kept the same value as `score` (checked 27/27 equal,
+# 2026-12-10). Not HealthBench: its page `score` does not match the catalogue's healthbench field.
+PAGE_SCORE = ("cyber",)
 
 
 def _objects(page: str) -> list[dict[str, Any]]:
@@ -87,6 +91,15 @@ def _index_models(page: str) -> list[dict[str, Any]]:
     return out
 
 
+def page_scores(page: str, key: str) -> list[dict[str, Any]]:
+    """The evaluation page's own leaderboard as model objects carrying the evaluation field (merge() reads them like any
+    other object; the field read from _objects, when AA publishes it, comes first and wins)."""
+    field = EVALS[key][0]
+    return [{"slug": m["slug"], "name": m.get("name"), "shortName": m.get("shortName"),
+             "mitigationStatus": m.get("mitigationStatus"), field: m["score"]}
+            for m in _index_models(page) if _num(m.get("score")) is not None]
+
+
 def _num(v: Any) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -111,7 +124,10 @@ def source_aa_eval() -> tuple[dict, datetime, str]:
     for key in PAGE_ONLY:
         url = EVAL_URL.format(EVALS[key][1])
         try:
-            objects += _objects(fetch_text(url))
+            page = fetch_text(url)
+            objects += _objects(page)
+            if key in PAGE_SCORE:
+                objects += page_scores(page, key)
             pages[key] = url
         except Exception as exc:  # noqa: BLE001 — one page must not lose the others
             errors.append(f"{key}: {exc}"[:160])

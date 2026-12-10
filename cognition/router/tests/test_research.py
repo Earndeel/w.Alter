@@ -252,3 +252,22 @@ def test_a_trusted_access_model_is_flagged_and_never_ranked():
     doc = {"evals": {k: {"unit": u} for k, (_, _, u) in aa_evaluations.EVALS.items()}, "data": list(models.values())}
     rows = {r["external_key"]: r for r in parse_benchmarks("aa_eval", doc) if r["task"] == "cyber"}
     assert rows["m-closed"]["extra"].get("trusted_access") and not rows["m-open"]["extra"].get("trusted_access")
+
+
+def test_cyber_index_read_from_the_page_leaderboard_when_the_field_is_gone():
+    """2026-12-10: AA's Cyber Index page dropped `cyberIndex` from its model objects; the value is now the leaderboard's
+    `score` (initialModels). The old field still wins when present; the trusted-access flag follows."""
+    new = _flight({"children": [{"initialModels": [
+        {"slug": "m-open", "shortName": "Open", "score": 37.27, "mitigationStatus": "standard",
+         "scoreByEvaluation": {"cwe-bench-aa": 0.65}},
+        {"slug": "m-closed", "shortName": "Closed", "score": 68.66, "mitigationStatus": "unmitigated"}]}]})
+    assert aa_evaluations._objects(new) == []
+    models = aa_evaluations.merge(aa_evaluations._objects(new) + aa_evaluations.page_scores(new, "cyber"))
+    assert models["m-open"]["cyber"] == 37.27 and models["m-closed"].get("trusted_access")
+    doc = {"evals": {k: {"unit": u} for k, (_, _, u) in aa_evaluations.EVALS.items()}, "data": list(models.values())}
+    rows = {r["external_key"]: r for r in parse_benchmarks("aa_eval", doc) if r["task"] == "cyber"}
+    assert rows["m-open"]["score"] == 37.27 and rows["m-open"]["score_unit"] == "AA index"
+    old = _flight({"models": [{"slug": "m-open", "cyberIndex": 40.0}]})
+    both = aa_evaluations.merge(aa_evaluations._objects(old) + aa_evaluations.page_scores(new, "cyber"))
+    assert both["m-open"]["cyber"] == 40.0
+    assert aa_evaluations.PAGE_SCORE == ("cyber",)
