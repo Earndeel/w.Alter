@@ -104,8 +104,8 @@ PHRASES = {
     "Abonnements indisponibles : ": "Subscriptions unavailable: ",
     "Valeur API = tokens réellement consommés, au prix catalogue de l’éditeur. ":
         "API value = tokens actually used, at the vendor’s list price. ",
-    "Tokens vus sur la VM : Hermes et Codex pour ChatGPT Plus, Claude Code pour Claude Pro. ":
-        "Tokens seen on the VM: Hermes and Codex for ChatGPT Plus, Claude Code for Claude Pro. ",
+    "Pour ChatGPT Plus, les tokens observés proviennent des sessions Codex de la VM et du journal de Walter Router. ":
+        "For ChatGPT Plus, observed tokens come from the VM's Codex sessions and the Walter Router journal. ",
     "Coût du million à ton rythme = prix de la semaine ÷ tokens de la semaine. ":
         "Cost per million at your pace = the week’s price ÷ the week’s tokens. ",
     "Notre mesure ChatGPT = valeur API consommée entre deux lectures du compteur ÷ points gagnés, ramenée à 100 % (un plancher : l’usage hors de la VM fait monter le compteur sans tokens vus ici). ":
@@ -138,6 +138,24 @@ PHRASES = {
         "Converted with ModelDial: the plan’s measured quota on the reference model (the L1–L3 model when the plan serves "
         "it). The meter is shared by every model of the plan: the value is a reading on that model, not a sum. Meters "
         "re-read after each agent turn and every 30 minutes.",
+    # « Fournisseurs » tab (2026-12-01)
+    "🔌 Fournisseurs": "🔌 Providers", "Fournisseurs": "Providers",
+    "Ce qu’il reste sur chaque compte prépayé, ce que Walter y a dépensé ces 7 derniers jours et combien de temps le solde tient à ce rythme. Soldes lus en direct sur le compte de chaque fournisseur (lecture gratuite) à l’ouverture de cet onglet.":
+        "What is left on each prepaid account, what Walter spent there over the last 7 days and how long the balance "
+        "lasts at that pace. Balances read live on each provider’s account (a free read) when this tab opens.",
+    "Dépensé (7 j)": "Spent (7 d)", "Au rythme actuel": "At the current pace", "État": "Status",
+    "Abonnements cette semaine": "Subscriptions this week", "Reste cette semaine": "Left this week",
+    "Valeur API restante": "API value left", "Soldes indisponibles : ": "Balances unavailable: ",
+    "Modèles revendus (texte, image, vidéo), dernier recours payant": "Resold models (text, image, video), last paid resort",
+    "Claude, GPT et médias (image, vidéo, musique) à prix réduit": "Claude, GPT and media (image, video, music) at a discount",
+    "Modèles non censurés": "Uncensored models", "Décision Drex Max (secours du poste décision)": "Drex Max decision (fallback of the decision poste)",
+    "Décision D1.2 Ultra (poste décision)": "D1.2 Ultra decision (decision poste)", "Quelques modèles texte": "A few text models",
+    "Appels vocaux Telegram (Gemini Live)": "Telegram voice calls (Gemini Live)",
+    "Liquid n’expose pas son solde par API": "Liquid exposes no balance through its API",
+    "Arnict n’expose pas son solde par API": "Arnict exposes no balance through its API",
+    "facturé par Google, solde non exposé par l’API": "billed by Google, no balance exposed through the API",
+    "accès fermé par Venice": "access closed by Venice", " $ achetés au total": " $ bought in total",
+    "1 crédit = ": "1 credit = ", " crédits": " credits", " $ réservés": " $ held",
     # footer
     "Modèles suivis": "Models tracked",
     "Classements recalculés le ": "Leaderboards recomputed on ",
@@ -178,6 +196,17 @@ JS = {
         "republication of this page (20 to 60 minutes).",
     "Lancement…": "Starting…", "Échec du lancement": "Launch failed", "'fr-FR'": "'en-GB'",
     "'Indice '": "'Index '", "' $ par tâche'": "' $ per task'",
+    # « Fournisseurs » tab (2026-12-01)
+    "ok:'Correct',low:'Bas',empty:'Épuisé',unreadable:'Non lisible',unknown:'Lecture impossible'":
+        "ok:'Fine',low:'Low',empty:'Empty',unreadable:'Not readable',unknown:'Read failed'",
+    "'plus d’un an'": "'over a year'", "'moins d’un jour'": "'under a day'", "' jours'": "' days'",
+    "'lecture impossible ('": "'read failed ('", "'compteur non lisible : quota non mesuré'": "'meter not readable: quota not measured'",
+    "' title=\"Moins de '": "' title=\"Under '", "' $ et ne tient pas deux mois au rythme actuel\"'": "' $ and not lasting two months at the current pace\"'",
+    "'Soldes lus en direct le '": "'Balances read live on '",
+    'data-l="Reste"': 'data-l="Left"', 'data-l="État"': 'data-l="Status"', 'data-l="Dépensé (7 j)"': 'data-l="Spent (7 d)"',
+    'data-l="Au rythme actuel"': 'data-l="At the current pace"', 'data-l="Reste cette semaine"': 'data-l="Left this week"',
+    'data-l="Valeur API restante"': 'data-l="API value left"', 'data-l="Remise à zéro"': 'data-l="Resets"',
+    "'Dernière vérification enregistrée ; lecture en direct en cours… '": "'Last stored check; live read in progress… '",
 }
 STEPS = {"1/4 recherche et analyse": "1/4 research and analysis", "2/4 agent de recherche (modèle économique)": "2/4 research agent (economy model)", "3/4 analyse finale et notifications": "3/4 final analysis and notifications", "4/4 Hermes et page": "4/4 Hermes and page"}
 PHRASES.update({k.replace("'", "&#x27;"): v.replace("'", "&#x27;") for k, v in list(PHRASES.items()) if "'" in k})
