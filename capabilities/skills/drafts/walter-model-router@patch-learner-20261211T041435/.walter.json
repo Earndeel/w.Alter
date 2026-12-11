@@ -1,0 +1,11 @@
+{
+ "base_sha": "cec7ecfd02adf3e7e76228ce6c01b85a3aef08760c058f707f45043ab9516ce9",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-11T04:14:35.522187+00:00",
+ "domain": "models",
+ "kind": "patch",
+ "reason": "This extends the Router skill with a repeatable Portal audit across session events, Context shadow plans, and actual runtime selections, then a benchmark and rollout procedure for Decision's tier rubric. The session found that the old rubric underweighted multi-step execution, observed a replay improvement from 18/25 to 22/25, and exposed two concrete pitfalls: treating the structured choice as a flat score map and silently dropping the tier signal by adding an unsupported manifest field. Router documentation tests passed, but Context still had two failures, so the procedure preserves baseline comparison as a separate check. [session claude_code/vm/97aea6d8-ab02-456e-a35e-3a4691239fde]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/97aea6d8-ab02-456e-a35e-3a4691239fde",
+ "target": "walter-model-router"
+}
