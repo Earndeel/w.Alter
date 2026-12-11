@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-11T04:15:23.851135+00:00",
+ "description": "Use when updating product copy, promotional video, or the 3D viewer in Monsieur's Shopify project and verifying the change on a draft theme.",
+ "domain": "shopifystorefrontmaintenance",
+ "kind": "new",
+ "reason": "The session exposed a reusable Shopify workflow not covered by generic debugging or GUI skills: two viewer speed changes required editing the source, checking the generated bundle, and uploading a specific draft-theme asset. A build succeeded after a no-op substitution, a Liquid word limit could truncate successfully updated copy, and a 200 password response caused a false missing-element diagnosis. The same workflow also covers the project's reusable promotional-video uploader and separates shared product writes from draft-only theme changes. [session claude_code/vm/a79680dc-432e-4300-b20b-3cebe2ad8375]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/a79680dc-432e-4300-b20b-3cebe2ad8375",
+ "target": "shopify-draft-product-updates"
+}
