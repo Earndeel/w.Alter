@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-11T11:45:24.491447+00:00",
+ "description": "Use when Monsieur wants to generate or test a Tripo H3.5 GLB via NanoGPT, or use a raw Tripo mesh as the basis for a Sir Edmund jewellery asset.",
+ "domain": "3d-generation",
+ "kind": "new",
+ "reason": "The session recovered an otherwise hard-to-find NanoGPT 3D submit/poll contract from the published MCP package, generated a Tripo asset and exercised a project-specific Blender handoff. No existing skill covers this 3D path. The procedure preserves the useful API discovery and geometry checks without presenting the rejected jewellery finish as solved. [session claude_code/vm/203d0c61-ed0c-4ac1-8af4-4eccf6508fc8]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/203d0c61-ed0c-4ac1-8af4-4eccf6508fc8",
+ "target": "nanogpt-tripo-image-to-3d"
+}
