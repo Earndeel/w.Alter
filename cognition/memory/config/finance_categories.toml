@@ -1,0 +1,48 @@
+# Spending categories read deterministically from the merchant's name (walter_memory.finances, 2026-12-04).
+# Neutral defaults: well-known brands and generic words. An instance adds its own local merchants in
+# @instance/config/memory/finance_categories.toml (same format, read after this file: its words win).
+# Each category lists words matched against the folded merchant key (« Uber *Trip 123 » → « uber »): a word matches
+# a whole word or the start of the key. First category whose word matches wins, in the order of this file.
+# A category is a reading, not a truth: « non classé » stays visible, nothing is guessed by a model.
+
+[categories]
+"livraison de repas" = ["uber eats", "foodpanda", "grab food", "deliveroo", "just eat", "skipthedishes", "doordash",
+                        "line man", "delivery hero", "glovo", "wolt", "robinhood food"]
+"transport" = ["ubr", "grab", "uber", "bolt", "didi", "lyft", "taxi", "bts", "mrt", "metro de", "stm", "ratp", "sncf", "ouigo",
+               "blablacar", "linepay bts", "navigo", "free now", "heetch", "semta", "tcl"]
+"carburant et route" = ["totalenergies", "petrocan", "stationnement", "esso", "shell", "total", "bp", "ultramar", "petro canada", "vinci autoroutes",
+                        "aprr", "sanef", "autoroute", "parking", "indigo", "ptt", "caltex"]
+"courses" = ["foodland", "lotte mart", "relay", "carrefour", "lidl", "aldi", "intermarche", "leclerc", "auchan", "casino", "monoprix", "franprix", "super u",
+             "tops", "big c", "villa market", "lotus", "maxi", "metro", "iga", "provigo", "super c", "walmart",
+             "costco", "dollarama", "familymart", "lawson", "eleven", "seven eleven", "mini big c", "donki", "gourmet market",
+             "epicerie", "marche", "picard", "biocoop", "hello fresh", "couche tard", "spar"]
+"restaurants et cafés" = ["wendy s", "cold stone", "mcdonald", "kfc", "burger king", "subway", "starbucks", "tim hortons", "boost juice", "pizza",
+                          "restaurant", "resto", "cafe", "coffee", "brasserie", "boulangerie", "marie blachere", "sushi",
+                          "kitchen", "bistro", "grill", "a w canada", "five guys", "paul"]
+"bars et sorties" = ["au bureau", "bar", "pub", "brewery", "biere", "club", "lounge"]
+"voyages et hébergement" = ["go to gate", "gotogate", "vayama", "b b world", "booking com", "airbnb", "agoda", "expedia", "hotel", "marriott", "hilton", "accor", "ibis",
+                            "novotel", "air france", "airasia", "thai airways", "easyjet", "ryanair", "air canada",
+                            "transavia", "trip com", "klook", "hostel"]
+"IA, cloud et outils" = ["suno", "xiaomi mimo", "openai", "chatgpt", "anthropic", "claude", "openrouter", "kie ai", "perplexity", "fal ai",
+                         "google cloud", "aws", "amazon web services", "digitalocean", "oracle", "hetzner", "ovh",
+                         "cloudflare", "github", "vercel", "shopify", "iproyal", "replicate", "runpod", "elevenlabs",
+                         "midjourney", "cursor", "notion", "capcut", "canva", "adobe", "shadow", "realdebrid", "torbox",
+                         "namecheap", "godaddy", "venice", "brightdata", "nordvpn", "proton"]
+"abonnements et contenus" = ["netflix", "spotify", "youtube", "apple", "itunes com", "google", "disney", "prime video",
+                             "deezer", "microsoft", "xbox", "playstation", "steam", "twitch", "patreon", "crunchyroll",
+                             "audible", "kindle"]
+"jeux d'argent" = ["pokerstars", "winamax", "betclic", "unibet", "fdj", "pmu", "casino online", "stake"]
+"achats en ligne" = ["dji store", "parcel up", "amazon", "aliexpress", "lazada", "shopee", "temu", "taobao", "ebay", "cdiscount", "fnac", "wish",
+                     "vinted", "leboncoin", "rakuten", "zalando", "groupon"]
+"maison et bricolage" = ["structube", "mr d i", "ikea", "leroy merlin", "castorama", "brico", "quincaillerie", "home depot", "rona", "canadian tire",
+                         "action", "dollartheque", "hornbach", "boulanger", "darty"]
+"vêtements et sport" = ["crockett jones", "uf pro", "cimalp", "nocibe", "uniqlo", "decathlon", "h m", "zara", "nike", "adidas", "kiabi", "celio", "jules", "primark",
+                        "sports experts"]
+"santé et pharmacie" = ["medconsult", "clinic", "dermatolo", "institute of dermatolo", "pharmacie", "pharmaprix", "jean coutu", "boots", "watsons", "doctolib", "clinique",
+                        "hopital", "hospital", "dentist", "optic", "medecin"]
+"loisirs et culture" = ["cirque du soleil", "cgr cinemas", "cinemas", "cultura", "renaud bray", "climb up", "wam park", "cinema", "movie theater", "guzzo", "cineplex", "ugc", "pathe", "la ronde", "musee", "museum",
+                        "theatre", "concert", "ticketmaster", "fnac spectacles", "bowling", "escape"]
+"télécom" = ["mobimatter", "opn trueiservicepay", "true", "ais", "dtac", "free mobile", "orange", "sfr", "bouygues", "fizz", "videotron", "bell", "rogers",
+             "telus", "koodo", "lebara", "airalo", "holafly"]
+"assurances et administrations" = ["assurances", "assurance", "government of canada", "goverment of canada", "impots", "dgfip", "ants", "prefecture", "amende", "centraledac"]
+"services financiers" = ["alipay", "wise", "paypal", "revolut", "western union", "remitly", "binance", "coinbase", "kraken"]

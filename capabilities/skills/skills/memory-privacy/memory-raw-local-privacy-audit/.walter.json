@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "The session uncovered a reusable privacy failure that vault-lookup does not cover: a raw-local vault object still surfaced through metadata and search because the cloud ceiling could also be local_only. The fix covered vault reads and future indexing, reversibly hid 13 existing chunks, and verified cloud exclusion while retaining VM-local vault access. The audit also found that psql was unavailable and that the MCP test failure reproduced on the baseline. [session claude_code/vm/160ffe94-d6b7-427c-9109-a88440bbc6d1]",
+ "store_sha": "adc9edc4439fe97179500d731f1f0d1829f28dccb9146b74f3c6c9c4b75c8b05"
+}

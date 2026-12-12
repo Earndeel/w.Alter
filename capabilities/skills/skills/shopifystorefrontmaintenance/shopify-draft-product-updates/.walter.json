@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "The session exposed a reusable Shopify workflow not covered by generic debugging or GUI skills: two viewer speed changes required editing the source, checking the generated bundle, and uploading a specific draft-theme asset. A build succeeded after a no-op substitution, a Liquid word limit could truncate successfully updated copy, and a 200 password response caused a false missing-element diagnosis. The same workflow also covers the project's reusable promotional-video uploader and separates shared product writes from draft-only theme changes. [session claude_code/vm/a79680dc-432e-4300-b20b-3cebe2ad8375]",
+ "store_sha": "2ca2f8c610dc88eb16d817d7809a5c78ae5e56a6db93424c9743908b4e90a1ae"
+}

@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "This adds a project-specific procedure for recurring catalogue conversions that none of the listed skills covers. The Kensington run established the script chain, placement overlay, isolated dependency install, voxel-space fix for a leaking mirrored seam, and render/export checks. It also exposed a concrete failure mode: Blender logged a remeshing exception while the background command reported exit code 0. [session claude_code/vm/726dfd39-21d1-48dc-8147-eec1cda5e59a]",
+ "store_sha": "315a4280349ec03c09fe432b194ab2d6b11ee68b2a1cbbbcb2e38dce6651260e"
+}

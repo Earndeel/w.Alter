@@ -1,0 +1,9 @@
+[Unit]
+Description=Walter Memory: look for a due Builder investigation every hour (no-op when none is due, paused or over the subscriptions' pace)
+
+[Timer]
+OnBootSec=20min
+OnUnitInactiveSec=1h
+
+[Install]
+WantedBy=timers.target

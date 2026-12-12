@@ -1,0 +1,21 @@
+---
+name: memory-raw-local-privacy-audit
+description: Use when auditing or fixing whether a raw-local source in W.Alter Memory stays on Monsieur's VM across vault reads, search indexing, and cloud-facing retrieval.
+---
+
+## Trace the policy through every read path
+
+1. Work in `/walter/cognition/memory`. Run `git status --short` and leave unrelated work intact. Start with `rg -n 'raw_local_sources|cloud_ceiling|def get_object|def search|def index_pending' walter_memory /opt/walter-core/server.py`. Trace canonical event filtering in `walter_memory/events.py`, the policy in `walter_memory/privacy.py`, vault metadata and byte reads in `walter_memory/objects.py`, object chunk creation and retrieval in `walter_memory/search.py`, and the effective scope passed by `walter_memory/cli.py` and `/opt/walter-core/server.py`.
+2. Do not infer VM-only access from `privacy_class='local_only'` or a secure storage zone. The cloud ceiling can itself resolve to `local_only`. Check that source-level exclusion survives that configuration and that actual VM-local access still works. Audit vault listings and derived-text snippets, bytes fetched by direct reference, and object search chunks independently. Event filtering alone does not cover vault objects.
+3. If `psql` is missing, use `cd /walter/cognition/memory` and `walter-python` with `from walter_memory.db import connection`. Use parameterized queries and report only counts. For a configured source list bound as `(sources,)`, inventory existing object chunks with `SELECT source, hidden, count(*) FROM search.chunks WHERE kind='object' AND source = ANY(%s) GROUP BY source, hidden`. Do not print the database URL, object names, snippets, or payloads.
+
+## Close future and existing exposure separately
+
+4. Apply the configured raw-local policy to vault metadata queries before snippets are returned, to direct downloads before filesystem or S3 access, and to object indexing before chunks are created. Use the existing policy configuration, not a hard-coded source name. Preserve VM-local reads and the privacy-class checks. Confirm there is no second object indexing path.
+5. Add regression coverage to `tests/test_read_privacy.py` using synthetic fixtures. Exercise cloud-facing reads with the ceiling set to `local_only`, along with the allowed local path. Assert cloud metadata search excludes the source, direct cloud download is denied before storage access, and indexing skips the source. Run `timeout 300 walter-python -m pytest -q -p no:logging tests/test_read_privacy.py`. If the MCP facade test reports `NameError: name 'EventsOrder' is not defined`, compare against a clean baseline without disturbing unrelated changes; that error was already present in the audited session.
+6. With authorization, make a bounded, reversible cleanup of existing exposed chunks. Preview the affected count first. In one transaction, save the touched rows' identifiers and previous visibility state in a restricted rollback record, then apply `UPDATE search.chunks SET hidden=true, hidden_reason='raw_local_source' WHERE kind='object' AND source = ANY(%s) AND hidden IS NOT TRUE`, binding only the configured raw-local sources. Verify the changed count and confirm there are no visible matching chunks. Do not delete chunks, overwrite existing hide reasons, or launch bulk reconciliation. Hiding these chunks can remove them from local full-text search too; verify local vault access separately.
+
+## Verify against the running VM
+
+7. Reload the affected long-lived reader if needed. In the audited setup this included `systemctl restart walter-context-preflight`. Check with `systemctl is-active walter-context-preflight walter-memory-pipeline walter-memory-gateway`; `activating` is not a successful result. Wait and inspect `systemctl status walter-context-preflight --no-pager` if it persists.
+8. Use a controlled marker that exists in a local fixture. Check `walter-memory media search --limit 5 --cloud-safe -- "$marker"`, the cloud-facing Memory full-text search, and direct-reference denial. Verify `walter-memory media search --limit 5 --source "$source" -- ""` still finds the fixture locally. Keep raw output out of reports; record counts and pass/fail results. Commit only the scoped code and tests.

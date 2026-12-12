@@ -1,0 +1,101 @@
+{
+ "$id": "walter-realtime.v1",
+ "title": "Walter Realtime v1 — real-time speech sessions of walter-llm (2026-11-29)",
+ "description": "WebSocket ws://127.0.0.1:8894/v1/realtime?task=<poste> (default speech_to_speech), header Authorization: Bearer <agent token>. The poste's model and route are the Router's choice; the client never names a model or a provider. Text frames = JSON messages, binary frames = PCM16 LE mono audio (client → gateway at in_rate, gateway → client at out_rate). Errors are events {type:error, code, detail, fatal}; fatal closes the session (e.g. no_realtime_route: no route of the poste can open a live session). Upstream resumptions are transparent (reconnecting / resumed). Logged without content: one models.exec_log row per session (kind realtime).",
+ "client": {
+  "session.start": {
+   "required": [
+    "type"
+   ],
+   "properties": {
+    "instructions": "string",
+    "voice": "string (provider voice name)",
+    "tools": "[{name, description, parameters (JSON schema)}] ≤ 16",
+    "history": "[{role: user|assistant, text}]",
+    "greeting": "string (optional first line to say)",
+    "vad": "{silence_ms, prefix_ms}"
+   }
+  },
+  "tool.result": {
+   "required": [
+    "call_id",
+    "name",
+    "output"
+   ],
+   "properties": {
+    "scheduling": "when_idle (default) | interrupt | silent"
+   }
+  },
+  "text": {
+   "required": [
+    "text"
+   ],
+   "description": "a text turn (system notes in brackets)"
+  },
+  "audio.end": {
+   "description": "the input stream pauses (no more audio for now)"
+  },
+  "session.end": {}
+ },
+ "server": {
+  "session.ready": {
+   "properties": {
+    "model_id": "Router model id",
+    "provider": "string",
+    "in_rate": 16000,
+    "out_rate": 24000,
+    "async_tools": "bool"
+   }
+  },
+  "speech.started": {},
+  "speech.stopped": {},
+  "transcript.in": {
+   "properties": {
+    "text": "string",
+    "interim": "bool"
+   }
+  },
+  "transcript.out": {
+   "properties": {
+    "text": "string"
+   }
+  },
+  "interrupted": {
+   "description": "the user spoke over the model: drop the audio not yet played"
+  },
+  "generation.done": {},
+  "turn.done": {},
+  "tool.call": {
+   "properties": {
+    "call_id": "string",
+    "name": "string",
+    "arguments": "object"
+   }
+  },
+  "tool.cancel": {
+   "properties": {
+    "call_ids": "[string]"
+   },
+   "description": "the model no longer waits for these results (the work itself is the client's to stop or not)"
+  },
+  "reconnecting": {},
+  "resumed": {},
+  "usage": {
+   "properties": {
+    "prompt_tokens": "int",
+    "response_tokens": "int",
+    "total_tokens": "int"
+   }
+  },
+  "error": {
+   "properties": {
+    "code": "string",
+    "detail": "string",
+    "fatal": "bool"
+   }
+  }
+ },
+ "consumers": [
+  "core/interfaces/voice (walter-voice, Telegram calls)"
+ ]
+}
