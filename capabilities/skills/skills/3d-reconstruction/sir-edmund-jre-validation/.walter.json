@@ -1,10 +1,7 @@
 {
- "created_at": "2026-12-12T04:12:53.282650+00:00",
- "description": "Use when running, resuming, or validating Sir Edmund's jewelry reverse-engineering engine on Monsieur's VM, especially after changes to camera fitting or reprojection.",
- "domain": "3d-reconstruction",
- "kind": "new",
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
  "reason": "The session established a repeatable workflow for rerunning and validating a project-specific 12-phase engine that none of the existing skills covers. It exposed a missing-artifact failure after a synthetic reset, caught camera-facing ambiguity with known-truth and coarse-search checks, and showed that background task status did not establish completion. The clean synthetic run completed; the final real and degraded runs were not confirmed complete. [session claude_code/vm/ec4efc46-8894-483f-bf86-3c83453730b0]",
- "runtime": "learner",
- "session_id": "claude_code/vm/ec4efc46-8894-483f-bf86-3c83453730b0",
- "target": "sir-edmund-jre-validation"
+ "store_sha": "f2f983db7058068b9fd2a6053a407bd4870ed1c545199f8c926eda3f54032980"
 }
