@@ -53,7 +53,37 @@ def beeper_signed_out():
                     f"Le serveur Beeper de la VM est {what} : Walter ne reçoit plus vos messages. "
                     "Reconnexion nécessaire (code e-mail lu par Walter, puis votre approbation du nouvel appareil).",
                     {"setup_state": state, "api": url}, "G3")]
-    return []
+    if "_error" in setup and "401" not in setup["_error"]:
+        return []  # server unreachable: beeper-server's own unit/connector checks cover it
+    # 401 without a token = signed in (the normal case): look at each network inside it
+    return beeper_accounts_down(url)
+
+
+def beeper_accounts_down(url):
+    """A server signed in can still have one network logged out (12/12/2026: Instagram `reconnect_required` from
+    04:19 UTC, nothing reported because only the server's setup state was checked). Each bridge account that is not
+    `connected` stops that network's messages; its re-login needs the owner, so high + owner_action."""
+    grant = sh("walter-secret", "grant", "access", "beeper-server", "--as", "memory", timeout=45)
+    token = grant.stdout.strip()
+    if grant.returncode or not token:
+        return []  # a dead token is the signed-out case above, never a second incident
+    try:
+        req = urllib.request.Request(url.rstrip("/") + "/v1/accounts", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            accounts = json.loads(r.read())
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for a in accounts if isinstance(accounts, list) else []:
+        status = a.get("status") or "?"
+        if status == "connected":
+            continue
+        net = a.get("network") or (a.get("bridge") or {}).get("type") or "?"
+        out.append(inc("memory", f"beeper:account:{net.lower()}", "owner_action", "high",
+                       f"Beeper : le compte {net} est déconnecté ({status}) : Walter ne reçoit plus vos messages {net}. "
+                       "Reconnexion nécessaire avec votre accord.",
+                       {"network": net, "status": status, "status_text": (a.get("statusText") or "")[:120]}, "G3"))
+    return out
 
 
 out += beeper_signed_out()
