@@ -55,3 +55,29 @@ def test_no_pseudonymisation_before_a_cloud_call(monkeypatch):
     llm.chat([{"role": "user", "content": "Somchai arrive à 20h"}], poste="memory_extraction", processor="pytest",
              privacy_class="redacted_cloud", names=["Somchai"])
     assert "Somchai" in seen["body"]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("stamp",[
+    "2026-12-13 07:28:09+00:00",
+    "2026-12-13T07:28:09.235793Z",
+    "2026-12-13T07:28:09.235793+07:00",
+    "2026-12-13T07:28Z",
+    "2026-12-13",
+])
+def test_pseudonymisation_keeps_iso_and_uuid_but_masks_actual_phone(stamp):
+    from walter_memory import logs
+    key="20261213-1234-4234-8234-123456789012"
+    phone="+1 202-555-0142"  # reserved fictional number
+    line=f"{stamp} {phone} event:{key} {phone} test@example.org"
+    result, mapping=privacy.redact(line)
+    assert result==f"{stamp} [PHONE_1] event:{key} [PHONE_1] [EMAIL_1]"
+    assert mapping=={"[PHONE_1]":phone,"[EMAIL_1]":"test@example.org"}
+    assert privacy.restore(result,mapping)==line
+    assert logs.mask(line)==line  # shared secret-only journal does not pseudonymise ordinary identifiers
+
+
+def test_pseudonymisation_does_not_exempt_invalid_dates_or_url_tokens():
+    uuid_text="20261213-1234-4234-8234-123456789012"
+    raw=f"2026-16-13 https://example.org/?token={uuid_text}"
+    result,_=privacy.redact(raw)
+    assert result=="[PHONE_1] https://example.org/?token=[TOKEN_1]"

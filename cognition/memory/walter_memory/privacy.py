@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime
 import time
 from typing import Any
 
@@ -415,6 +416,31 @@ PHONE = re.compile(r"(?<!\w)\+?\d[\d .-]{7,}\d(?!\w)")
 URL_TOKEN = re.compile(r"([?&](?:token|key|sig|code|session)=)[^&\s]+", re.I)
 
 
+# Do not pseudonymise an ISO calendar date/time or canonical UUID as a phone number. Validate
+# dates rather than skipping arbitrary numbers with hyphens, and search around whole spans so
+# a valid neighbouring phone number still redacts. This is only the pseudonymisation pass.
+_NON_PHONE_SPAN = re.compile(
+    r"(?<![\w+])(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?"
+    r"(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?)(?![\w])", re.I,
+)
+
+
+def _redact_phones(text: str, replacement) -> str:
+    out, cursor = [], 0
+    for m in _NON_PHONE_SPAN.finditer(text):
+        value = m.group()
+        if not (len(value) == 36 and value[8] == "-"):
+            try:
+                datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+            except ValueError:
+                continue
+        out.extend((PHONE.sub(replacement, text[cursor:m.start()]), value))
+        cursor = m.end()
+    out.append(PHONE.sub(replacement, text[cursor:]))
+    return "".join(out)
+
+
 def redact(text: str, names: list[str] | None = None) -> tuple[str, dict[str, str]]:
     """Replace e-mails, phone numbers, URL tokens and the given person names by placeholders.
     Returns (redacted_text, mapping placeholder → original); the mapping must never leave the VM."""
@@ -432,7 +458,7 @@ def redact(text: str, names: list[str] | None = None) -> tuple[str, dict[str, st
 
     text = URL_TOKEN.sub(lambda m: m.group(1) + sub("TOKEN", m.group(0)[len(m.group(1)):]), text)
     text = EMAIL.sub(lambda m: sub("EMAIL", m.group()), text)
-    text = PHONE.sub(lambda m: sub("PHONE", m.group()), text)
+    text = _redact_phones(text, lambda m: sub("PHONE", m.group()))
     for name in sorted({n for n in names or [] if n and len(n) >= 2}, key=len, reverse=True):
         text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda m: sub("PERSON", m.group()), text)
     return text, mapping
