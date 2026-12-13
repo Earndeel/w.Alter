@@ -112,7 +112,46 @@ def _presentation_check():
     problems=[]
     for form in ('m0','full'):
         problems+=[p for p in presentation.notes(form,[]).get('problems') or [] if p not in problems]
-    return {'ok':not problems,'problems':problems}
+    tools=presented_tools_check()
+    problems+=[f'presentation names a tool the MCP server does not expose: {t} ({", ".join(m)})'
+               for t,m in sorted(tools['missing'].items())]
+    out={'ok':not problems,'problems':problems}
+    if tools['unpresented']:   # warning only: a new tool should be documented by its module (documentation rule)
+        out['warnings']=[f'MCP tool presented by no module: {t}' for t in tools['unpresented']]
+    return out
+
+
+MCP_SOURCES = Path(__file__).resolve().parent.parent   # the walter-core folder that holds server.py and its ports
+
+
+def mcp_tools(root=None):
+    """Names of the tools the walter MCP server registers, read statically (no import, no server start): every
+    function decorated with `<x>.tool(...)` in the Python files at the root of walter-core."""
+    names=set()
+    for f in sorted(Path(root or MCP_SOURCES).glob('*.py')):
+        try:
+            tree=ast.parse(f.read_text())
+        except (OSError,SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    t=d.func if isinstance(d,ast.Call) else d
+                    if isinstance(t,ast.Attribute) and t.attr=='tool':
+                        names.add(node.name)
+    return names
+
+
+def presented_tools_check(path=None, root=None):
+    """The documentation follows the real tools (13/12/2026): a module's `presentation.tools` may only name tools the
+    MCP server exposes; a tool no module presents is reported so its module documents it."""
+    exposed=mcp_tools(root)
+    owners={}
+    for m in (load(path) if path else load())['modules']:
+        for t in (m.get('presentation') or {}).get('tools') or []:
+            owners.setdefault(t,[]).append(m['id'])
+    return {'missing':{t:m for t,m in owners.items() if t not in exposed},
+            'unpresented':sorted(exposed-set(owners))}
 
 
 def backup_paths(path=None):

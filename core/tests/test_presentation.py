@@ -98,9 +98,10 @@ def test_m0_must_stay_one_short_line(registry, tmp_path):
         presentation.notes('compact')
 
 
-def test_walter_check_fails_on_a_presentation_injection_would_reject(registry, tmp_path):
+def test_walter_check_fails_on_a_presentation_injection_would_reject(registry, tmp_path, monkeypatch):
     """2026-11-14: the Router's and ops' M0 lines (274 / 223 chars) were dropped at injection for three days, silently."""
     from walter_platform import registry as reg
+    monkeypatch.setattr(reg, 'mcp_tools', lambda root=None: {'demo_tool'})   # the demo module's tool is exposed
     assert reg._presentation_check() == {'ok': True, 'problems': []}
     (tmp_path / 'SUMMARY.md').write_text('x' * (presentation.SUMMARY_MAX + 1) + '\n')
     out = reg._presentation_check()

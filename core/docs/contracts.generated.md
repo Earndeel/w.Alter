@@ -198,6 +198,7 @@ Interfaces : MCP stdio, walter CLI, CLI contracts, matrix, doctor, Declarative h
 | security | implemented | W.Alter's single execution policy (lot E3): policy.json (never-list, tool classes, presets per door, child ≤ parent), applied by the engine and by the MCP server's guard for every client | `/walter/core/security` | core/security |
 | engine-api | obsolete | Rollback only since 2026-11-18 (DSH uninstalled): the former Node implementation of the Engine API; the native engine serves the same contract (engine/walter_engine/api.py) | `/walter/core/interfaces/api` | core/interfaces/api |
 | interface-telegram | active | Telegram door of the engine (lot E7): W.Alter's own bot, an Engine API client only — persistent conversations, idempotent messages, live progress, /stop, /nouveau, /etat, owner only; service walter-telegram | `/walter/core/interfaces/telegram` | core/interfaces/telegram |
+| interface-voice | active | Voice door (2026-11-29): private Telegram calls on Walter's own user account (MTProto/NTgCalls), speech-to-speech through walter-llm realtime (poste speech_to_speech), requests to the engine as turns of the owner's Telegram conversation (via voice), call policy, one-time sign-in page; service walter-voice | `/walter/core/interfaces/voice` | core/interfaces/voice |
 | mcp-server | active | The walter MCP server: exposes W.Alter's capabilities to agents (Walter Engine, Claude Code, Codex) | `/walter/core/server.py` | core/interfaces/mcp |
 | capabilities-adapter | active | Adapter from MCP tools to the modules' declared commands | `/walter/core/walter_capabilities.py` | core/interfaces/mcp |
 | mcp-toolsets | active | MCP toolsets per client (WALTER_CLIENT_TAG); tools not listed stay reachable through walter_call | `/walter/core/config/toolsets.toml` | core/interfaces/mcp |
@@ -217,6 +218,7 @@ Interfaces : MCP stdio, walter CLI, CLI contracts, matrix, doctor, Declarative h
 | standby | active | On-demand standby of services | `/walter/core/walter_platform/standby.py` | ops |
 | deploy-check | active | Deployment freshness: each long-running service compares its start time with the code it loads; guarded repair by the core guardian (restart) | `/walter/core/walter_platform/deploy.py` | ops |
 | beeper | implemented | Native Beeper channel (REST/WebSocket); reads and sends go through Walter Engine's policy | `/walter/core/walter_beeper.py` | core/interfaces/beeper |
+| dot-external-door | active | Sealed external Dot profile through stdio and native Walter Logs, without starting the Engine. | `/walter/core/bin/walter-dot` | core/interfaces/mcp |
 
 **Limites déclarées :**
 
