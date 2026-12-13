@@ -139,6 +139,9 @@ def read(q: dict) -> dict:
                 view = conn.execute("select * from views.view where view_key = %s", (q["key"],)).fetchone()
             else:
                 merged_from = None
+            if not view and q["key"].startswith("project:"):   # 13/12/2026: Dot asked depth details and got « no view »
+                return {"error": f"{q['key']} is a project: read it with depth=\"state\" (at=YYYY-MM-DD for a past "
+                                 "date); its sources: memory_search or memory_events"}
             if not view or PRIVACY_RANK[view["privacy_class"]] > allowed or (gens is not None and view["generation"] not in gens) \
                     or (view["status"] == "shadow" and not q.get("shadow")):
                 return {"error": f"no view {q['key']}"}
