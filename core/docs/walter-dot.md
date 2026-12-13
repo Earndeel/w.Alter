@@ -2,9 +2,21 @@
 
 Dot pilote sa propre boucle. La clé SSH privée existante ne lance que
 walter-dot en commande forcée. Pas de tour Engine ; aucun port nouveau.
-Le client établi par le serveur est scellé par toolsets.toml + policy.json.
-Le profil externe est réutilisable par configuration ; un nouvel agent
-nécessite séparément son transport authentifié.
+
+**Depuis le 13/12/2026 (Monsieur : « il devrait pas être limité », « avec les
+secrets »), Dot a le même niveau que Claude Code et Codex** : tous les outils
+(secrets, navigateur avec les comptes, Vault, délégation à Walter, envois…),
+preset `dev` de `security/policy.json` ; un envoi au nom de Monsieur passe par
+la même vérification que sur les portes de Walter, et la never-list (clés de
+démarrage, `.env`, clés SSH…) s'applique à tous. `toolsets.toml` :
+`[clients.dot] toolset="all"`, `module_layer="m0"`, `door="external"` (pack
+Context natif, `memory_learn` attribué à Dot, ligne de journal). La porte
+garde le journal complet, l'origine, la mission et les limites de taille.
+Les sections « Mémoire et droits » et la limite de Logs Search ci-dessous
+décrivent le **profil scellé**, conservé pour un futur agent externe
+(`sealed = true`, toolset `external`, preset `external`) ; elles ne
+s'appliquent plus à Dot. Retour arrière :
+`/user/Lucas/backups/changes/2026-12-13-dot-niveau-dev/`.
 
 ## Appel
 

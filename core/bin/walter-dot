@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 CORE=Path(__file__).resolve().parent.parent
 sys.path[:0]=[str(CORE), str(CORE/"security")]
 from walter_platform import paths
-from walter_platform.dot_access import profile,proof_id
+from walter_platform.dot_access import profile,proof_id,sealed
 from walter_platform.external_journal import payload as audit_payload,display as visible_body,clean as clean_egress
 sys.path.insert(0,str(paths.module_root("memory")))
 
@@ -39,6 +39,23 @@ LARGE_AUDIT_CHARS=8192
 
 # The deployed profile is the sole source of the allow-list; schemas come from the MCP.
 # A refusal can name a known public capability; an arbitrary client string is never logged.
+def full_access():
+    """13/12/2026 (Monsieur): Dot is no longer sealed: every tool, Walter's own policy (preset dev) decides.
+    The door keeps the audit, the origin, the mission and the size limits."""
+    try:
+        return not sealed(CLIENT)
+    except (ValueError, KeyError, OSError):
+        return False
+
+
+def allowed(name):
+    if not isinstance(name, str):
+        return False
+    if full_access():
+        return bool(re.fullmatch(r"[a-z][a-z0-9_]{1,63}", name))
+    return name in profile(CLIENT)
+
+
 REFUSALS = frozenset(("walter_run", "walter_call", "walter_route", "walter_decide", "computer_use",
                      "memory_retain", "memory_search", "memory_context", "secret_search", "secret_reference",
                      "vault_get", "vault_put", "skill_read", "walter_browse", "browser_session", "logs_search"))
@@ -55,7 +72,9 @@ def upstream_reason(value):
     """A short, masked reason for a tool that answered an error (13/12/2026: Dot only saw « upstream_rejected » and
     had to guess; the engine sees the message). Last meaningful line, credentials masked, at most 240 characters."""
     if isinstance(value, dict):
-        value = value.get("error") or value.get("reason") or value.get("status") or ""
+        value = (value.get("error") if isinstance(value.get("error"), str) and value.get("error") != "tool_not_allowed"
+                 else None) or value.get("detail") or (value.get("result") if isinstance(value.get("result"), str)
+                 else None) or value.get("reason") or value.get("status") or ""
     if not isinstance(value, str):
         return None
     text = value.removeprefix("Walter Memory error:").strip()
@@ -100,7 +119,7 @@ def audit_tool(req):
         return "dot.journal"
     tool = req.get("name")
     if req.get("op") == "call":
-        if isinstance(tool, str) and (tool in profile(CLIENT) or tool in REFUSALS):
+        if isinstance(tool, str) and (allowed(tool) or tool in REFUSALS):
             return tool
         return "dot.unlisted_tool"
     return "dot.invalid_operation"
@@ -249,7 +268,7 @@ class Backend:
         if self.p is None:
             self.p = subprocess.Popen(
                 [str(CORE/"bin"/"walter-tools"), "serve", "--allow",
-                 "memory_learn" if self.write else ",".join(profile(CLIENT))],
+                 "memory_learn" if self.write else ("*" if full_access() else ",".join(profile(CLIENT)))],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=child_env(self.session,write=self.write), cwd=CORE, start_new_session=True,
             )
@@ -315,8 +334,9 @@ class Backend:
 def permitted(name,args,session):
     from walter_security import mcp_guard,policy
     from walter_platform.dot_access import rule
+    full=full_access()
     try:
-        if rule(CLIENT,name,args,session=session):
+        if not full and rule(CLIENT,name,args,session=session):
             raise Failure("policy_denied","refused")
         os.environ["WALTER_EXTERNAL_LOG_SESSION"]=session
         d=mcp_guard.check(policy.load(),CLIENT,name,args)
@@ -324,8 +344,10 @@ def permitted(name,args,session):
         raise
     except Exception:
         raise Failure("policy_unavailable","refused") from None
-    if d.get("decision")!="allow":
-        raise Failure("policy_denied","refused")
+    # Full access: refused only where Walter's policy refuses any client (deny, never-list); « check » (an outgoing
+    # message) goes on to the same disclosure check as on Walter's own doors. Sealed: allow only.
+    if d.get("decision")=="deny" or (not full and d.get("decision")!="allow"):
+        raise Failure("policy_denied","refused",reason=str(d.get("reason") or d.get("rule") or "")[:240] or None)
 
 
 def dispatch(req, backend, check=permitted):
@@ -340,17 +362,17 @@ def dispatch(req, backend, check=permitted):
         # The ordinary MCP reader advertises proof writing, but cannot perform it; dispatch opens
         # its separate short-lived process only after the session's retained proof check.
         for n in tuple(listed):
-            if n not in profile(CLIENT):
+            if not allowed(n):
                 del listed[n]
-        return {"tools":list(listed.values()),"separate_proof_write":"memory_learn" in profile(CLIENT)}
+        return {"tools":list(listed.values()),"separate_proof_write":not full_access() and "memory_learn" in profile(CLIENT)}
     if op != "call" or set(req)-{"op","name","arguments"}:
         raise Failure("invalid_request")
     name, args = req.get("name"), req.get("arguments", {})
-    if not isinstance(name,str) or name not in profile(CLIENT):
+    if not allowed(name):
         raise Failure("tool_not_allowed","refused")
     check(name,args,backend.session)
     query={"op":"call","name":name,"arguments":args}
-    if name=="memory_learn":
+    if name=="memory_learn" and not full_access():
         key=(" ".join(args["statement"].split()), tuple(sorted({proof_id(x) for x in args["proof"]})))
         if key in backend.writes:
             return {"result":backend.writes[key],"replay":True}
@@ -367,7 +389,7 @@ def dispatch(req, backend, check=permitted):
           or (isinstance(result,str) and result.startswith("Walter Memory error:"))):
         raise Failure("upstream_rejected", reason=upstream_reason(result))
     result=clean_egress(result)
-    if name=="memory_learn":
+    if name=="memory_learn" and not full_access():
         backend.writes[key]=result
     return {"result":result}
 

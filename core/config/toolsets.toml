@@ -48,6 +48,9 @@ toolset = "understanding"
 module_layer = "m0"
 
 [clients.dot]
-toolset = "external"
+# 13/12/2026 (Monsieur: « il devrait pas être limité », « avec les secrets »): Dot has every tool, like Claude Code and
+# Codex. door = "external" keeps what identifies it: the native Context pack, memory_learn recorded as Dot, the journal
+# line; walter-dot keeps the full log and the origin. The sealed profile (toolset external) stays for future principals.
+toolset = "all"
 module_layer = "m0"
-sealed = true
+door = "external"

@@ -329,10 +329,12 @@ def client_profile(client, path=TOOLSETS):
     name=os.environ.get('WALTER_TOOLSET') or own.get('toolset') or 'all'
     form=os.environ.get('WALTER_MODULE_LAYER') or own.get('module_layer') or 'full'
     if form not in LAYER_FORMS:raise ValueError('unknown module layer form')
-    if name=='all':return {'name':'all','toolset':None,'module_layer':form}
+    door=own.get('door')   # 13/12/2026: an identified external agent with every tool (Dot): native pack, own caller tag
+    extra={'door':door} if door else {}
+    if name=='all':return {'name':'all','toolset':None,'module_layer':form,**extra}
     tools=(conf.get('toolsets') or {}).get(name)
     if not isinstance(tools,list) or not all(isinstance(t,str) and t for t in tools):raise ValueError('unknown toolset')
-    return {'name':name,'toolset':list(tools),'module_layer':form}
+    return {'name':name,'toolset':list(tools),'module_layer':form,**extra}
 
 
 def _summary(description):

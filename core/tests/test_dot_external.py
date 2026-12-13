@@ -31,18 +31,50 @@ def test_external_profile_can_add_another_principal_by_config(monkeypatch,tmp_pa
     assert mcp_guard.check(d,"secondary","module_guide",{"path":"core"})["decision"]=="allow"
     assert mcp_guard.check(d,"secondary","walter_call",{"tool":"module_guide"})["decision"]=="deny"
 
-@pytest.mark.parametrize("name",["walter_call","walter_run","secret_reference","browser_session","voice_call","computer_use"])
-def test_never_external(name):
-    assert check(name,{"tool":"module_guide","arguments":{}})["decision"]=="deny"
+# ── Dot since 13/12/2026 (Monsieur: « il devrait pas être limité », « avec les secrets »): every tool, preset dev ──
+@pytest.mark.parametrize("name",["walter_call","walter_run","secret_search","secret_reference","browser_session",
+                                 "computer_use","vault_get","memory_retain","skill_patch"])
+def test_dot_has_every_tool_like_claude_code(name):
+    assert policy.load()["mcp_clients"]["dot"]=="dev"
+    assert check(name,{"tool":"module_guide","arguments":{}})["decision"]!="deny"
+    assert check(name,{"tool":"module_guide","arguments":{}})["decision"]==check(name,{"tool":"module_guide","arguments":{}},"claude_code")["decision"]
 
-def test_native_tools_and_read_only_browse():
-    assert check("memory_reflect",{"question":"A test"})["decision"]=="allow"
-    assert check("walter_profile",{})["decision"]=="allow"
-    assert check("person_lookup",{"name":"A supplied person"})["decision"]=="allow"
-    assert check("memory_view",{"key":"person:A supplied person","depth":"state"})["decision"]=="allow"
-    assert check("walter_browse",{"query":"a public query"})["decision"]=="allow"
+def test_dot_keeps_its_identity_door():
+    p=client_profile("dot")
+    assert p["toolset"] is None and p.get("door")=="external" and not p.get("sealed") and p["module_layer"]=="m0"
+    d=runpy.run_path(str(ROOT/"bin"/"walter-dot"))
+    assert d["full_access"]() and d["allowed"]("secret_search") and d["allowed"]("walter_run") and not d["allowed"]("x y")
+
+def test_never_paths_still_apply_to_dot():
+    """Walter's never-list (bootstrap keys, .env, SSH keys…) binds every client, Walter included."""
+    out=check("vault_put",{"path":"/root/.ssh/id_ed25519"})
+    assert out["decision"]==check("vault_put",{"path":"/root/.ssh/id_ed25519"},"claude_code")["decision"]
+
+
+# ── The sealed profile stays available for a future principal (tested on a configured one) ──
+SEALED="sealedx"
+SEALED_SID="sealedx/mcp/31f174f8-c274-4939-94d2-5de279d4dfea"
+
+@pytest.fixture
+def sealed_check(monkeypatch,tmp_path):
+    config=tmp_path/"tools.toml"
+    config.write_text(dot_access.CONFIG.read_text()+f"\n[clients.{SEALED}]\ntoolset='external'\nsealed=true\n")
+    monkeypatch.setattr(dot_access,"CONFIG",config)
+    d={**policy.load(),"mcp_clients":{**policy.load()["mcp_clients"],SEALED:"external"}}
+    return lambda name,args: mcp_guard.check(d,SEALED,name,args)
+
+@pytest.mark.parametrize("name",["walter_call","walter_run","secret_reference","browser_session","voice_call","computer_use"])
+def test_never_external(sealed_check,name):
+    assert sealed_check(name,{"tool":"module_guide","arguments":{}})["decision"]=="deny"
+
+def test_native_tools_and_read_only_browse(sealed_check):
+    assert sealed_check("memory_reflect",{"question":"A test"})["decision"]=="allow"
+    assert sealed_check("walter_profile",{})["decision"]=="allow"
+    assert sealed_check("person_lookup",{"name":"A supplied person"})["decision"]=="allow"
+    assert sealed_check("memory_view",{"key":"person:A supplied person","depth":"state"})["decision"]=="allow"
+    assert sealed_check("walter_browse",{"query":"a public query"})["decision"]=="allow"
     for route in ({"query":"a public query","session_id":"owner"},{"url":"https://example.com","content_only":True}):
-        assert check("walter_browse",route)["decision"]=="deny"
+        assert sealed_check("walter_browse",route)["decision"]=="deny"
 
 def test_proof_is_native_readable_not_same_mission(monkeypatch):
     from walter_platform import dot_context
@@ -56,11 +88,11 @@ def test_proof_is_native_readable_not_same_mission(monkeypatch):
     assert dot_context.visible_proofs([EID]) and calls==[{"event_id":EID[6:],"max_privacy":"cloud_allowed"}]
     assert not dot_context.visible_proofs([])
 
-def test_logs_bound_to_exact_session(monkeypatch):
-    monkeypatch.setenv("WALTER_EXTERNAL_LOG_SESSION",SID)
-    assert check("logs_search",{"query":"scope"})["decision"]=="allow"
-    assert check("logs_search",{"session":SID[8:]})["decision"]=="deny"
-    assert check("logs_search",{"runtime":"codex"})["decision"]=="deny"
+def test_logs_bound_to_exact_session(monkeypatch,sealed_check):
+    monkeypatch.setenv("WALTER_EXTERNAL_LOG_SESSION",SEALED_SID)
+    assert sealed_check("logs_search",{"query":"scope"})["decision"]=="allow"
+    assert sealed_check("logs_search",{"session":SEALED_SID[12:]})["decision"]=="deny"
+    assert sealed_check("logs_search",{"runtime":"codex"})["decision"]=="deny"
     from walter_platform import dot_context
     from walter_memory import logs,db
     monkeypatch.setattr(db,"connection",lambda: nullcontext(object()))
@@ -177,3 +209,9 @@ def test_a_rejected_tool_answers_a_short_masked_reason():
     leaked=d["upstream_reason"]("Walter Memory error: bad key sk-abcdefghijklmnopqrstuvwx1234 in /root/a/b.py")
     assert "sk-abcdefghijklmnopqrstuvwx1234" not in leaked and "/root" not in leaked
     assert len(d["upstream_reason"]("x"*1000))<=240
+
+
+def test_tool_gateway_narrows_only_clients_without_a_full_preset():
+    d=runpy.run_path(str(ROOT/"bin"/"walter-tools"))
+    assert d["_full_client"]("dot") and d["_full_client"]("claude_code")
+    assert not d["_full_client"]("walter-tools") and not d["_full_client"]("unknown-runtime")

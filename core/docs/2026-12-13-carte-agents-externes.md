@@ -138,6 +138,10 @@
   max_tokens), fiche `memory_events` fausse sur `people`, erreur « no view » sur un projet hors depth `state`.
   Reste : regroupements par semaine en UTC sans fuseau (6 appels de plus pour Dot).
 
+- **13/12, accès de Dot** : Monsieur décide que Dot n'est pas limité (« avec les secrets ») : preset `dev`, tous les
+  outils, comme Claude Code / Codex ; profil scellé gardé pour un futur agent. Les restrictions « à trancher » de §6
+  (logs, browse, skill_read) sont donc levées pour Dot.
+
 ## 5. Contraintes
 
 - Règles de la VM (/root/CLAUDE.md) : sauvegarde avant modification dans `/user/Lucas/backups/changes/`, pas de

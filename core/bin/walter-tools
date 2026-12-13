@@ -24,6 +24,19 @@ CORE = Path(__file__).resolve().parent.parent
 # Never through the gateway: recursion, secret material, writes to skills/vault, desktop control, owner settings.
 NEVER = {"walter_run", "secret_search", "secret_reference", "vault_put", "skill_patch", "skill_propose",
          "computer_use", "walter_plans", "memory_retain"}
+# 13/12/2026: a client Walter's policy gives a full preset (the owner's doors, Claude Code, Codex, Dot since
+# Monsieur's « il devrait pas être limité ») is not narrowed here: the MCP server's own guard decides, as for any
+# MCP client. Other callers keep NEVER.
+FULL_PRESETS = {"dev", "web-owner", "telegram-owner"}
+
+
+def _full_client(tag: str) -> bool:
+    try:
+        sys.path.insert(0, str(CORE / "security"))
+        from walter_security import policy
+        return policy.load().get("mcp_clients", {}).get(tag) in FULL_PRESETS
+    except Exception:  # noqa: BLE001 — unreadable policy: keep the gateway's own refusals
+        return False
 
 
 def _parse(text: str):
@@ -49,7 +62,8 @@ async def serve(allow: set[str]) -> None:
         async with ClientSession(r, w) as session:
             await session.initialize()
             listed = (await session.list_tools()).tools
-            tools = {t.name: t for t in listed if t.name in allow and t.name not in NEVER}
+            never = set() if _full_client(os.environ.get("WALTER_CLIENT_TAG", "")) else NEVER
+            tools = {t.name: t for t in listed if ("*" in allow or t.name in allow) and t.name not in never}
             while True:
                 line = await loop.run_in_executor(None, sys.stdin.readline)
                 if not line:

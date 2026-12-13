@@ -55,7 +55,8 @@ BUDGETS = {"low", "mid", "high"}
 from walter_capabilities import router_brief, client_profile  # noqa: E402 — the router's own brief joins the server instructions
 
 _PROFILE=client_profile(CLIENT_TAG)
-_EXTERNAL=_PROFILE.get("sealed",False)
+_EXTERNAL=_PROFILE.get("sealed",False)          # sealed principal: restricted reads (skill peek, own logs, proof check)
+_DOOR=_EXTERNAL or _PROFILE.get("door")=="external"   # identified external agent: native Context pack, own caller tag
 
 def _owner_line() -> str:
     """How the instance's owner is addressed, from the instance (lot 3a, 2026-11-24: never hardcoded in software)."""
@@ -411,7 +412,7 @@ def memory_context(query: str, include_profile: bool = False, history: bool = Fa
     request is about who/when/what was said. Budgeted (~2k tokens), cloud-safe. Call this first when answering
     anything personal; then go deeper with memory_view / memory_search / person_lookup. history=True also reads
     pre-V1 interpretations, marked « pré-V1 »."""
-    if _EXTERNAL:
+    if _DOOR:
         return json.dumps(_external_memory_port({"query":query}),ensure_ascii=False)
     args = ["context", query] + ([] if include_profile else ["--no-profile"]) + (["--history"] if history else [])
     return _walter_memory(*args, timeout=120)
@@ -435,7 +436,7 @@ def memory_learn(statement: str, proof: list[str], kind: str = "fact") -> str:
         proof=sorted(set(ids))
         if not _external_memory_port({"op":"proof","proof":proof}).get("visible"):
             return json.dumps({"status":"refused","why":"event proof is not readable under this profile"})
-    args = ["learn", statement, "--kind", kind or "fact", "--caller", CLIENT_TAG if _EXTERNAL else "walter-engine"]
+    args = ["learn", statement, "--kind", kind or "fact", "--caller", CLIENT_TAG if _DOOR else "walter-engine"]
     for p in proof or []:
         args += ["--proof", str(p)]
     return _walter_memory(*args, timeout=90)
@@ -812,7 +813,7 @@ from walter_capabilities import apply_toolset, client_profile, module_layer, too
 _LAYER = module_layer(sorted(t.name for t in mcp._tool_manager.list_tools()), _PROFILE["module_layer"])
 _LAYER = _LAYER or router_brief()  # fallback: the router's own brief, as before the module layer
 _HIDDEN = apply_toolset(mcp, _PROFILE["toolset"], sealed=_PROFILE.get("sealed",False))
-if _EXTERNAL:
+if _DOOR:
     _LAYER += "\nUse the native Context pack and scoped evidence for relevant owner requests. Journal the user-visible incoming/final messages and a short, shareable summary of decisions for each Walter turn, never private reasoning."
 _LAYER = "\n\n".join(x for x in (_LAYER, toolset_note(_HIDDEN)) if x)
 if _LAYER:

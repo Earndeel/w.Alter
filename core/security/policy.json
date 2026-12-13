@@ -209,7 +209,7 @@
     "bench-": "maintenance"
   },
   "mcp_clients": {
-    "dot": "external",
+    "dot": "dev",
     "dsh": "engine",
     "engine": "engine",
     "claude": "dev",
