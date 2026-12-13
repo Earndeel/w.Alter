@@ -64,6 +64,7 @@ PHRASES = {
     "Lecture du développement (tableau)": "Development reading (board)",
     "Aide texte pendant un appel vocal": "Text helper during a phone call",
     "Transcription (parole vers texte)": "Transcription (speech to text)",
+    "Transcription en direct (dictée)": "Live transcription (dictation)",   # stt_live, migration 049 (2026-12-12)
     "Vectorisation (embeddings)": "Embeddings",
     "Reclassement de résultats (rerank)": "Result reranking",
     "Musique": "Music", "Recherche web": "Web search", "Conversation vocale temps réel": "Real-time voice conversation",

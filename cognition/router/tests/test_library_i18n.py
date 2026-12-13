@@ -36,3 +36,19 @@ def test_unreachable_leaderboard_banner_is_translated():
     en = translate._text("Classement inaccessible : " + "; ".join(labels))
     words = set(re.findall(r"[A-Za-zÀ-ÿ']+", en))
     assert not {w for w in words if re.search(r"[éèêàùçôîâœ]", w) or w.lower() in FRENCH_WORDS}, en
+
+
+def test_every_task_label_is_translated():
+    """Each poste label (models.tasks) reaches the English page: a poste added by a migration without its phrase in
+    translate.PHRASES left French there (stt_live « Transcription en direct (dictée) », 2026-12-12)."""
+    assert translate._text("Transcription en direct (dictée)") == "Live transcription (dictation)"
+    with db.connect() as conn:
+        labels = [r["label"] for r in conn.execute("select label from models.tasks where label is not null").fetchall()]
+    left = {}
+    for label in labels:
+        en = translate._text(label)
+        words = set(re.findall(r"[A-Za-zÀ-ÿ']+", en))
+        bad = {w for w in words if re.search(r"[éèêàùçôîâœ]", w) or w.lower() in FRENCH_WORDS}
+        if bad:
+            left[label] = bad
+    assert not left, left
