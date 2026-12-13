@@ -51,4 +51,3 @@ module_layer = "m0"
 toolset = "external"
 module_layer = "m0"
 sealed = true
-disabled = ["memory_reflect", "walter_browse", "walter_profile"]

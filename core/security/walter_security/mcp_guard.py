@@ -42,7 +42,12 @@ def check(p: dict, client: str, name: str, arguments: dict | None) -> dict:
     interface=interface_of(p,client)
     decision=_policy.decide(p,tool=f"mcp__walter__{name}",args=arguments or {},interface=interface,
                             home=os.environ.get("HOME","/root"))
-    if client!="dot":
+    from walter_platform.dot_access import sealed
+    try:
+        configured=sealed(client)
+    except (ValueError,KeyError,OSError):
+        configured=False
+    if interface!="external" and not configured:
         return decision
     def deny(rule):
         return {**decision,"decision":"deny","rule":rule,"reason":"opération refusée par le profil Dot"}
@@ -52,7 +57,7 @@ def check(p: dict, client: str, name: str, arguments: dict | None) -> dict:
         return decision
     try:
         from walter_platform.dot_access import rule
-        violation=rule(name, arguments or {})
+        violation=rule(client,name,arguments or {},session=os.environ.get("WALTER_EXTERNAL_LOG_SESSION"))
     except Exception:
         return deny("external.invalid_policy")
     if violation:
@@ -78,14 +83,15 @@ def install(mcp, client: str) -> None:
         if p is None:
             out = {"decision": "deny", "rule": "fallback", "class": "unknown", "tool": name,
                    "reason": "politique Walter illisible : seules les lectures restent ouvertes"}
-            if client != "dot" and name.startswith(("memory_", "logs_", "skills_", "skill_read", "module_", "walter_health", "walter_profile")):
+            if not os.environ.get("WALTER_EXTERNAL_LOG_SESSION") and name.startswith(("memory_", "logs_", "skills_", "skill_read", "module_", "walter_health", "walter_profile")):
                 out["decision"] = "allow"
         else:
             out = check(p, client, name, arguments)
-        if client=="dot" and name=="memory_learn" and os.environ.get("WALTER_DOT_PROOF_WRITE")!="1":
+        external=p is not None and interface_of(p,client)=="external"
+        if external and name=="memory_learn" and os.environ.get("WALTER_EXTERNAL_PROOF_WRITE")!="1":
             out={**out,"decision":"deny","rule":"external.proof_process",
                  "reason":"use the isolated Dot proof writer"}
-        if out["decision"]=="deny" or (client=="dot" and out["decision"]!="allow"):
+        if out["decision"]=="deny" or (external and out["decision"]!="allow"):
             _journal({"client": client, "tool": out["tool"], "class": out["class"], "rule": out["rule"]})
             raise ToolError(out["reason"])
         return await original(name, arguments, context=context, convert_result=convert_result)

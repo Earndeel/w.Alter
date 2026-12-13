@@ -312,12 +312,16 @@ LAYER_FORMS = ('full', 'm0')
 def client_profile(client, path=TOOLSETS):
     """{'name', 'toolset': list of listed tools or None (= all), 'module_layer': 'full'|'m0'} for this client."""
     import tomllib
-    if client=="dot":
-        from walter_platform.dot_access import profile
+    from walter_platform.dot_access import sealed, profile
+    try:
+        external = sealed(client,path)
+    except (ValueError,KeyError,OSError):
+        external = False
+    if external:
         try:
-            allowed=profile(path)
+            allowed = profile(client,path)
         except (ValueError,KeyError,OSError):
-            allowed=[]
+            allowed = []
         return {"name":"external","toolset":allowed,"module_layer":"m0","sealed":True}
     try:conf=tomllib.loads(Path(path).read_text())
     except FileNotFoundError:conf={}

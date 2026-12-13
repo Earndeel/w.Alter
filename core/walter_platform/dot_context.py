@@ -1,65 +1,146 @@
-"""Native Context pack in an isolated caller process (no retained pack or shared-service change)."""
+"""Bound external transport to the installed warm Context preflight and canonical Memory reads."""
 import json
 import os
-import re
+import subprocess
 import sys
 import uuid
+from datetime import datetime,timezone
+from urllib.error import HTTPError,URLError
+from urllib.request import Request,urlopen
 
+from walter_platform.dot_access import same_session,proof_id
+from walter_platform.external_journal import clean_string
 from walter_platform.paths import module_root
 
 sys.dont_write_bytecode=True
-os.environ["WALTER_CLOUD_CEILING"]="cloud_allowed"
-sys.path[:0]=[str(module_root("context")),str(module_root("memory"))]
+sys.path.insert(0,str(module_root("memory")))
+HOST_URL="http://127.0.0.1:8897/preflight?inject=1"
 
-def run(q, turn):
-    from walter_memory import privacy,relation,context as memory_context
-    from walter_memory.db import connection
-    from walter_context.preflight.__main__ import handle
+def authorized_session(conn,client,session):
+    if not same_session(session,client):
+        return False
+    return bool(conn.execute("select 1 from walter_logs.sessions where session_id=%s and runtime=%s",
+                            (session,client)).fetchone())
 
-    if not isinstance(q,str) or not 3<=len(q.strip())<=600:
-        return {"status":"refused_privacy","mode":"native_dot","text":""}
-    categories={cat for cat,_ in privacy.detect(q)}
-    with connection() as conn:
-        cls,_=privacy.classify(conn,{"source":"dot","event_type":"user/message",
-                                     "categories":categories})
-    # Stage the provider-backed parity path on a recognised technical scope. Neither request args
-    # nor an absent detection are authority to transmit private material.
-    if (cls!="cloud_allowed" or categories or privacy.mask_secrets(q)!=q or
-        not re.search(r"\bwalter(?:-dot)?\b",q,re.I)):
-        return {"status":"refused_privacy","mode":"native_dot","text":""}
-    # Native relation's legacy CLOUD constant also includes redacted_cloud. Tighten the
-    # source query in this isolated process only, and omit the legacy Kardex account card.
-    relation.CLOUD=["cloud_allowed"]
-    relation.LOCAL=["cloud_allowed"]
-    memory_context._card_lines=lambda _eid: []
-    # This is the same native assembler as the warm service. The local warm bit skips the persisted
-    # preflight row (which would otherwise contain message_head and pack_text) and any degraded bus signal.
-    plan,row=handle({"turn_id":turn,"message":q,"runtime":"dot","privacy_class":"cloud_allowed",
-                     "exclude_blocks":["capabilities"]},False,want_pack=True,warm=True)
-    if row.get("error") or plan is None:
-        return {"status":"unavailable","mode":"native_dot"}
-    decision=plan.get("decision") or {}
-    body=privacy.mask_secrets(str(row.get("pack_text") or ""))
-    return {"status":"ok","mode":"native_dot","degraded": bool(row.get("degraded")),
-            "context_level":plan.get("level"),
-            "decision_model":decision.get("model") if isinstance(decision.get("model"),str) else None,
-            "decision_skipped":bool(decision.get("skipped") or plan.get("fast_path")),
-            "truncated":len(body)>12000,"text":body[:12000]}
+def previous_turn(conn,client,session):
+    if not authorized_session(conn,client,session):
+        return None
+    # Exact session ownership and latest *completed* turn, not the current turn/start or older runtimes.
+    row=conn.execute("""select data->>'turn_id' turn from walter_logs.events where session_id=%s
+                        and type='turn/end' order by seq desc limit 1""",(session,)).fetchone()
+    if not row or not row.get("turn"):
+        return None
+    events=conn.execute("""select type,text,occurred_at,privacy_class from walter_logs.events where session_id=%s
+                          and data->>'turn_id'=%s and type in ('user/message','assistant/message')
+                          and text is not null order by seq""",(session,row["turn"])).fetchall()
+    from walter_memory import privacy
+    seen={e["type"]:e for e in events if privacy.cloud_readable(e["privacy_class"])}
+    a,b=seen.get("user/message"),seen.get("assistant/message")
+    if not a or not b:
+        return None
+    # Only prior display bodies, already sanitized on ingestion; classify the combined input again.
+    return {"message":a["text"][:3000],"answer":b["text"][:3000],
+            "age_s":max(0,(datetime.now(timezone.utc)-b["occurred_at"]).total_seconds())}
+
+def prepare(q,client,session):
+    from walter_memory import db,privacy
+    if not isinstance(q,str) or not q.strip() or len(q)>6000 or not same_session(session,client):
+        return None
+    clean=clean_string(q)
+    if not clean or clean!=q or any(k=="secret" for k,_ in privacy.detect(q)):
+        return None
+    with db.connection() as conn:
+        if not authorized_session(conn,client,session):
+            return None
+        prev=previous_turn(conn,client,session)
+        old=(prev["message"]+"\n"+prev["answer"]) if prev else ""
+        categories={cat for cat,_ in privacy.detect(q+"\n"+old)}
+        if "secret" in categories or clean_string(old)!=old:
+            prev=None
+            categories={cat for cat,_ in privacy.detect(q)}
+        cls,_=privacy.classify(conn,{"source":client,"event_type":"user/message","categories":categories})
+    if not privacy.model_may_receive(cls):
+        return None
+    # Native accepts the actual privacy class, not an unverified caller-supplied upgrade.
+    if cls=="redacted_cloud" and privacy.pseudonymise():
+        q,_=privacy.redact(q)
+        if prev:
+            prev={**prev,"message":privacy.redact(prev["message"])[0],"answer":privacy.redact(prev["answer"])[0]}
+    return {"turn_id":"external-"+str(uuid.uuid4()),"runtime":client,"session_id":session,
+            "message":q,"previous":prev or {"message":"","answer":"","age_s":1000000000.0,"explicit":False},
+            "privacy_class":cls,"exclude_blocks":["capabilities"],
+            "answer_within_ms":7000}
+
+def hot(req):
+    try:
+        q=Request(HOST_URL,data=json.dumps(req).encode(),headers={"Content-Type":"application/json"})
+        with urlopen(q,timeout=12) as reply:
+            raw=reply.read(512_001)
+        if len(raw)>512_000:
+            return None
+        out=json.loads(raw)
+        plan=out.get("plan")
+        if not isinstance(plan,dict) or out.get("error") or not isinstance(out.get("text"),(str,type(None))):
+            return None
+        dec=plan.get("decision") or {}
+        pack=out.get("pack") or {}
+        blocks=[]
+        for b in pack.get("blocks") or []:
+            if isinstance(b,dict) and isinstance(b.get("id"),str):
+                blocks.append(b["id"])
+        return {"status":"ok","mode":"native_preflight","degraded":bool(out.get("degraded")),
+                "context_level":plan.get("level"),"decision_model":dec.get("model"),
+                "blocks":blocks,"native_turn_id":req["turn_id"],"native_history":bool((req.get("previous") or {}).get("message")),
+                "text":clean_string(out.get("text") or "")}
+    except (ValueError,HTTPError,URLError,TimeoutError,OSError):
+        return None
+
+def context_query(q,client,session,flags=()):
+    req=prepare(q,client,session)
+    if req is None:
+        return {"status":"refused_privacy","mode":"native_preflight","text":""}
+    response=hot(req)
+    if response is not None:
+        return response
+    # Same documented fallback as Walter. A succeeded-but-degraded native result isn't replayed.
+    p=subprocess.run(["walter-memory","context",req["message"],"--no-profile"],capture_output=True,text=True,timeout=90)
+    return {"status":"ok" if p.returncode==0 else "unavailable","mode":"legacy_context",
+            "degraded":True,"text":clean_string(p.stdout) if p.returncode==0 else ""}
+
+def visible_proofs(ids):
+    from walter_memory import events
+    return isinstance(ids,list) and 1<=len(ids)<=5 and all(proof_id(i) and events.count_events(event_id=proof_id(i),max_privacy="cloud_allowed")["count"]==1 for i in ids)
+
+def native_logs(req,client,session):
+    from walter_memory import db,logs,privacy
+    allowed={"query","event_type","tool","since","until","limit"}
+    args={k:v for k,v in req.items() if k in allowed}
+    args["types"]=[args.pop("event_type")] if args.get("event_type") else None
+    args.pop("event_type",None)
+    args["limit"]=max(1,min(int(args.get("limit") or 20),100))
+    with db.connection() as conn:
+        if not authorized_session(conn,client,session):
+            return {"status":"refused_privacy","results":[]}
+        # Avoid the native helper's unscoped hidden count: do not return it.
+        out=logs.search(conn,session=session,runtime=client,max_privacy=privacy.cloud_ceiling(),**args)
+    return {"mode":out["mode"],"results":[r for r in out["results"] if r["session_id"]==session]}
 
 def main():
     try:
-        req=json.load(sys.stdin)
-        if req.get("op")=="recall":
-            from walter_memory import agent_memory
-            agent_memory._kardex=lambda _q: []
-            out=agent_memory.dispatch({"version":1,"method":"recall","caller":"dot","args":{
-                "query":req["query"],"budget":req.get("budget","low"),
-                "max_tokens":req.get("max_tokens",900),"rerank":False}})
+        request=json.load(sys.stdin)
+        client=os.environ.get("WALTER_CLIENT_TAG","")
+        session=os.environ.get("WALTER_EXTERNAL_LOG_SESSION","")
+        if not same_session(session,client):
+            result={"status":"refused_privacy","mode":"external_scope"}
+        elif request.get("op")=="proof":
+            result={"status":"ok","visible":visible_proofs(request["proof"])}
+        elif request.get("op")=="logs":
+            result=native_logs(request["args"],client,session)
         else:
-            out=run(req["query"],"dot-context-"+str(uuid.uuid4()))
+            result=context_query(request["query"],client,session)
     except Exception:
-        out={"status":"unavailable","mode":"native_dot"}
-    print(json.dumps(out,ensure_ascii=False))
+        result={"status":"unavailable","mode":"external_adapter","degraded":True}
+    print(json.dumps(result,ensure_ascii=False,default=str))
 
 if __name__=="__main__":
     main()
