@@ -1,0 +1,11 @@
+{
+ "base_sha": "b4981f2edb200c6b75f643b144c28ddafde133d46c56c491406774cf70546d9b",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-13T04:16:20.324656+00:00",
+ "domain": "walter/dsh",
+ "kind": "patch",
+ "reason": "This extends the existing composer skill with a reusable dictation deployment and verification procedure. The session passed 37 engine tests, exercised live dictation in Chromium with a simulated microphone, caught a layout shift caused by removing the attachment button, and used runtime logs to resolve confusion about the actual model and provider. [session claude_code/vm/46a1986c-2f80-432f-9c3f-2e5d71734f35]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/46a1986c-2f80-432f-9c3f-2e5d71734f35",
+ "target": "dsh-web-ui-composition"
+}
