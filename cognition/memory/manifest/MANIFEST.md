@@ -1,34 +1,28 @@
 # Walter Memory
 
-**Role.** The durable truth of {{owner.address}}'s life, usable by every agent: events from every source, knowledge
-derived from them (always linked to its evidence), what it understands of people, projects, habits and decisions
-(Kardex = its reading by entity) and durable tasks. It answers who / when / what with sources and dates, and records durable facts.
+**Role.** The durable truth of {{owner.address}}'s life, usable by every agent: what happened (events from every
+source), what was learned from it (knowledge linked to its evidence), its understanding of people, projects, habits
+and decisions (Kardex = its reading by person) and durable tasks. Answers who / when / what with sources and dates.
 
-**Organisation.** Append-only canonical history (`core.events`); derived knowledge with provenance;
-sourced understandings; relationship measures (schema `kardex`); full-text + semantic search index; connectors that feed it (Beeper, Google, agent sessions…); a single
-write door (library or gateway). Privacy classes: `cloud_allowed`, `redacted_cloud`, `local_only`.
+**Organisation.** Append-only history (`core.events`); derived knowledge with provenance; consolidated views
+(person, project, period, dimension); relationship measures (`kardex`); full-text + semantic index; connectors
+(Beeper, Google, agent sessions…); one write door. Privacy classes `cloud_allowed`, `redacted_cloud`, `local_only`;
+credentials are always masked.
 
-**Tools**
-- `memory_context(query)`: a ready context block (people named, knowledge, original sources). The turn's
-  `<walter-context>` block usually holds it already.
-- `memory_search(query)`: knowledge + original evidence with source and date.
-- `memory_events(text, source, event_type, thread_id, since, until, order="newest"|"oldest", event_id, limit)`: the
-  exact text of canonical events; `event_type` exact (`message.received` = written to Monsieur) or a family
-  (`message.*`), `source="people"` = his exchanges with humans on any channel (never W.Alter, an agent, a bot or a service: each event says `actor_kind`), `source="agents"` = with W.Alter and other agents; a newest-first read names any source not synchronised up to now (`freshness`); a conversation in order with `thread_id` (about a hundred messages per read, continue with
-  `next`); `event_id` for one event in full. Messages with files carry `attachments` (voice-note transcript,
-  document text…).
-- `person_lookup(name)`: a person's card (identities, relationship, `thread_id` of their conversations).
-- `finance_query(merchant, category, text, since, until, nature, currency, group_by)`: the owner's bank transactions
-  answered on the VM — totals, groups (month, year, category, merchant) and the matching operations when a filter
-  narrows the question; never the whole statement. `memory_view(key="finances")` for the overview.
-- `memory_recall` / `memory_reflect`: synthesised facts / a sourced synthesis.
-- `memory_retain(content)`: record a durable fact, never a secret or a transient log.
-- `memory_correct(said, correction, target)`: Monsieur corrects his memory in the conversation (a fact, a misread event, an
-  attribution, a preference, a relation, a connection, an interpretation, a hypothesis): `said` = his words verbatim
-  (checked), `target` = item:<id>, event:<id> or <view key>#P<n>; nothing erased, dependents reconsidered.
-- `tasks_list(status, thread_id)`, `task_create(goal, entity_id | person, due_at, remind_at, draft, source)`,
-  `task_update(task_id, status, progress, result, note)`: the owner's durable tasks; a task follows its thread, not
-  the session, and can be resumed from another conversation or door. A draft is kept, never sent.
+**Which tool for which need**
+- Prepared context for a request: `memory_context(query)` (on the engine, the turn's `<walter-context>` holds it).
+- Where things stand, already consolidated: `memory_view(key, depth)`: `me`, `now`, `owner`, `person:<name>`,
+  `project:<name>` (depth `state`), `period:day|week|month:…`; `dimension=` (`*` = the tree); `query=` finds a view.
+- Who / when / what was said: `memory_search(query)` (knowledge + evidence), then `memory_events(event_id=…)`.
+- Exact history, a conversation, a count: `memory_events` (`source="people"|"agents"`, `person`, `thread_id`,
+  `order`, `count=true` + `group_by`).
+- A person: `person_lookup(name)` (Kardex card), then `memory_view("person:<name>")`.
+- Money: `finance_totals` (aggregates) / `finance_query`, computed on the VM; overview `memory_view("finances")`.
+- Synthesis: `memory_recall` (facts) / `memory_reflect` (sourced synthesis, costs a model call).
+- Write: `memory_learn(statement, proof)` (a fact read in an original, its event id as proof); `memory_retain`
+  (a durable note); `memory_correct(said, correction, target)` ({{owner.address}}'s own correction, verbatim).
+  Never a secret.
+- Tasks: `tasks_list`, `task_create`, `task_update` (a task follows its thread across doors; a draft is never sent).
 
-Recalled memories are dated snapshots: check the live state before asserting it, and cross-check an important
-answer with the sources. Live state of the module: `walter_health` (memory score, connectors).
+Recipes per kind of question and every parameter: `module_guide("memory", depth="D3")`. Recalled memories are dated
+snapshots: check the live state before asserting it. Health: `walter_health`.
