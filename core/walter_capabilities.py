@@ -312,6 +312,13 @@ LAYER_FORMS = ('full', 'm0')
 def client_profile(client, path=TOOLSETS):
     """{'name', 'toolset': list of listed tools or None (= all), 'module_layer': 'full'|'m0'} for this client."""
     import tomllib
+    if client=="dot":
+        from walter_platform.dot_access import profile
+        try:
+            allowed=profile(path)
+        except (ValueError,KeyError,OSError):
+            allowed=[]
+        return {"name":"external","toolset":allowed,"module_layer":"m0","sealed":True}
     try:conf=tomllib.loads(Path(path).read_text())
     except FileNotFoundError:conf={}
     own=(conf.get('clients') or {}).get(client) or {}
@@ -328,13 +335,13 @@ def _summary(description):
     return (description or '').strip().split('\n\n')[0].replace('\n',' ').strip()
 
 
-def apply_toolset(mcp,keep):
+def apply_toolset(mcp,keep,*,sealed=False):
     """List only `keep` (None = everything); the other tools move behind `walter_call`. Returns the hidden names."""
     if keep is None:return []
     manager=mcp._tool_manager
     hidden={t.name:t for t in manager.list_tools() if t.name not in set(keep)}
     for name in hidden:manager.remove_tool(name)
-    if not hidden:return []
+    if sealed or not hidden:return []
 
     from walter_platform import capabilities as caps
     try:decls=caps.declarations()

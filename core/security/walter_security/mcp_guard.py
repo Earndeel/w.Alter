@@ -39,8 +39,28 @@ def _journal(row: dict) -> None:
 
 
 def check(p: dict, client: str, name: str, arguments: dict | None) -> dict:
-    return _policy.decide(p, tool=f"mcp__walter__{name}", args=arguments or {}, interface=interface_of(p, client),
-                          home=os.environ.get("HOME", "/root"))
+    interface=interface_of(p,client)
+    decision=_policy.decide(p,tool=f"mcp__walter__{name}",args=arguments or {},interface=interface,
+                            home=os.environ.get("HOME","/root"))
+    if client!="dot":
+        return decision
+    def deny(rule):
+        return {**decision,"decision":"deny","rule":rule,"reason":"opération refusée par le profil Dot"}
+    if interface!="external":
+        return deny("external.unconfigured")
+    if str(decision.get("rule","")).startswith("never."):
+        return decision
+    try:
+        from walter_platform.dot_access import rule
+        violation=rule(name, arguments or {})
+    except Exception:
+        return deny("external.invalid_policy")
+    if violation:
+        return deny(violation)
+    if name in ("memory_learn","finance_totals"):
+        return {**decision,"decision":"allow","class":"read" if name=="finance_totals" else "record",
+                "rule":"external.bounded_capability","reason":""}
+    return decision if decision.get("decision")=="allow" else deny("external.restricted")
 
 
 def install(mcp, client: str) -> None:
@@ -58,11 +78,14 @@ def install(mcp, client: str) -> None:
         if p is None:
             out = {"decision": "deny", "rule": "fallback", "class": "unknown", "tool": name,
                    "reason": "politique Walter illisible : seules les lectures restent ouvertes"}
-            if name.startswith(("memory_", "logs_", "skills_", "skill_read", "module_", "walter_health", "walter_profile")):
+            if client != "dot" and name.startswith(("memory_", "logs_", "skills_", "skill_read", "module_", "walter_health", "walter_profile")):
                 out["decision"] = "allow"
         else:
             out = check(p, client, name, arguments)
-        if out["decision"] == "deny":
+        if client=="dot" and name=="memory_learn" and os.environ.get("WALTER_DOT_PROOF_WRITE")!="1":
+            out={**out,"decision":"deny","rule":"external.proof_process",
+                 "reason":"use the isolated Dot proof writer"}
+        if out["decision"]=="deny" or (client=="dot" and out["decision"]!="allow"):
             _journal({"client": client, "tool": out["tool"], "class": out["class"], "rule": out["rule"]})
             raise ToolError(out["reason"])
         return await original(name, arguments, context=context, convert_result=convert_result)

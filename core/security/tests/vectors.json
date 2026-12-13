@@ -464,5 +464,34 @@
       "depth": 1
     },
     "decision": "deny"
+  },
+  {
+    "why": "Dot external discovery allowed",
+    "req": {
+      "tool": "mcp__walter__module_guide",
+      "args": {
+        "path": "core"
+      },
+      "iface": "external"
+    },
+    "decision": "allow"
+  },
+  {
+    "why": "Dot external has no shell",
+    "req": {
+      "tool": "bash",
+      "args": {},
+      "iface": "external"
+    },
+    "decision": "deny"
+  },
+  {
+    "why": "Dot external does not delegate",
+    "req": {
+      "tool": "mcp__walter__walter_run",
+      "args": {},
+      "iface": "external"
+    },
+    "decision": "deny"
   }
 ]

@@ -1,0 +1,473 @@
+#!/usr/local/bin/walter-python
+"""walter-dot: dedicated, audited, read-only catalogue door to the existing Walter MCP."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime, timezone
+
+sys.dont_write_bytecode = True
+CORE=Path(__file__).resolve().parent.parent
+sys.path[:0]=[str(CORE), str(CORE/"security")]
+from walter_platform import paths
+from walter_platform.dot_access import profile, PROOF
+sys.path.insert(0,str(paths.module_root("memory")))
+
+VERSION = 2
+ACTOR = "Dot"
+CLIENT = "dot"
+RUNTIME = "dot"
+PLATFORM = "walter-tools-stdio"
+TITLE = "Dot / Walter MCP"
+REQUEST_LIMIT = 16_384
+RESPONSE_LIMIT = 524_288
+DEADLINE = 600.0
+PROOF_LIMIT = 128
+
+# The deployed profile is the sole source of the allow-list; schemas come from the MCP.
+# A refusal can name a known public capability; an arbitrary client string is never logged.
+REFUSALS = frozenset(("walter_run", "walter_call", "walter_route", "walter_decide", "computer_use",
+                     "memory_retain", "memory_search", "memory_context", "secret_search", "secret_reference",
+                     "vault_get", "vault_put", "skill_read", "walter_browse", "browser_session", "logs_search"))
+
+
+class Failure(Exception):
+    def __init__(self, code, status="error"):
+        self.code = code
+        self.status = status
+
+
+def clock():
+    return datetime.now(timezone.utc)
+
+
+def encode(obj):
+    return (json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n").encode()
+
+
+def unique_mapping(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def decode(raw):
+    def bad_constant(_value):
+        raise ValueError("not JSON")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_mapping, parse_constant=bad_constant)
+
+
+def audit_tool(req):
+    if not isinstance(req, dict):
+        return "dot.invalid_request"
+    if req.get("op") == "list":
+        return "dot.list"
+    if req.get("op") == "journal":
+        return "dot.journal"
+    tool = req.get("name")
+    if req.get("op") == "call":
+        if isinstance(tool, str) and (tool in profile() or tool in REFUSALS):
+            return tool
+        return "dot.unlisted_tool"
+    return "dot.invalid_operation"
+
+
+SUMMARY_CODES={
+    "catalogue": "Consultation du catalogue Walter.",
+    "local_memory": "Contexte ou preuve lu localement, sans fournisseur.",
+    "refused": "Une opération a été refusée par la porte.",
+    "privacy": "Un détail a été laissé hors du journal.",
+    "none": None,
+}
+JOURNAL_LIMIT=6000
+SENSITIVE_MARKERS=re.compile(r"AGENTS[.]md|(?:system|developer)\s+prompt|chain[ -]of[ -]thought|(?:^|\s)https?://|BEGIN .* PRIVATE KEY",re.I)
+SAFE_TOOL_ARGS={"module_guide":("path","depth"),"module_index":("module","offset","limit"),
+                "walter_modules":("module",),"skills_index":("offset","limit")}
+SAFE_MODULES=frozenset("walter browse bus colab computer context core lab llm logs memory ops raw-vault router runtime secrets skills soul".split())
+
+
+def dot_uuid(value):
+    if not isinstance(value,str) or len(value)!=36:
+        raise Failure("invalid_uuid")
+    try:
+        x=uuid.UUID(value)
+    except ValueError:
+        raise Failure("invalid_uuid") from None
+    if x.int==0 or str(x)!=value.lower():
+        raise Failure("invalid_uuid")
+    return str(x)
+
+
+def visible_body(body):
+    """Only explicit, user-visible dialogue, bounded and restricted to the local journal."""
+    from walter_memory import logs, privacy
+    if not isinstance(body,str) or not body.strip() or len(body)>JOURNAL_LIMIT:
+        raise Failure("invalid_visible_text")
+    if SENSITIVE_MARKERS.search(body) or privacy.detect(body):
+        return None
+    scrubbed=logs.mask(body)
+    # If a scanner caught something (including the vault fingerprint scan), don't persist any of the raw body.
+    return scrubbed if scrubbed==body else None
+
+
+def recorded_args(req):
+    if not isinstance(req,dict) or not isinstance(req.get("name"),str):
+        return None
+    select=SAFE_TOOL_ARGS.get(req["name"])
+    values=req.get("arguments",{})
+    if select is None or not isinstance(values,dict) or not set(values)<=set(select):
+        return None
+    for k,x in values.items():
+        if (k=="path" and (not isinstance(x,str) or x not in SAFE_MODULES)) or (
+                k=="depth" and (not isinstance(x,str) or x not in ("D1","D2","D3"))) or (
+                k=="module" and (not isinstance(x,str) or x not in SAFE_MODULES|{""})) or (
+                k in ("offset","limit") and (type(x) is not int or not 0<=x<=10000)):
+            return None
+    return encode(values).decode().strip()
+
+
+class Audit:
+    def __init__(self, mission, transport):
+        self.mission = mission
+        self.transport=transport
+        self.native_id = str(uuid.uuid4())
+        self.session = f"dot/mcp/{self.native_id}"
+        self.started = clock()
+        self.conn = None
+        self.turns = {}
+
+    def session_record(self, writer, *, ended=None):
+        writer.session(self.session, runtime=RUNTIME, native_id=self.native_id, privacy_class="local_only",
+                       profile=ACTOR, platform=PLATFORM, title=TITLE, started_at=self.started, ended_at=ended,
+                       meta={"actor": ACTOR, "entrypoint": "walter-dot", "mission_id": self.mission,
+                             "origin":"external_dot","transport":self.transport,"version":VERSION})
+
+    def connection(self):
+        from walter_memory import db
+        if self.conn is None:
+            self.conn = db.connect()
+            self.conn.autocommit = True
+        return self.conn
+
+    def write(self, phase, call_id, tool, status, *, elapsed=None, error=None, text=None):
+        from walter_memory import logs
+        self.connection()
+        meta = {"actor": ACTOR, "mission_id": self.mission, "correlation_id": call_id,
+                "phase": phase, "version": VERSION}
+        if elapsed is not None:
+            meta["elapsed_ms"] = elapsed
+        if error:
+            meta["error_code"] = error
+        with self.conn.transaction():
+            writer = logs.Writer(self.conn)
+            self.session_record(writer)
+            writer.add(self.session, "tool/call" if phase == "attempt" else "tool/result", clock(),
+                       f"dot:{call_id}:{phase}", call_id=call_id, tool=tool, status=status, text=text, data=meta)
+            if writer.flush() != 1:
+                raise RuntimeError("audit event not uniquely inserted")
+
+    def journal(self, req, call_id):
+        allowed={"op","stage","turn_id","visible_text","summary_code"}
+        if set(req)-allowed or req.get("stage") not in ("start","end"):
+            raise Failure("invalid_journal")
+        turn=dot_uuid(req.get("turn_id"))
+        state=self.turns.get(turn)
+        stage=req["stage"]
+        if (stage=="start" and state is not None) or (stage=="end" and state!="start"):
+            raise Failure("journal_order")
+        if stage=="start" and "summary_code" in req:
+            raise Failure("invalid_journal")
+        code=req.get("summary_code","none")
+        if not isinstance(code,str) or code not in SUMMARY_CODES:
+            raise Failure("invalid_summary_code")
+        raw=req.get("visible_text")
+        body=visible_body(raw) if raw is not None else None
+        if stage=="start":
+            events=[("turn/start",None),("user/message",body)]
+        else:
+            events=[("assistant/message",body),("turn/end",None)]
+            if SUMMARY_CODES[code]:
+                events.insert(0,("assistant/reasoning",SUMMARY_CODES[code]))
+        from walter_memory import logs
+        self.connection()
+        with self.conn.transaction():
+            w=logs.Writer(self.conn)
+            self.session_record(w)
+            for kind,text in events:
+                w.add(self.session,kind,clock(),f"dot:turn:{turn}:{kind}",
+                      text=text,call_id=call_id,human=kind=="user/message",
+                      data={"actor":ACTOR,"mission_id":self.mission,"turn_id":turn,
+                            "correlation_id":call_id,"version":VERSION,
+                            "body_mode":"local_visible" if text else "reference_only"})
+            if w.flush()!=len(events):
+                raise RuntimeError("journal incomplete")
+        self.turns[turn]=stage
+        return {"turn_id":turn,"stage":stage,"body_mode":"local_visible" if body else "reference_only"}
+
+    def close(self):
+        if self.conn is not None:
+            try:
+                from walter_memory import logs
+                with self.conn.transaction():
+                    self.session_record(logs.Writer(self.conn), ended=clock())
+            except Exception:
+                # No call is made in this path. Previously acknowledged audit records stay committed.
+                pass
+            finally:
+                self.conn.close()
+
+
+def child_env(*, write=False):
+    # No PID/task arguments, arbitrary environment, network credential, or client-provided tag forwarded.
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(Path.home()),
+        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "WALTER_CLIENT_TAG": CLIENT,
+        "WALTER_MODULE_LAYER": "m0",
+        "WALTER_CLOUD_CEILING": "cloud_allowed",
+        "PGCONNECT_TIMEOUT": "3",
+        "PGOPTIONS": ("-c statement_timeout=5000" if write else
+                      "-c default_transaction_read_only=on -c statement_timeout=5000"),
+        "WALTER_DOT_PROOF_WRITE": "1" if write else "0",
+    }
+
+
+class Backend:
+    def __init__(self, *, write=False):
+        self.p = None
+        self.buf = bytearray()
+        self.proofs=set()
+        self.write=write
+
+    def ask(self, payload):
+        if self.p is None:
+            self.p = subprocess.Popen(
+                [str(CORE/"bin"/"walter-tools"), "serve", "--allow",
+                 "memory_learn" if self.write else ",".join(profile())],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=child_env(write=self.write), cwd=CORE, start_new_session=True,
+            )
+        p = self.p
+        try:
+            p.stdin.write(encode(payload))
+            p.stdin.flush()
+            until = time.monotonic() + DEADLINE
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout, selectors.EVENT_READ)
+                while b"\n" not in self.buf:
+                    left = until - time.monotonic()
+                    if left <= 0 or not sel.select(left):
+                        raise Failure("deadline_exceeded")
+                    block = os.read(p.stdout.fileno(), 16_384)
+                    if not block:
+                        raise Failure("dependency_unavailable")
+                    self.buf.extend(block)
+                    if len(self.buf) > RESPONSE_LIMIT:
+                        raise Failure("response_too_large")
+            line, _, rest = self.buf.partition(b"\n")
+            self.buf = bytearray(rest)
+            r = decode(line)
+            if not isinstance(r, dict) or r.get("ok") is not True:
+                raise Failure("upstream_rejected")
+            return r
+        except (OSError, ValueError, RecursionError):
+            self.close()
+            raise Failure("dependency_unavailable") from None
+        except Failure:
+            # Do not allow a late/mismatched stdout reply to be consumed as a different call.
+            self.close()
+            raise
+
+    def close(self):
+        p, self.p = self.p, None
+        self.buf.clear()
+        if p is None:
+            return
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+        finally:
+            p.stdout.close()
+
+
+def permitted(name, args):
+    from walter_security import mcp_guard, policy
+    try:
+        decision = mcp_guard.check(policy.load(), CLIENT, name, args)
+    except Exception:
+        raise Failure("policy_unavailable", "refused") from None
+    if decision.get("decision") != "allow":
+        raise Failure("policy_denied", "refused")
+
+
+def visible_proofs(result):
+    # Only typed event references from this session's allowed reads.
+    if isinstance(result,list):
+        rows=result
+    elif isinstance(result,dict):
+        rows=result.get("events") or result.get("records") or result.get("results") or []
+    else:
+        rows=[]
+    if not isinstance(rows,list):
+        return set()
+    found=set()
+    for row in rows[:20]:
+        if not isinstance(row,dict):
+            continue
+        x=row.get("typed_ref") or row.get("ref") or row.get("event_id")
+        if isinstance(x,str) and PROOF.fullmatch(x):
+            found.add(x.removeprefix("event:").lower())
+    return found
+
+
+def dispatch(req, backend, check=permitted):
+    if not isinstance(req, dict):
+        raise Failure("invalid_request")
+    op = req.get("op")
+    if op == "list" and set(req) == {"op"}:
+        advertised = backend.ask({"op": "list"}).get("tools")
+        if not isinstance(advertised, list):
+            raise Failure("dependency_unavailable")
+        listed={t.get("name"):t for t in advertised if isinstance(t,dict)}
+        # The ordinary MCP reader advertises proof writing, but cannot perform it; dispatch opens
+        # its separate short-lived process only after the session's retained proof check.
+        for n in tuple(listed):
+            if n not in profile():
+                del listed[n]
+        return {"tools":list(listed.values()),"separate_proof_write":"memory_learn" in profile()}
+    if op != "call" or set(req)-{"op","name","arguments"}:
+        raise Failure("invalid_request")
+    name, args = req.get("name"), req.get("arguments", {})
+    if not isinstance(name,str) or name not in profile():
+        raise Failure("tool_not_allowed","refused")
+    check(name,args)
+    query={"op":"call","name":name,"arguments":args}
+    if name=="memory_learn":
+        evidence={p.removeprefix("event:").lower() for p in args["proof"]}
+        if not evidence<=backend.proofs:
+            raise Failure("proof_not_read_in_mission","refused")
+        writer=Backend(write=True)
+        try:
+            r=writer.ask(query)
+        finally:
+            writer.close()
+    else:
+        r=backend.ask(query)
+    result=r.get("result")
+    if ("result" not in r or (isinstance(result,dict) and (result.get("ok") is False or
+                                              result.get("status") in ("refused","error","refused_privacy")))
+          or (isinstance(result,str) and result.startswith("Walter Memory error:"))):
+        raise Failure("upstream_rejected")
+    if name in ("memory_events","memory_search"):
+        backend.proofs.update(visible_proofs(result))
+        if len(backend.proofs)>PROOF_LIMIT:
+            backend.proofs=set(sorted(backend.proofs)[-PROOF_LIMIT:])
+    return {"result":result}
+
+
+def operation(req, audit, backend, dispatcher=dispatch, framing_error=None):
+    call_id, tool = str(uuid.uuid4()), audit_tool(req)
+    receipt = {"actor": ACTOR, "mission_id": audit.mission, "session":audit.session,"call_id":call_id,"transport":audit.transport}
+    start = time.monotonic()
+    try:
+        audit.write("attempt", call_id, tool, "started", text=recorded_args(req))
+    except Exception:
+        return {"ok": False, "error": "audit_unavailable", "audit": {**receipt, "committed": False}}
+    try:
+        if framing_error:
+            raise Failure(framing_error)
+        if isinstance(req,dict) and req.get("op")=="journal":
+            response={"ok":True,"result":audit.journal(req,call_id)}
+        else:
+            response = {"ok": True, **dispatcher(req, backend)}
+        if len(encode(response)) > RESPONSE_LIMIT:
+            raise Failure("response_too_large")
+        status = "ok"
+    except Failure as exc:
+        response, status = {"ok": False, "error": exc.code}, exc.status
+    except Exception:
+        response, status = {"ok": False, "error": "internal_error"}, "error"
+    elapsed = round((time.monotonic() - start) * 1000)
+    try:
+        audit.write("result", call_id, tool, status, elapsed=elapsed, error=response.get("error"))
+    except Exception:
+        return {"ok": False, "error": "audit_result_unavailable",
+                "audit": {**receipt, "committed": False, "attempt_committed": True, "elapsed_ms": elapsed}}
+    return {**response, "audit": {**receipt, "committed": True, "elapsed_ms": elapsed}}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=["serve"])
+    p.add_argument("--mission", type=uuid.UUID, help="opaque mission UUID")
+    p.add_argument("--forced-ssh", action="store_true", help=argparse.SUPPRESS)
+    a = p.parse_args()
+    try:
+        if a.forced_ssh:
+            if a.mission is not None:
+                raise Failure("invalid_mission")
+            mission=dot_uuid(os.environ.get("SSH_ORIGINAL_COMMAND"))
+        else:
+            mission=dot_uuid(str(a.mission))
+    except Failure:
+        p.error("an opaque mission UUID is required")
+    os.environ["PGCONNECT_TIMEOUT"] = "3"
+    os.environ["PGOPTIONS"] = "-c statement_timeout=5000"
+    audit, backend = Audit(mission,"ssh-forced" if a.forced_ssh else "local-stdio"), Backend()
+    try:
+        while True:
+            line = sys.stdin.buffer.readline(REQUEST_LIMIT + 1)
+            if not line:
+                break
+            too_large = len(line) > REQUEST_LIMIT
+            framing_error = "request_too_large" if too_large else None
+            req = None
+            if not too_large:
+                try:
+                    req = decode(line)
+                except (UnicodeError, ValueError, RecursionError):
+                    framing_error = "invalid_json"
+            response = operation(req, audit, backend, framing_error=framing_error)
+            sys.stdout.buffer.write(encode(response))
+            sys.stdout.buffer.flush()
+            if too_large or response.get("error") in {"audit_unavailable", "audit_result_unavailable"}:
+                break
+    except BrokenPipeError:
+        pass
+    finally:
+        backend.close()
+        audit.close()
+
+
+if __name__ == "__main__":
+    main()

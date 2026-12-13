@@ -28,6 +28,9 @@ understanding = [
   "finance_totals",   # 06/12/2026 (Monsieur): bank aggregates only, never an operation line
 ]
 
+# Dot requests a sealed profile. Dormant entries need explicit grants and qualified transports.
+external = ["memory_context", "memory_search", "memory_events", "memory_view", "memory_recall", "memory_reflect", "person_lookup", "memory_learn", "finance_totals", "tasks_list", "vault_search", "logs_search", "skills_search", "skill_read", "skills_index", "skills_manifest", "walter_browse", "walter_profile", "walter_health", "module_index", "module_guide", "walter_modules"]
+
 [clients.dsh]
 # 2026-11-07 (lot 3, stage-measured): simple messages −38 % / −43 % prompt tokens, same answers and latency.
 toolset = "core"
@@ -43,3 +46,9 @@ module_layer = "m0"
 # 2026-12-04: the Builder's understanding investigations (Claude Opus via the owner's subscription), read-only.
 toolset = "understanding"
 module_layer = "m0"
+
+[clients.dot]
+toolset = "external"
+module_layer = "m0"
+sealed = true
+disabled = ["memory_reflect", "walter_browse", "walter_profile"]

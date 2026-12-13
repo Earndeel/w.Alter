@@ -1758,6 +1758,20 @@
               "interface": "beeper_read / beeper_send_message (Engine only)"
             }
           ]
+        },
+        {
+          "id": "dot-external-door",
+          "path": "/walter/core/bin/walter-dot",
+          "role": "Sealed external Dot profile through stdio and native Walter Logs, without starting the Engine.",
+          "status": "active",
+          "readme": "/walter/core/docs/walter-dot.md",
+          "interfaces": [
+            {
+              "transport": "cli",
+              "interface": "walter-dot serve --mission UUID"
+            }
+          ],
+          "vision_target": "core/interfaces/mcp"
         }
       ]
     },

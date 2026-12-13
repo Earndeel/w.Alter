@@ -87,12 +87,29 @@ def _agent_memory(method: str, args: dict, timeout: float = 180) -> str:
     return json.dumps({"status": "error", "text": "Walter Memory unavailable; no legacy fallback was used."})
 
 
+def _dot_context_command(payload: dict, *, accounting: bool = False) -> dict:
+    import shutil
+    env={**os.environ,"PYTHONPATH":str(Path(__file__).resolve().parent),"WALTER_CLOUD_CEILING":"cloud_allowed"}
+    if accounting:
+        env["PGOPTIONS"]="-c statement_timeout=5000"
+    try:
+        executable=shutil.which("walter-python")
+        p=subprocess.run([executable,"-B","-m","walter_platform.dot_context"],
+                         input=json.dumps(payload),capture_output=True,text=True,timeout=45,env=env)
+        return json.loads(p.stdout)
+    except (OSError,ValueError,TypeError,subprocess.TimeoutExpired):
+        return {"status":"unavailable","mode":"native_dot"}
+
+
 @mcp.tool()
 def memory_recall(query: str, budget: str = "mid", max_tokens: int = 2048) -> str:
     """Retrieve budgeted, cloud-safe canonical knowledge and evidence from Walter Memory.
     Returns source references; historical records may be stale. Uses local hybrid search,
     excluding legacy cognitive rows without canonical provenance. budget: low | mid | high."""
-    return _agent_memory("recall", {"query": query, "budget": budget, "max_tokens": max_tokens})
+    if CLIENT_TAG=="dot":
+        return json.dumps(_dot_context_command({"op":"recall","query":query,"budget":budget,
+                                                   "max_tokens":max_tokens}),ensure_ascii=False)
+    return _agent_memory("recall", {"query":query,"budget":budget,"max_tokens":max_tokens})
 
 
 @mcp.tool()
@@ -175,6 +192,10 @@ def skills_search(query: str = "", limit: int = 8, context: str = "", include_ar
 def skill_read(name: str, file_path: str = "") -> str:
     """Read the full SKILL.md of a W.Alter skill by name (as returned by skills_search), or one of its linked files
     (references/…, scripts/…) with file_path."""
+    if CLIENT_TAG=="dot":
+        p=subprocess.run(["walter-skills","read","--peek", *(["--file",file_path] if file_path else []),"--",name],
+                         capture_output=True,text=True,timeout=30)
+        return p.stdout[:60000] if p.returncode==0 else "No readable skill for this reference."
     text = skills_client.read(name, file_path, runtime=f"mcp-{CLIENT_TAG}")
     return text[:60000] if text else f"Unknown skill or file '{name}' {file_path}. Use skills_search."
 
@@ -392,6 +413,12 @@ def memory_context(query: str, include_profile: bool = False, history: bool = Fa
     request is about who/when/what was said. Budgeted (~2k tokens), cloud-safe. Call this first when answering
     anything personal; then go deeper with memory_view / memory_search / person_lookup. history=True also reads
     pre-V1 interpretations, marked « pré-V1 »."""
+    if CLIENT_TAG=="dot":
+        out=_dot_context_command({"query":query},accounting=True)
+        if out.get("status") in ("ok","refused_privacy"):
+            return json.dumps(out,ensure_ascii=False)
+        out=_dot_context_command({"op":"recall","query":query,"max_tokens":900})
+        return json.dumps({**out,"mode":"dot_local_fallback","degraded":True},ensure_ascii=False)
     args = ["context", query] + ([] if include_profile else ["--no-profile"]) + (["--history"] if history else [])
     return _walter_memory(*args, timeout=120)
 
@@ -406,7 +433,7 @@ def memory_learn(statement: str, proof: list[str], kind: str = "fact") -> str:
     (privacy, reconciliation: an identical known fact becomes a confirmation, properties of the people and places).
     Never a credential, never a guess or an interpretation: only what the original says. Recorded as reported by
     W.Alter, never as Monsieur's word."""
-    args = ["learn", statement, "--kind", kind or "fact", "--caller", "walter-engine"]
+    args = ["learn", statement, "--kind", kind or "fact", "--caller", CLIENT_TAG if CLIENT_TAG=="dot" else "walter-engine"]
     for p in proof or []:
         args += ["--proof", str(p)]
     return _walter_memory(*args, timeout=90)
@@ -514,7 +541,19 @@ def person_lookup(name: str) -> str:
     metrics with the owner (volume, who initiates, reply latencies, first/last contact), measured communication changes,
     what Kardex knows (respecting mention policies), shared groups, recent interactions, media counts.
     Only facts measured or stated with evidence; deviations are observations, never causes."""
-    return _walter_memory("social", "person", name, "--cloud-safe", timeout=60)
+    out=_walter_memory("social","person",name,"--cloud-safe",timeout=60)
+    if CLIENT_TAG=="dot":
+        try:
+            card,end=json.JSONDecoder().raw_decode(out)
+            if out[end:].strip():
+                return json.dumps({"status":"ambiguous","text":"Name has multiple matches; specify it before reading a card."})
+            if not isinstance(card,dict) or card.get("error"):
+                return json.dumps({"status":"not_found"})
+            # This legacy card has no per-field export policy for identities and handles.
+            return json.dumps({"status":"found","mode":"lookup_only","deep_card_exported":False})
+        except ValueError:
+            return json.dumps({"status":"error","text":"No readable Kardex result."})
+    return out
 
 
 # Allowed values carried by the tool's contract (its input schema), so every map generated from it can show them;
@@ -769,7 +808,9 @@ from walter_capabilities import apply_toolset, client_profile, module_layer, too
 _PROFILE = client_profile(CLIENT_TAG)
 _LAYER = module_layer(sorted(t.name for t in mcp._tool_manager.list_tools()), _PROFILE["module_layer"])
 _LAYER = _LAYER or router_brief()  # fallback: the router's own brief, as before the module layer
-_HIDDEN = apply_toolset(mcp, _PROFILE["toolset"])
+_HIDDEN = apply_toolset(mcp, _PROFILE["toolset"], sealed=_PROFILE.get("sealed",False))
+if CLIENT_TAG=="dot":
+    _LAYER += "\nDot: after the next relevant owner request consult scoped memory_context, then evidence if needed. Use only the closed external tools. Journal user-visible Walter turns through walter-dot, not private reasoning."
 _LAYER = "\n\n".join(x for x in (_LAYER, toolset_note(_HIDDEN)) if x)
 if _LAYER:
     mcp._mcp_server.instructions = BASE_INSTRUCTIONS + "\n\n" + _LAYER

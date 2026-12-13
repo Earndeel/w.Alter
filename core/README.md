@@ -86,3 +86,7 @@ un run sans événement de fin reste soumis au mécanisme d’abandon existant.
 ## Canal Beeper natif
 
 Beeper Server officiel sans affichage : transport commun `walter_beeper.py`, lectures MCP `beeper_read`, envois `beeper_send_message` limités au moteur sous sa politique existante. Ingestion, files et historique restent dans Memory. Voir [interfaces/beeper/README.md](interfaces/beeper/README.md).
+
+## Dot external door
+
+See [the private Dot transport, permissions and native journal](docs/walter-dot.md).
