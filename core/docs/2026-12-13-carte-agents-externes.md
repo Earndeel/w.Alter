@@ -4,7 +4,7 @@
 |---|---|
 | **Rôle** | Conception à valider : faire de la documentation par niveaux de détail (D1–D3, index de module) la carte qui permet à un agent externe d'utiliser Walter au niveau du moteur, sans dépendre des décisions du préflight. |
 | **Propriétaire** | walter-core (présentation, serveur MCP, porte externe) ; Walter Memory pour sa carte et son guide. |
-| **État** | **en cours** — conception du 13/12/2026 ; lot 1 fait le 13/12 (non commité), lots 2–5 à faire. |
+| **État** | **en cours** — conception du 13/12/2026 ; lot 1 fait le 13/12 (commits core 20a8f95, memory 6e68076), lot 2 fait le 13/12, lots 3–5 à faire. |
 | **Ne fait pas** | Ne change pas le moteur, son socle ni son préflight. Ne crée pas de seconde documentation : tout part des fichiers `manifest/` et des contrats existants. |
 | **Contrats** | `walter_platform/presentation.py` (D1–D3, index, socle), blocs `presentation` des contrats de modules, `config/toolsets.toml` profil `external`, `bin/walter-dot`. |
 
@@ -94,6 +94,17 @@
 - Calcul déterministe, sans modèle, depuis les tables et vues existantes ; rapide (cible < 2 s) ; filtré au
   plafond cloud comme les autres lectures MCP.
 - Optionnel : `manifest_command` pour un résumé vivant de 5 lignes dans le D2 mémoire.
+- **Fait le 13/12** : `walter-memory map` (`walter_memory/memory_map.py`), déclaré `presentation.index` du contrat
+  memory. Sans section : les 10 sections et leur taille. Sections : `owner` (vues de Monsieur + vues calculées me,
+  now, finances, inventaire, questions), `dimensions` (22 dimensions de base, sous-dimensions), `people` (347),
+  `projects` (129, catalogue de `projection`, ouvrables en depth `state`), `organizations`, `places`, `services`,
+  `episodes`, `periods` (plage et format de clé), `sources` (événements, dernier événement, état de synchro).
+  Chaque entrée donne son appel `open` (vérifiés : personne, épisode, période, vue owner, projet, dimension).
+  SQL seul, < 1 s par section, 50 entrées par page. Filtré au plafond cloud (vérifié : plafond strict → 1 personne
+  au lieu de 347) ; **limite** : la section `projects` vient du catalogue de projets, non filtré par classe (sans
+  effet au plafond actuel `local_only`). Choix du rédacteur : `subjects` et `views` remplacés par les sections par
+  nature d'entité (les sujets g1 actifs sont 4 ; les familles de clés sont dans le D3) ; pas de `manifest_command`.
+  Lu par la porte Dot (mission de test 96eb5c79…). Sauvegarde `/user/Lucas/backups/changes/2026-12-13-doc-lot2/`.
 
 ### Lot 3 — Un prompt système minimal (Unharnessed)
 - Les instructions que le serveur renvoie au profil `external` sont **le seul texte permanent** : la définition
