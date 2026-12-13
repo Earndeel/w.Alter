@@ -479,8 +479,19 @@ def memory_view(key: str = "", query: str = "", depth: str = "overview", max_tok
     with every dimension it belongs to, grouped by sub-dimension; `entity` = owner, an id or a name to keep only what is
     about it; dimension="*" lists the hierarchy. Cloud-safe: local-only views are never returned."""
     if dimension:
-        if dimension.strip() == "*":
-            return _walter_memory("dimensions", "tree", timeout=60)
+        if dimension.strip() == "*":       # bounded by max_tokens (13/12/2026: the whole tree was 116 000 characters)
+            tree = _walter_memory("dimensions", "tree", timeout=60)
+            budget = max(400, min(int(max_tokens), 8000)) * 4
+            if len(tree) <= budget or tree.startswith("Walter Memory error:"):
+                return tree
+            lines, kept, used = tree.splitlines(), [], 0
+            for line in lines:
+                if used + len(line) + 1 > budget:
+                    break
+                kept.append(line)
+                used += len(line) + 1
+            return ("\n".join(kept) + f"\n… {len(lines) - len(kept)} more lines (max_tokens). One branch: "
+                    'memory_view(dimension="<name>"); the base dimensions: module_index("memory", "dimensions").')
         return _walter_memory("dimensions", "show", dimension, *(["--entity", entity] if entity else []),
                               "--limit", str(max(5, min(int(max_tokens) // 40, 120))), timeout=60)
     if key:
@@ -558,8 +569,8 @@ def memory_events(text: str = "", source: str = "", event_type: str = "", thread
                   group_by: str = "") -> str:
     """Read W.Alter's canonical event history (what actually happened: messages, conversations with W.Alter,
     e-mails, calendar, files...). Exact substring search on content; filters: source = one source (beeper, gmail,
-    calendar, vault, walter, claude_code, codex…) or a group: "people" = the owner's conversations with others (every
-    source but W.Alter's agents), "agents" = his conversations with W.Alter's agents (there his own prompts are
+    calendar, vault, walter, claude_code, codex…) or a group: "people" = the owner's exchanges with humans on any
+    channel (never W.Alter, an agent, a bot or a service: those authors and threads are excluded), "agents" = his conversations with W.Alter's agents (there his own prompts are
     message.received); event_type = an exact type (message.received = written to the owner, message.sent = by him,
     email.received…) or a family ("message.*" = every message.<x> type); an unknown type answers the valid names.
     « Mes derniers messages reçus » = event_type="message.received", source="people". thread_id,

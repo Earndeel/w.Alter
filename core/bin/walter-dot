@@ -45,9 +45,27 @@ REFUSALS = frozenset(("walter_run", "walter_call", "walter_route", "walter_decid
 
 
 class Failure(Exception):
-    def __init__(self, code, status="error"):
+    def __init__(self, code, status="error", reason=None):
         self.code = code
         self.status = status
+        self.reason = reason
+
+
+def upstream_reason(value):
+    """A short, masked reason for a tool that answered an error (13/12/2026: Dot only saw « upstream_rejected » and
+    had to guess; the engine sees the message). Last meaningful line, credentials masked, at most 240 characters."""
+    if isinstance(value, dict):
+        value = value.get("error") or value.get("reason") or value.get("status") or ""
+    if not isinstance(value, str):
+        return None
+    text = value.removeprefix("Walter Memory error:").strip()
+    lines = [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith(("File ", "^", "Traceback"))]
+    if not lines:
+        return None
+    short = clean_egress(lines[-1])
+    short = short if isinstance(short, str) else str(short)
+    short = re.sub(r"(/[\w.-]+)+/", "", short)          # no file paths
+    return short[:240] or None
 
 
 def clock():
@@ -212,7 +230,9 @@ def child_env(session, *, write=False):
         "WALTER_MODULE_LAYER": "m0",
         "WALTER_EXTERNAL_LOG_SESSION":session,
         "PGCONNECT_TIMEOUT":"3",
-        "PGOPTIONS":"-c statement_timeout=5000",
+        # No PGOPTIONS here (13/12/2026): the 5 s statement limit of the door's own audit connection was inherited
+        # by the tools, so Memory reads the engine answers in 6-7 s failed for Dot (parity with the engine broken).
+        # The tools keep their own bounds (walter-memory subprocess timeouts, DEADLINE).
         "WALTER_EXTERNAL_PROOF_WRITE":"1" if write else "0",
     }
 
@@ -254,7 +274,7 @@ class Backend:
             self.buf = bytearray(rest)
             r = decode(line)
             if not isinstance(r, dict) or r.get("ok") is not True:
-                raise Failure("upstream_rejected")
+                raise Failure("upstream_rejected", reason=upstream_reason(r) if isinstance(r, dict) else None)
             return r
         except (OSError, ValueError, RecursionError):
             self.close()
@@ -345,7 +365,7 @@ def dispatch(req, backend, check=permitted):
     if ("result" not in r or (isinstance(result,dict) and (result.get("ok") is False or
                                               result.get("status") in ("refused","error","refused_privacy")))
           or (isinstance(result,str) and result.startswith("Walter Memory error:"))):
-        raise Failure("upstream_rejected")
+        raise Failure("upstream_rejected", reason=upstream_reason(result))
     result=clean_egress(result)
     if name=="memory_learn":
         backend.writes[key]=result
@@ -374,12 +394,15 @@ def operation(req, audit, backend, dispatcher=dispatch, framing_error=None):
         status = "ok"
     except Failure as exc:
         response, status = {"ok": False, "error": exc.code}, exc.status
+        if getattr(exc, "reason", None):
+            response["reason"] = exc.reason
     except Exception:
         response, status = {"ok": False, "error": "internal_error"}, "error"
     elapsed = round((time.monotonic() - start) * 1000)
     stage = "serialize"
     try:
-        body=response.get("result",{"ok":response["ok"],"error":response.get("error")})
+        body=response.get("result",{"ok":response["ok"],"error":response.get("error"),
+                                    **({"reason":response["reason"]} if response.get("reason") else {})})
         text=audit_payload(body)
         stage = "walter_logs"
         audit.write("result",call_id,tool,status,elapsed=elapsed,error=response.get("error"),text=text)

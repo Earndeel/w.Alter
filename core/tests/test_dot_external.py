@@ -158,3 +158,22 @@ def test_embedded_json_and_url_secrets_keep_ordinary_identifiers(monkeypatch):
     assert json.loads(logged["json"])=={"x":{"password":"«secret»","username":"normal-user","account":"team-example"}}
     assert logged["url"]=="https://example.org/p?page=1&sig=«secret»#tab"
     assert "Abc" not in logged["json"] and "short" not in logged["url"]
+
+
+def test_tools_do_not_inherit_the_audit_statement_limit():
+    """13/12/2026: PGOPTIONS statement_timeout=5000 reached walter-memory through the tool backend; Memory reads the
+    engine answers in 6-7 s failed for Dot only."""
+    d=runpy.run_path(str(ROOT/"bin"/"walter-dot"))
+    env=d["child_env"](SID)
+    assert "PGOPTIONS" not in env and env["PGCONNECT_TIMEOUT"]=="3"
+
+
+def test_a_rejected_tool_answers_a_short_masked_reason():
+    d=runpy.run_path(str(ROOT/"bin"/"walter-dot"))
+    err=("Walter Memory error: Traceback (most recent call last):\n  File \"/walter/x.py\", line 3\n"
+         "psycopg.errors.QueryCanceled: canceling statement due to statement timeout")
+    assert d["upstream_reason"](err)=="psycopg.errors.QueryCanceled: canceling statement due to statement timeout"
+    assert d["upstream_reason"]({"ok":False,"error":"no view project:x"})=="no view project:x"
+    leaked=d["upstream_reason"]("Walter Memory error: bad key sk-abcdefghijklmnopqrstuvwx1234 in /root/a/b.py")
+    assert "sk-abcdefghijklmnopqrstuvwx1234" not in leaked and "/root" not in leaked
+    assert len(d["upstream_reason"]("x"*1000))<=240

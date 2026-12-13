@@ -4,7 +4,7 @@
 |---|---|
 | **Rôle** | Conception à valider : faire de la documentation par niveaux de détail (D1–D3, index de module) la carte qui permet à un agent externe d'utiliser Walter au niveau du moteur, sans dépendre des décisions du préflight. |
 | **Propriétaire** | walter-core (présentation, serveur MCP, porte externe) ; Walter Memory pour sa carte et son guide. |
-| **État** | **en cours** — conception du 13/12/2026 ; lot 1 fait le 13/12 (commits core 20a8f95, memory 6e68076), lot 2 fait le 13/12, lots 3–5 à faire. |
+| **État** | **en cours** — conception du 13/12/2026 ; lot 1 fait le 13/12 (commits core 20a8f95, memory 6e68076), lot 2 fait le 13/12 (memory f1d22d6, core 6c058a7), lots 3–5 à faire. |
 | **Ne fait pas** | Ne change pas le moteur, son socle ni son préflight. Ne crée pas de seconde documentation : tout part des fichiers `manifest/` et des contrats existants. |
 | **Contrats** | `walter_platform/presentation.py` (D1–D3, index, socle), blocs `presentation` des contrats de modules, `config/toolsets.toml` profil `external`, `bin/walter-dot`. |
 
@@ -130,6 +130,13 @@
 - Mesures : justesse et sources citées (grille par question), nombre d'appels d'outils, durée, et **coût côté
   Walter** (journal de walter-llm : préflight, modèle de décision, rerank, `memory_reflect`).
 - Décision attendue : préflight par défaut ou en option pour le profil `external`. Budget de test : 2 €/24 h.
+
+- **Test de départ fait le 13/12** (Dot, mission 9179459a…, 8 questions, 29 appels) : 8 réponses justes et sourcées,
+  bons paramètres presque toujours du premier coup avec les fiches longues → lot 3 non urgent. Défauts trouvés et
+  corrigés le même jour : limite SQL de 5 s de la porte héritée par les outils (parité cassée), erreur masquée en
+  `upstream_rejected` (raison courte masquée transmise), `memory_view(dimension="*")` à 116 k caractères (borné par
+  max_tokens), fiche `memory_events` fausse sur `people`, erreur « no view » sur un projet hors depth `state`.
+  Reste : regroupements par semaine en UTC sans fuseau (6 appels de plus pour Dot).
 
 ## 5. Contraintes
 
