@@ -1,4 +1,4 @@
-# Porte externe Dot V3
+# Porte externe Dot V4
 
 Dot pilote sa propre boucle. La clé SSH privée existante ne lance que
 walter-dot en commande forcée. Pas de tour Engine ; aucun port nouveau.
@@ -53,23 +53,33 @@ même session ; pas de relance aveugle après rupture du transport.
 
 Les tentatives et résultats sont liés par call_id dans walter_logs ;
 runtime=dot et mission dans les métadonnées contrôlées. Le filtrage
-récursif précède Writer : champs d'authentification, jetons et identifiants
-de compte sont caviardés, aucune structure data/meta fournie par l'appelant.
-Les messages visibles et résumés sont eux-mêmes assainis. Writer garde
-ensuite la classification Memory de chaque événement.
+récursif précède Writer : authentifiants, jetons et autres secrets sont
+caviardés, sans pseudonymiser les e-mails, téléphones et handles ordinaires.
+Aucune structure data/meta n'est fournie par l'appelant ; toutes les données
+de contenu sont écrites en texte, donc également masquées et classées par
+Writer. Les nouvelles sessions ont pour base la classe native la plus
+restrictive, local_only. L'accès dépend aussi du périmètre propriétaire
+existant ; cette classe ne constitue pas une ACL ni une nouvelle autorisation.
 
-Le service Context conserve déjà son pack natif dans son propre journal :
-la réponse memory_context réussie est liée par native_turn_id, sans
-seconde copie du pack dans l'événement tool/result. Les autres résultats
-sont journalisés après assainissement, dans les limites de taille. Logs Search
-ne lit que la session serveur de ce client et n'exporte aucun compteur global.
+tool/result enregistre la réponse remise à Dot, pack memory_context compris,
+après le même filtrage des secrets, sans tronquer le pack. native_turn_id
+permet de retrouver la trace Context d'origine, que le service conserve
+séparément. Le journal des messages visibles n'a plus sa limite de 12 000
+caractères. La trame JSONL générale reste bornée à 512 Kio (et les appels
+d'outils entrants à 16 Kio). Logs Search reste limité à la session serveur
+exacte de ce client et n'exporte aucun compteur global. Consulter les corps
+complets depuis Walter dans l'environnement autorisé ; ne pas les recopier
+dans des rapports ou vers d'autres destinataires.
 Sans journal disponible, aucun appel n'est dispatché.
+Une écriture de corps long dispose d'un délai PostgreSQL borné à 20 s dans
+sa propre transaction Writer. Aucun changement de délai global, et aucun
+rejeu d'un outil si l'enregistrement du résultat échoue.
 
 Vérification propriétaire sur Walter :
 
-    walter-memory logs timeline 'dot/mcp/<UUID>' --before 0 --after 30 --json
+    walter-memory logs timeline 'dot/mcp/<UUID>' --before 0 --after 30 --max-chars 524288 --json
 
 La sauvegarde de cette version et son ROLLBACK sous le dossier privé de
 changements permettent de restaurer uniquement les fichiers modifiés.
 Ne pas retirer la clé existante ni supprimer l'historique natif en revenant
-à V2. Aucun redémarrage de service nécessaire pour la porte de processus.
+à V3. Aucun redémarrage de service nécessaire pour la porte de processus.

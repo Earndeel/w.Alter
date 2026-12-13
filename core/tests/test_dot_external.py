@@ -95,8 +95,9 @@ def test_recursive_sanitization_covers_sensitive_keys_and_tokens(monkeypatch):
                   "private_reasoning":"VALUE_W"},"receipt":"opaque"}
     text=external_journal.payload(data)
     assert "visible fact" in text and "opaque" in text
-    assert not any(v in text for v in ("VALUE_X","VALUE_Y","VALUE_Z","VALUE_W","user-qa@example.org"))
-    assert "user-qa@example.org" in external_journal.clean(data)["safe"]["email"]
+    assert not any(v in text for v in ("VALUE_X","VALUE_Y","VALUE_Z","VALUE_W"))
+    assert "user-qa@example.org" in text
+    assert "?token=" in text and "https://example.com/path" in text
 
 def test_missing_audit_does_not_dispatch():
     d=runpy.run_path(str(ROOT/"bin"/"walter-dot"))
@@ -106,3 +107,54 @@ def test_missing_audit_does_not_dispatch():
     b=d["Backend"](SID)
     r=d["operation"]({"op":"list"},Down(),b)
     assert r["error"]=="audit_unavailable" and b.p is None
+
+
+def test_native_pack_and_visible_turn_journal_keep_faithful_bodies(monkeypatch):
+    from walter_memory import logs
+    monkeypatch.setattr(logs,"vault_scrub",lambda t:t)
+    d=runpy.run_path(str(ROOT/"bin"/"walter-dot"))
+    stamp="2026-12-13 07:28:09.123456+00:00"
+    event="20261213-1234-4234-8234-123456789012"
+    header=f"{stamp} event:{event} agent: example-qa@example.org +1 202-555-0142"
+    pack="X"*16001+"\n"+header
+    target={"mode":"native_preflight","text":pack,"blocks":["memory"],"extra":[{"token":"Xqa","handle":"qa-handle"}]}
+    class Sink:
+        mission="m";session=SID;transport="local-stdio"
+        def __init__(self):
+            self.rows=[]
+        def write(self,*a,**kw):
+            # Apply Writer's native second pass to the actual stored JSON.
+            self.rows.append((a,logs.mask(kw["text"])))
+    sink=Sink()
+    out=d["operation"]({"op":"call","name":"memory_context","arguments":{"query":header}},sink,d["Backend"](SID),
+                       dispatcher=lambda *_:{"result":target})
+    result=json.loads(sink.rows[-1][1])
+    assert out["ok"] and out["audit"]["committed"]
+    assert result["text"]==pack and "[PHONE_" not in sink.rows[-1][1]
+    assert result["extra"]==[{"token":"«secret»","handle":"qa-handle"}]
+    assert json.loads(sink.rows[0][1])["query"]==header
+    assert external_journal.display(pack)==pack and len(pack)>d["REQUEST_LIMIT"]-1024
+    assert external_journal.display("x\0y")=="xy"
+    assert d["FRAME_LIMIT"]>d["REQUEST_LIMIT"]
+
+
+def test_external_session_is_written_at_strictest_native_class():
+    d=runpy.run_path(str(ROOT/"bin"/"walter-dot"))
+    calls=[]
+    class Writer:
+        def session(self,*a,**kw):
+            calls.append((a,kw))
+    d["Audit"]("m","ssh-forced").session_record(Writer())
+    assert calls[0][1]["privacy_class"]=="local_only"
+    assert calls[0][1]["meta"]["retention_scope"]=="owner_native_log"
+
+
+def test_embedded_json_and_url_secrets_keep_ordinary_identifiers(monkeypatch):
+    from walter_memory import logs
+    monkeypatch.setattr(logs,"vault_scrub",lambda t:t)
+    data={"json":json.dumps({"x":{"password":"Abc","username":"normal-user","account":"team-example"}}),
+          "url":"https://u:short@example.org/p?page=1&sig=xyz#tab"}
+    logged=json.loads(logs.mask(external_journal.payload(data)))
+    assert json.loads(logged["json"])=={"x":{"password":"«secret»","username":"normal-user","account":"team-example"}}
+    assert logged["url"]=="https://example.org/p?page=1&sig=«secret»#tab"
+    assert "Abc" not in logged["json"] and "short" not in logged["url"]

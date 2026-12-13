@@ -23,7 +23,7 @@ from walter_platform.dot_access import profile,proof_id
 from walter_platform.external_journal import payload as audit_payload,display as visible_body,clean as clean_egress
 sys.path.insert(0,str(paths.module_root("memory")))
 
-VERSION = 3
+VERSION = 4
 ACTOR = "Dot"
 CLIENT = "dot"
 RUNTIME = "dot"
@@ -31,8 +31,11 @@ PLATFORM = "walter-tools-stdio"
 TITLE = "Dot / Walter MCP"
 REQUEST_LIMIT = 16_384
 RESPONSE_LIMIT = 524_288
+# Tool inputs keep their 16 KiB bound. Visible journal text is limited by the common frame, not a text cap.
+FRAME_LIMIT = RESPONSE_LIMIT
 DEADLINE = 600.0
 MAX_SUMMARY=2400
+LARGE_AUDIT_CHARS=8192
 
 # The deployed profile is the sole source of the allow-list; schemas come from the MCP.
 # A refusal can name a known public capability; an arbitrary client string is never logged.
@@ -108,10 +111,11 @@ class Audit:
         self.turns = {}
 
     def session_record(self, writer, *, ended=None):
-        writer.session(self.session, runtime=RUNTIME, native_id=self.native_id,
+        writer.session(self.session, runtime=RUNTIME, native_id=self.native_id, privacy_class="local_only",
                        profile=ACTOR, platform=PLATFORM, title=TITLE, started_at=self.started, ended_at=ended,
                        meta={"actor": ACTOR, "entrypoint": "walter-dot", "mission_id": self.mission,
-                             "origin":"external_dot","transport":self.transport,"version":VERSION})
+                             "origin":"external_dot","transport":self.transport,"version":VERSION,
+                             "retention_scope":"owner_native_log"})
 
     def connection(self):
         from walter_memory import db
@@ -130,6 +134,10 @@ class Audit:
         if error:
             meta["error_code"] = error
         with self.conn.transaction():
+            if text and len(text) >= LARGE_AUDIT_CHARS:
+                # Indexing full results in the native Logs DB can exceed the short default under load.
+                # Extend only this writer transaction, not any backend tool or database setting.
+                self.conn.execute("set local statement_timeout = '20s'")
             writer = logs.Writer(self.conn)
             self.session_record(writer)
             writer.add(self.session, "tool/call" if phase == "attempt" else "tool/result", clock(),
@@ -164,6 +172,8 @@ class Audit:
         from walter_memory import logs
         self.connection()
         with self.conn.transaction():
+            if any(text and len(text) >= LARGE_AUDIT_CHARS for _,text in events):
+                self.conn.execute("set local statement_timeout = '20s'")
             w=logs.Writer(self.conn)
             self.session_record(w)
             for kind,text in events:
@@ -367,15 +377,24 @@ def operation(req, audit, backend, dispatcher=dispatch, framing_error=None):
     except Exception:
         response, status = {"ok": False, "error": "internal_error"}, "error"
     elapsed = round((time.monotonic() - start) * 1000)
+    stage = "serialize"
     try:
         body=response.get("result",{"ok":response["ok"],"error":response.get("error")})
-        if tool=="memory_context" and isinstance(body,dict) and body.get("mode")=="native_preflight":
-            body={k:v for k,v in body.items() if k!="text"}|{"body_mode":"native_pack_reference"}
-        audit.write("result",call_id,tool,status,elapsed=elapsed,error=response.get("error"),
-                    text=audit_payload(body))
-    except Exception:
+        text=audit_payload(body)
+        stage = "walter_logs"
+        audit.write("result",call_id,tool,status,elapsed=elapsed,error=response.get("error"),text=text)
+    except Exception as exc:
+        # Safe troubleshooting only: no error message, payload, credentials or SQL statements in the receipt.
+        sqlstate = getattr(exc, "sqlstate", None)
+        details = {"failure_stage": stage}
+        if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
+            details["sqlstate"] = sqlstate
+        if isinstance(exc, ValueError):
+            details["failure_kind"] = "invalid_value"
+        elif isinstance(exc, RuntimeError):
+            details["failure_kind"] = "writer_incomplete"
         return {"ok": False, "error": "audit_result_unavailable",
-                "audit": {**receipt, "committed": False, "attempt_committed": True, "elapsed_ms": elapsed}}
+                "audit": {**receipt, "committed": False, "attempt_committed": True, "elapsed_ms": elapsed, **details}}
     return {**response, "audit": {**receipt, "committed": True, "elapsed_ms": elapsed}}
 
 
@@ -400,10 +419,10 @@ def main():
     backend=Backend(audit.session)
     try:
         while True:
-            line = sys.stdin.buffer.readline(REQUEST_LIMIT + 1)
+            line = sys.stdin.buffer.readline(FRAME_LIMIT + 1)
             if not line:
                 break
-            too_large = len(line) > REQUEST_LIMIT
+            too_large = len(line) > FRAME_LIMIT
             framing_error = "request_too_large" if too_large else None
             req = None
             if not too_large:
@@ -411,6 +430,8 @@ def main():
                     req = decode(line)
                 except (UnicodeError, ValueError, RecursionError):
                     framing_error = "invalid_json"
+                if len(line) > REQUEST_LIMIT and (not isinstance(req, dict) or req.get("op") != "journal"):
+                    req, too_large, framing_error = None, True, "request_too_large"
             response = operation(req, audit, backend, framing_error=framing_error)
             sys.stdout.buffer.write(encode(response))
             sys.stdout.buffer.flush()
