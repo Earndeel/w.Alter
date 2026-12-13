@@ -5,6 +5,13 @@ Keep the durable truth of {{owner.address}}'s life and make it usable by every a
 e-mails, calendar, conversations with W.Alter, files), what was learned from it, and who the people are. Success = a
 correct, sourced answer, read at the depth the question needs.
 
+## What it holds: the map
+`module_index("memory")` lists the sections with their size; `module_index("memory", "<section>", offset, limit)`
+pages one (50 entries at most). Sections: `owner` (his views and the computed ones: me, now, finances…),
+`dimensions` (areas of his life), `people`, `projects`, `organizations`, `places`, `services`, `episodes`,
+`periods` (range and key format), `sources` (events, last event, sync state). Each entry gives its `open` call.
+Computed live by `walter-memory map` (SQL, no model, under a second), same privacy rule as `memory_view`.
+
 ## How to read it
 Go from the consolidated to the original, and stop as soon as the answer is sourced:
 

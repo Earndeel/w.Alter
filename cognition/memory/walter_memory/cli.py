@@ -194,6 +194,12 @@ def main(argv=None) -> None:
     dm.add_argument("name", nargs="?", default="", help="tree: from this dimension; show: the dimension")
     dm.add_argument("--entity", help="show: only what is about owner / an entity id / a name")
     dm.add_argument("--limit", type=int, default=40)
+    mp = sub.add_parser("map", help="the map of Memory (memory_map.py): sections and what each holds, paged; "
+                        "module_index(\"memory\", section) runs it")
+    mp.add_argument("--section", default="", help="owner, dimensions, people, projects, organizations, places, "
+                    "services, episodes, periods, sources; none = the list of sections")
+    mp.add_argument("--offset", type=int, default=0)
+    mp.add_argument("--limit", type=int, default=20)
     vw = sub.add_parser("views", help="Memory views: read one at a depth, list a domain, find the closest")
     vw.add_argument("action", choices=["read", "board", "stats", "find"])
     vw.add_argument("key", nargs="?", default="", help="read: a view key (entity:…, habit:owner, episode:…, period:…)")
@@ -765,6 +771,10 @@ def main(argv=None) -> None:
             print(res["content"]); print(f"\n({res['ms']} ms, {len(res['sources'])} connaissances citées)")
         if a.check and not res.get("ok"):
             raise SystemExit(1)
+    elif a.cmd == "map":
+        from . import memory_map
+        res = memory_map.section(a.section, offset=a.offset, limit=a.limit) if a.section else memory_map.overview()
+        print(json.dumps(res, default=str, ensure_ascii=False, indent=1))
     elif a.cmd == "dimensions":
         from . import dimensions
         if a.action == "sync":

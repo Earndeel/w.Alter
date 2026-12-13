@@ -494,6 +494,15 @@
           }
         }
       }
+    },
+    "index": {
+      "command": [
+        "walter-memory",
+        "map"
+      ],
+      "section_arg": "--section",
+      "paged": true,
+      "sections": "owner, dimensions, people, projects, organizations, places, services, episodes, periods, sources (without section: the sections and their size)"
     }
   },
   "components": [

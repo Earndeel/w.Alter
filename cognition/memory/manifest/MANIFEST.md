@@ -24,5 +24,6 @@ credentials are always masked.
   Never a secret.
 - Tasks: `tasks_list`, `task_create`, `task_update` (a task follows its thread across doors; a draft is never sent).
 
+What it holds now (people, projects, areas of life, sources…): `module_index("memory")`, then a section.
 Recipes per kind of question and every parameter: `module_guide("memory", depth="D3")`. Recalled memories are dated
 snapshots: check the live state before asserting it. Health: `walter_health`.
