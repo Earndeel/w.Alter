@@ -6,8 +6,8 @@ from walter_router.serve import intent
 
 
 class _Conn:
-    def __init__(self, pin, resale):
-        self.pin, self.resale, self.q = pin, resale, None
+    def __init__(self, pin, resale, known=None):
+        self.pin, self.resale, self.known, self.q = pin, resale, known, None
 
     def execute(self, sql, args=None):
         self.q = sql
@@ -16,8 +16,10 @@ class _Conn:
     def fetchone(self):
         if "pinned_provider = 'liquidai'" in self.q:
             return self.pin
-        if "liquid/%%" in self.q:
+        if "liquid/%%" in self.q and "latest_snapshots" in self.q:
             return self.resale
+        if "liquid/%%" in self.q:   # the last snapshot that listed the model, current or not
+            return self.known
         raise AssertionError("catalogued-offer path must not run for a Liquid pin")
 
 
@@ -36,6 +38,15 @@ def test_liquid_pin_heads_the_chain_then_resale_failover_free(tmp_path, monkeypa
 def test_liquid_pin_without_resale_still_goes_first(tmp_path, monkeypatch):
     _knowledge(tmp_path, monkeypatch, {"order": "best_first"})
     assert intent.chain(_Conn({"pinned_model_id": "d1.2-ultra"}, None)) == ("liquidai/d1.2-ultra", "cloudflare/clef")
+
+
+def test_liquid_pin_delisted_on_openrouter_keeps_liquid_name(tmp_path, monkeypatch):
+    """2026-12-14: OpenRouter dropped liquid/d1.2-ultra from its catalogue; the pin `d1-2-ultra` (catalogue model_id)
+    became `liquidai/d1-2-ultra`, refused by Liquid's API (404 « model does not exist »). Its Liquid name comes from
+    the last snapshot that listed it, and no resale failover follows (it is no longer offered)."""
+    _knowledge(tmp_path, monkeypatch, {"order": "best_first", "failover": ["nace/drex-max-v1.1"]})
+    conn = _Conn({"pinned_model_id": "d1-2-ultra"}, None, {"offer_key": "liquid/d1.2-ultra"})
+    assert intent.chain(conn) == ("liquidai/d1.2-ultra", "nace/drex-max-v1.1", "cloudflare/clef")
 
 
 def test_auto_adopt_skips_a_challenger_walter_cannot_call(monkeypatch):

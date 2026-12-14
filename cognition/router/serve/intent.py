@@ -83,6 +83,16 @@ def _native_pin(conn) -> tuple[str, ...]:
                           (pin["pinned_model_id"], pin["pinned_model_id"])).fetchone()
     if resale:
         return (f"liquidai/{resale['offer_key'].split('/', 1)[1]}", resale["offer_key"])
+    # 2026-12-14: OpenRouter delisted liquid/d1.2-ultra (snapshot of 13/12) while Liquid's own API still serves it. The
+    # pin holds the catalogue's model_id (`d1-2-ultra`), which Liquid's API refuses (404 « model does not exist »): its
+    # name there is the offer's (`d1.2-ultra`), so take it from the last snapshot that listed the model, without the
+    # resale failover (no longer offered).
+    known = conn.execute("""select o.offer_key from models.offers o where o.offer_key like 'liquid/%%'
+                              and (o.model_id = %s or o.offer_key = 'liquid/' || %s)
+                            order by o.snapshot_id desc limit 1""",
+                         (pin["pinned_model_id"], pin["pinned_model_id"])).fetchone()
+    if known:
+        return (f"liquidai/{known['offer_key'].split('/', 1)[1]}",)
     return (f"liquidai/{pin['pinned_model_id']}",)
 
 
