@@ -1,0 +1,11 @@
+{
+ "base_sha": "af6a753e63fab1f6a2e65910954880685fa9fd1bb3561d933b6386af3a40ce69",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-14T04:16:23.319120+00:00",
+ "domain": "messaging",
+ "kind": "patch",
+ "reason": "This is a recurring repair within the existing Beeper skill. The third relogin restored Instagram and verified five missed messages in Walter Memory. The session established two practical pitfalls: browser-session access can require runtime approval, and a fixed sleep chained before the status check is blocked. It also identified `core.events.source_account` as the reliable filter for account-specific catch-up. [session claude_code/vm/7aa45a6b-eb95-4152-a8e0-b13cc84b3d3d]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/7aa45a6b-eb95-4152-a8e0-b13cc84b3d3d",
+ "target": "beeper-messages"
+}
