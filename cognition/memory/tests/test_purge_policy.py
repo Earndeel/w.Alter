@@ -224,3 +224,27 @@ def test_a_secret_pattern_purge_quoting_only_keeps_knowledge_that_never_carried_
     purge.reapply(requested_by="pytest", execute=True)
     with connect() as conn:
         assert conn.execute("select 1 from core.derived_items where item_id = %s", (clean,)).fetchone()
+
+
+def test_present_finds_restored_rows_by_id_and_by_source_event_through_joins():
+    """14/12/2026: present() runs in `walter-memory health`; with a 45 000-event ledger its `= any(array)` / `&& array`
+    lookups took 70 s and the autopilot (60 s) reported the health command failed. The join form must find the same
+    rows: an event back by id, knowledge back by id, knowledge built on a purged event, its index chunks."""
+    ev = str(uuid.uuid4())
+    other_ev = str(uuid.uuid4())
+    with connect() as conn:
+        by_id = conn.execute("""insert into core.derived_items (kind, content, status, derived_by)
+                                values ('fact', 'back by id', 'derived', 'pytest') returning item_id""").fetchone()["item_id"]
+        by_src = conn.execute("""insert into core.derived_items (kind, content, status, derived_by, source_event_ids)
+                                 values ('fact', 'built on a purged event', 'derived', 'pytest', %s::uuid[])
+                                 returning item_id""", ([other_ev, ev],)).fetchone()["item_id"]
+        unrelated = conn.execute("""insert into core.derived_items (kind, content, status, derived_by, source_event_ids)
+                                    values ('fact', 'unrelated', 'derived', 'pytest', %s::uuid[]) returning item_id""",
+                                 ([other_ev],)).fetchone()["item_id"]
+        led = {"event": {ev}, "derived": {str(by_id)}, "object": set(), "walter_logs": set(), "operation": set()}
+        found = purge.present(conn, led)
+        assert set(found["derived"]) == {str(by_id), str(by_src)} and str(unrelated) not in found["derived"]
+        assert found["event"] == []
+        kept = purge.present(conn, {**led, "operation": {purge.QUOTING + ev}})      # quoting_only keeps its knowledge
+        assert set(kept["derived"]) == {str(by_id)}
+        conn.execute("delete from core.derived_items where item_id = any(%s::uuid[])", ([by_id, by_src, unrelated],))

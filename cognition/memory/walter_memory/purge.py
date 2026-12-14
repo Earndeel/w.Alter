@@ -178,13 +178,18 @@ def present(conn, led: dict[str, set[str]]) -> dict:
     ev, dv, ob, wl = (sorted(led.get(k, ())) for k in KINDS)
     cev = [e for e in ev if e not in _kept(led)]      # events whose knowledge goes with them
     out = {k: [] for k in KINDS}
+    # 14/12/2026: the ledger holds ~45 000 events; `= any(<array>)` on the partitioned core.events and `&& <array>` on
+    # core.derived_items took 18 s and 52 s (every row tested against the whole array), so `walter-memory health` passed
+    # the autopilot's 60 s and was reported failed. The same lookups as joins on unnest() take under a second.
     if ev:
         out["event"] = [str(r["event_id"]) for r in conn.execute(
-            "select event_id from core.events where event_id = any(%s::uuid[])", (ev,))]
+            "select e.event_id from unnest(%s::uuid[]) u(id) join core.events e on e.event_id = u.id", (ev,))]
     if ev or dv:
-        out["derived"] = [str(r["item_id"]) for r in conn.execute(
-            """select item_id from core.derived_items where item_id = any(%s::uuid[])
-                  or (cardinality(%s::uuid[]) > 0 and source_event_ids && %s::uuid[])""", (dv, cev, cev))]
+        out["derived"] = sorted({str(r["item_id"]) for r in conn.execute(
+            """select d.item_id from unnest(%s::uuid[]) u(id) join core.derived_items d on d.item_id = u.id
+               union
+               select d.item_id from core.derived_items d cross join lateral unnest(d.source_event_ids) s(id)
+                 join unnest(%s::uuid[]) c(id) on c.id = s.id""", (dv, cev))})
     if ob:
         out["object"] = [str(r["id"]) for r in conn.execute(
             "select id from core.objects where id = any(%s::uuid[]) and purged_at is null", (ob,))]
@@ -195,7 +200,7 @@ def present(conn, led: dict[str, set[str]]) -> dict:
                join unnest(%s::text[], %s::text[]) k(s, key) on e.session_id = k.s and e.event_key = k.key
                where e.text is distinct from %s""", (list(s), list(k), MARK))})
     refs = [*ev, *dv, *ob]
-    out["chunks"] = conn.execute("select count(*) n from search.chunks where ref_id = any(%s::uuid[])",
+    out["chunks"] = conn.execute("select count(*) n from unnest(%s::uuid[]) u(id) join search.chunks c on c.ref_id = u.id",
                                  (refs,)).fetchone()["n"] if refs else 0
     return out
 
