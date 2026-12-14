@@ -257,3 +257,62 @@ Si `walter_memory/purge.py` domine, suis `verify()` → `ledger()` / `present()`
 2. Trace the CLI handler into `walter_memory/health.py`. Time its component calls separately with `time.perf_counter()` and flush each timing so a slow later call doesn't hide earlier results. Use the installed `walter-python` wrapper, not a guessed module-local `venv/bin/python`. To isolate the purge check, run `cd /walter/cognition/memory && time timeout 250 walter-python -c 'from walter_memory.purge import verify; verify()'`.
 3. If `purge.verify()` dominates, inspect `ledger()`, `present()`, and `_kept()` in `walter_memory/purge.py` with `grep -nE '^def (verify|ledger|present|_kept)\(' walter_memory/purge.py`. Time the ledger read and each query separately. Inspect the plan and indexes for the `core.derived_items.source_event_ids && ...` predicate. A sequential scan with a large UUID array can spend most of its time comparing arrays row by row. Benchmark a read-only set-based candidate: unnest the same filtered ledger UUIDs and the row's `source_event_ids`, then join for matches. Preserve the existing kept-ID filtering, projection, and one-result-per-row behavior. Compare the exact returned identity sets on the same database snapshot, not just counts, and record timings without printing IDs or ledger contents.
 4. Before editing, run `git status --short -- walter_memory/purge.py tests/` and `ls tests | grep -i purge`. After a fix, run the relevant purge tests, then repeat the full health command under the guardian's actual deadline (`timeout 120 walter-memory health` if unchanged). Verify that it produces a complete report with time to spare and that the guardian consumes it. Report any remaining health findings separately; a faster check does not resolve them.
+
+## Diagnose and verify a Liquid decision-pin 404 reported by Memory
+
+1. Read `/walter/cognition/memory/README.md`, its runbook, and `walter_memory/health.py`. Query the actual call ledger using Memory's configured connection; do not inspect `.pgpass` or other credential files. Group recent calls by processor, provider, model, status, and error to distinguish a bad route from a provider-wide failure:
+
+   ```sh
+   cd /walter/cognition/memory
+   walter-python - <<'PY'
+   from walter_memory.db import connection
+   with connection() as c:
+       for row in c.execute("""
+           SELECT processor, provider, model, status, left(error, 60) AS err,
+                  count(*) AS calls, min(at) AS first_at, max(at) AS last_at
+           FROM system.model_calls
+           WHERE at > now() - interval '30 minutes'
+             AND (processor = 'walter-context-preflight' OR provider = 'liquid'
+                  OR model LIKE 'liquid%')
+           GROUP BY 1, 2, 3, 4, 5 ORDER BY last_at DESC
+       """):
+           print(dict(row))
+   PY
+   ```
+
+2. Inspect live resolution from `/walter/cognition/router`: run `walter-router decision-chain` (not `walter-router decision chain`) and `walter-router decision-needs`. Compare the `task='decision'` row in `models.preferences` (`pinned_provider`, `pinned_model_id`) with the current offer keys in `models.offers` and the latest applicable snapshot in `models.snapshots`. Read `_native_pin` in `serve/intent.py` and `tests/test_decision_native_pin.py`. A reseller delisting can remove the offer that supplied the API spelling and expose a fallback that emits a catalog ID as if it were a native model name.
+
+3. Isolate native model-name resolution with a direct Router probe. Use only synthetic text because the request goes to the provider. A direct success proves the provider accepts the name, not that the gateway uses it:
+
+   ```sh
+   cd /walter/cognition/router
+   walter-python - <<'PY'
+   from walter_router.serve import intent
+   from urllib.error import HTTPError
+   state = {'text': 'The sky is blue.'}
+   questions = {'q': {'type': 'noul', 'instructions': 'Is the sky described as blue?'}}
+   for model in ('liquidai/d1-2-ultra', 'liquidai/d1.2-ultra'):
+       try:
+           print(model, intent._nace(model, {'model': model, 'state': state, 'questions': questions}, 20))
+       except HTTPError as exc:
+           print(model, exc.code, exc.read()[:200])
+   PY
+   ```
+
+4. If the no-resale fallback is the cause, back up `serve/intent.py` and `tests/test_decision_native_pin.py` under `$(walter instance path)/backups/changes/` before editing. Fix the native-name conversion in the Liquid fallback rather than changing the stored preference, switching model versions, or blindly replacing all hyphens. Add a regression case in which the reseller offer is absent and the catalog pin `d1-2-ultra` resolves to `liquidai/d1.2-ultra`; preserve the existing resale behavior. Run the focused pin tests and rerun `walter-router decision-chain` to check the resolved chain.
+
+5. Verify the running gateway separately. Inspect `_refresh_chain`, `_DECISION_CHAIN`, and `ROUTE_TTL` in `llm/gateway.py`. The observed TTL was 10 minutes, and a request after expiry can trigger background refresh while still using the previous chain. Do not rely on passive polling or an immediate successful response. After expiry, send a synthetic decision, allow refresh to finish, then send a decision with different synthetic input to avoid a memo hit. From `/walter/cognition/memory`, use:
+
+   ```sh
+   walter-python - <<'PY'
+   from walter_memory import llm
+   print(llm.decide(
+       {'text': 'This sample mentions a blue notebook.'},
+       {'q': {'type': 'noul', 'instructions': 'Does the sample mention a notebook?'}},
+       processor='guardian-check', privacy_class='cloud_allowed',
+       purpose='guardian memory repair check',
+   ))
+   PY
+   ```
+
+   Record the probe start time and rerun the ledger query with `at` bounded to times after it. Require a fresh `guardian-check` row with `model='liquidai/d1.2-ultra'` and `status='ok'`; a successful result from another model is only failover. Check fresh `walter-context-preflight` rows for recurrence of the malformed-ID 404. If there is no post-fix preflight traffic, report gateway proof and preflight recovery separately. Historical errors can remain in the health window after the route is fixed.
