@@ -4,7 +4,7 @@ Use this reference when generating a short reference-conditioned video in Google
 
 ## Durable workflow
 
-1. **Prepare the prompt before opening the credit-consuming Flow path.** Write the exact prompt to a temporary file and present it inline for explicit user validation. Do not navigate to generation or submit while the prompt is still ambiguous.
+1. **Prepare and record the exact prompt.** Save the text to be submitted and the ordered references in the run journal or task artifacts. Follow the main skill's submission authorization: a clear request to generate may go straight to Flow and submit within existing credits and the authorized budget, without a second prompt approval. Do not submit if the request is preparation-only, asks for review, or leaves a material ambiguity.
 2. **Keep reference roles explicit and ordered.** State `Image1 = environment`, `Image2 = Character A`, and `Image3 = Character B` in the prompt. Upload the same three files in that order and verify that Flow displays the intended thumbnails before submitting.
 3. **Re-time the prompt when the requested duration changes.** Never submit a prompt whose shot timecodes exceed the requested duration. Preserve the shot order and content, but compress all intervals so the final beat ends exactly at the target duration. For the Bulldog/Viper 15-second sequence adapted to 10 seconds, the verified boundaries are: 0.0–1.7, 1.7–3.0, 3.0–4.8, 4.8–6.4, 6.4–7.4, 7.4–9.0, and 9.0–10.0 seconds.
 4. **Set Flow controls explicitly.** Select Gemini Omni, the requested duration, 16:9, and audio when the prompt contains an audio design. Do not rely on a remembered UI default; inspect the active controls immediately before submission.

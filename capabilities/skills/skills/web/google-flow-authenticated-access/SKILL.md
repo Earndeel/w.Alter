@@ -104,8 +104,8 @@ log only counts, host counts, and an allow-listed integrity-cookie name check.
    `Introducing Gemini Omni Flash` plus a `Try Omni now` button proves that
    **Gemini Omni Flash** is exposed to the account; it does not prove render
    duration, aspect ratio, variant count, cost, or that a job was submitted.
-   Those settings still require a fresh Create-composer snapshot after prompt
-   approval.
+   Those settings still require a fresh Create-composer snapshot immediately
+   before an authorized submission.
 8. Click the visible `PRO` profile button. Flow renders the profile dialog
    asynchronously; the first snapshot may contain `Chargement…`.
 9. Wait several seconds, then call `/tab/snapshot` again. Only accept a balance
@@ -147,23 +147,29 @@ consult `references/flow-omni-camoufox-import-quirks.md`.
 
 ## Credit-consuming operations
 
-### Prompt validation gate (MANDATORY)
+### Authorization to submit
 
-Never submit directly to Flow without user review. Every time Monsieur
-requests a video, write the prompt(s) to one or more `.txt` files in
-`/tmp/`, present them inline for review, and **wait for explicit
-validation** before touching Flow. This avoids wasting credits on
-misaligned briefs. Monsieur says "génère" → generate prompts first, not
-videos.
+An explicit request to **generate** in Flow, with enough detail to act,
+authorizes preparing the prompt, opening the composer and submitting the
+requested generation. **Do not ask for a second prompt approval.** Save
+the exact text to be submitted as a prompt file, with the ordered
+reference names/asset IDs and their roles, in the run journal or task
+artifacts. Use a fresh composer snapshot to verify the intended asset,
+model, duration, aspect ratio, variants, references, displayed cost and
+available credits. Use only existing credits within the authorized budget
+and requested scope.
 
-Only proceed to Flow after:
-- the prompt file is saved and Monsieur has seen the content
-- duration, aspect ratio, and number of clips are confirmed
-- the script/dialogue matches the brief
+A request for explanation, options, or prompt preparation alone does not
+authorize project creation or submission. Pause if Monsieur asks to
+review the prompt, if a material detail is missing, if the project,
+inputs, scope or cost materially change, or if submission would exceed
+the authorized budget. Follow existing CAPTCHA, rights/consent and
+platform confirmation requirements. This rule does not authorize buying
+credits or publishing anything.
 
 Before any generation or project creation:
 
-- confirm the intended asset, duration, aspect ratio, and number of variants
+- verify the intended asset, duration, aspect ratio, and number of variants against the brief
 - use the smallest validation render that can answer the quality question
 - do not spend the full credit budget merely to test login or UI access
 - preserve the exact prompt and the resulting project/render identifier

@@ -14,11 +14,14 @@ Generate A first. Export and QA its actual MP4 before spending credits on B.
 Attach the validated A video itself as B's continuity reference; a source still
 cannot preserve A's final motion, timing, narrator or room tone.
 
-## Prompt approval and run settings
+## Submission authorization and run settings
 
-Save each exact prompt to `/tmp`, show both prompts to Monsieur, and wait for
-explicit approval. Confirm the live model, `Vidéo · 10s`, `crop_9_16`, `1x`,
-and the displayed per-clip credit cost immediately before each paid submit.
+Save each exact submitted prompt and its ordered references in the run
+journal or task artifacts. If Monsieur explicitly asked to generate both
+clips and the authorized budget covers both, do not pause for separate
+prompt approvals; still verify A before spending on B. Confirm the live
+model, `Vidéo · 10s`, `crop_9_16`, `1x`, and the displayed per-clip
+credit cost immediately before each paid submit.
 Prompt body and scene direction should be English; approved dialogue remains
 verbatim French in a dedicated block. Type the paid prompt as one single-line
 string even if it is displayed with paragraphs for review.

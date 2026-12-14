@@ -75,9 +75,10 @@ The authenticated home-page carousel can expose new model branding before any
 project is opened. Record the literal heading and button text from a live
 snapshot. A heading such as `Introducing Gemini Omni Flash` with `Try Omni now`
 proves account-level availability under that exact name, while consuming no
-credits. It does **not** confirm the generation settings or cost: after prompt
-approval, reopen the direct Create composer and verify model, duration, aspect
-ratio and variant count immediately before submission.
+credits. It does **not** confirm the generation settings or cost. For an
+explicitly authorized generation, reopen the direct Create composer and verify
+model, duration, aspect ratio, variant count and live cost before submission.
+The read-only probe itself does not authorize generation.
 
 ## Cleanup and cost boundary
 
