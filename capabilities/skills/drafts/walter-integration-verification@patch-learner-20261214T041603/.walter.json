@@ -1,0 +1,11 @@
+{
+ "base_sha": "1a53d3a9ea6a0bfe124bf77c5e8ce0e0052abd9969c7a5eabe717e609b29a314",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-14T04:16:03.609897+00:00",
+ "domain": "walter",
+ "kind": "patch",
+ "reason": "Adds a reusable cross-module diagnostic for Memory alerts caused by Router catalog-to-provider ID drift. The session directly reproduced HTTP 404 for liquidai/d1-2-ultra and success for liquidai/d1.2-ultra, identified the no-resale fallback and the gateway's separate cache, and showed that fourteen passive polls did not establish recovery. The visible transcript does not establish a final live recovery. [session walter/vm/e09656a0-3824-4899-a279-d1c5b22f2912]",
+ "runtime": "learner",
+ "session_id": "walter/vm/e09656a0-3824-4899-a279-d1c5b22f2912",
+ "target": "walter-integration-verification"
+}
