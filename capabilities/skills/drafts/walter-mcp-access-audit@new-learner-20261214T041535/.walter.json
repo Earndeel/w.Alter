@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-14T04:15:35.397132+00:00",
+ "description": "Use when auditing how Walter exposes MCP tools, comparing Engine and external-client context, or validating an authorized server-side access change on Monsieur's VM.",
+ "domain": "waltermcpservermaintenance",
+ "kind": "new",
+ "reason": "The session exposed a reusable Walter-specific server audit that mcporter's client-side workflow does not cover: trace Engine and hook context separately, verify access across the actual entrypoint and layered policy, and check audit attribution. A real-entrypoint smoke test and the exact-profile regression caused by `door: None` supplied concrete checks and a compatibility pitfall. [session claude_code/vm/31c4ffea-a466-49aa-abf9-f99538aa9868]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/31c4ffea-a466-49aa-abf9-f99538aa9868",
+ "target": "walter-mcp-access-audit"
+}
