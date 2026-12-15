@@ -1,10 +1,7 @@
 {
- "created_at": "2026-12-15T04:14:39.658950+00:00",
- "description": "Use when Monsieur asks where Walter development stands, what needs his decision, or whether a Devboard claim about an account or background job is still true.",
- "domain": "operations",
- "kind": "new",
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
  "reason": "The session exposed a repeatable operational pitfall not covered by the listed skills: a stale Devboard card led to a false report that Claude account 2 was stopped. Newer gateway call outcomes verified recovery, while the memory service journal separately showed progress and capacity waits. The session also demonstrated the broken module-path fallback and the need to distinguish recent work from the open backlog. [session claude_code/vm/d493e84c-0095-45cf-b763-3b827a5bcc43]",
- "runtime": "learner",
- "session_id": "claude_code/vm/d493e84c-0095-45cf-b763-3b827a5bcc43",
- "target": "walter-development-status-audit"
+ "store_sha": "694025fa113736cd030ab7db2e3dde90736823b4ee9f4860c3e0b083a2bcacae"
 }
