@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-15T04:15:03.701864+00:00",
+ "description": "Use when Monsieur asks what the Walter Router recently sent on Telegram, which recommendations await a decision, or how a proposed model change accounts for subscription and token costs.",
+ "domain": "walteroperations",
+ "kind": "new",
+ "reason": "The session established a Router-specific workflow that the chat and research skills do not cover: reconstruct recent Telegram notices from the read-only Portal feed, resolve proposal IDs before querying stored evidence, and trace the displayed per-task price to its cost unit and selector. The audit found 11 notices over three cycles; querying the apparent button numbers first led to a second lookup using the feed's actual alert IDs. [session claude_code/vm/d7479f59-11eb-49e7-98ce-2aa6e33ab2be]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/d7479f59-11eb-49e7-98ce-2aa6e33ab2be",
+ "target": "walter-router-alert-audit"
+}
