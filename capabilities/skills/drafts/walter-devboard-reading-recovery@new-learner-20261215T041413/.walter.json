@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-15T04:14:13.903717+00:00",
+ "description": "Use when Portal missions stop appearing because Walter's Devboard reader is paused or the Claude account n°2 grant is failing, and you need to restore and verify ingestion on Monsieur's VM.",
+ "domain": "waltervmoperations",
+ "kind": "new",
+ "reason": "This is a runtime recovery procedure, not a release or browser-routing task. An expired or rejected Claude n°2 grant had halted Devboard ingestion for days; automated sign-in was abandoned, while Monsieur's manual PKCE authorization restored the reader. The verified catch-up read 61 sessions and produced two new missions. The procedure preserves the working account-specific commands, the link-regeneration pitfall, and the database checks that distinguish a long-running pass from a stalled reader. [session claude_code/vm/1f0889ee-4923-4022-b85e-d1c5c7612fc1]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/1f0889ee-4923-4022-b85e-d1c5c7612fc1",
+ "target": "walter-devboard-reading-recovery"
+}
