@@ -630,6 +630,17 @@ def litellm_target(route: dict) -> dict | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _gemini_4_as_gemini_3() -> None:
+    """LiteLLM 1.98 treats only ids containing "gemini-3" as the current Gemini generation (thinkingLevel, function
+    call ids kept for strict matching, no penalty parameters); Gemini 4 got the old-generation request (16/12/2026).
+    Later generations are the current one too."""
+    from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
+    original = VertexGeminiConfig._is_gemini_3_or_newer
+    VertexGeminiConfig._is_gemini_3_or_newer = staticmethod(
+        lambda model: original(model) or bool(re.search(r"gemini-([4-9]|[1-9]\d)", model or "")))
+
+
 async def provider_completion(route: dict, **kwargs):
     """One provider transport; Claude's native client contributes no agent context or tools."""
     if route.get("endpoint") == "transcriptions":            # a transcription-only model (stt poste, 2026-11-20)
@@ -638,10 +649,20 @@ async def provider_completion(route: dict, **kwargs):
                                               stream=bool(kwargs.get("stream")), timeout=float(kwargs.get("timeout") or 180))
     kwargs = cache_layout(route, kwargs)                      # every provider call passes here: see cache_layout
     if route["provider"] == "antigravity":
-        from antigravity_subscription import completion as antigravity
+        import antigravity_oauth
+        from antigravity_subscription import completion as antigravity, _meter_after_call
         config = dict(_CONF["antigravity_subscription"])
         for key in ("cli", "home"):
             config[key] = str(_instance_path(config[key]))
+        if antigravity_oauth.serves(route, config):           # Antigravity's own login, Gemini protocol (16/12/2026)
+            import litellm
+            _gemini_4_as_gemini_3()
+            response = await litellm.acompletion(**antigravity_oauth.litellm_kwargs(route, kwargs, config))
+            if not kwargs.get("stream"):
+                response.model = route["model"]               # the level lives in the wire id (gemini-4-neon-high)
+            from pathlib import Path as _P
+            _meter_after_call(config, _P(config["home"]))
+            return response
         return await antigravity(config, **kwargs)
     if route["provider"] != "claude-pro":
         import litellm
