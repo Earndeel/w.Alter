@@ -1,10 +1,7 @@
 {
- "created_at": "2026-12-16T04:15:17.736900+00:00",
- "description": "Use when Monsieur wants a Portal model-picker option that pins W.Alter to an exact model and reasoning effort without letting Decision choose either.",
- "domain": "walter-engine",
- "kind": "new",
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
  "reason": "This is a reusable implementation procedure, not just a model-ID lookup or live integration audit. The Opus 5.5 rollout exposed several traps across layers: treating a native pick as a relay breaks steering, the gateway can answer short messages without calling the pinned model, old Portal JS can survive deployment, and an engine effort label does not prove the provider mapping. The session reported 123 passing engine tests and two live subscription turns. [session claude_code/vm/8143f4a2-e45e-4d23-a1b1-6c99cf848c16]",
- "runtime": "learner",
- "session_id": "claude_code/vm/8143f4a2-e45e-4d23-a1b1-6c99cf848c16",
- "target": "portal-owner-model-mode"
+ "store_sha": "4401644d0f26b5de77a98c146304cc32ffbcbcf69eb1fda21ad87af56571fdea"
 }
