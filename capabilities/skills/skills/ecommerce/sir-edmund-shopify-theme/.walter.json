@@ -1,10 +1,7 @@
 {
- "created_at": "2026-12-16T04:14:42.249866+00:00",
- "description": "Use when editing, deploying, or validating the shared Shopify theme for Sir Edmund, especially product-gallery controls on desktop and mobile.",
- "domain": "ecommerce",
- "kind": "new",
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
  "reason": "The existing Sir Edmund skills cover 3D assets, not live Shopify theme releases. This session established a reusable deployment and QA workflow: push shared assets, verify the versioned CSS served by the public page, distinguish cookie-banner interception and autoplay from click-handler bugs, and capture the gallery without relying on full-page screenshots that stalled during 3D rendering. [session claude_code/vm/cc6835af-16e9-4a5e-9a92-a1949b243f3c]",
- "runtime": "learner",
- "session_id": "claude_code/vm/cc6835af-16e9-4a5e-9a92-a1949b243f3c",
- "target": "sir-edmund-shopify-theme"
+ "store_sha": "390897595f1d41e55f2ad46a7a574fef261be6f9222ae9b8afa79d4de82b83cc"
 }
