@@ -58,6 +58,13 @@ Live API ; un choix de Router qu'aucun adaptateur ne parle passe à la route sui
 (fatal) — jamais de bascule silencieuse vers STT → LLM → TTS. Les fermetures amont (~10 min chez Gemini) sont reprises
 avec le jeton de reprise du fournisseur. Journal sans contenu : une ligne `models.exec_log` par session.
 
+## Abonnement Google AI Pro : transport OAuth (16/12/2026)
+
+La route `antigravity` sert les modèles Gemini par la connexion de la CLI officielle (grant `antigravity-subscription`)
+et un pont local au protocole Gemini (`antigravity_oauth.py`) : outils, images, JSON, streaming ; quota épuisé = 503,
+route suivante sans attente. Réglage `antigravity_subscription.transport = "oauth"`, sinon la CLI texte seul.
+Détails et retour arrière : `../docs/ANTIGRAVITY-SUBSCRIPTION.md`.
+
 ## Cache des prompts : un payload, deux protocoles (24/11/2026)
 
 Les appelants rangent leur payload du plus stable au moins stable (outils, texte système commun, lignes de la
