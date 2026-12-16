@@ -221,10 +221,77 @@ def _oauth_access(c: dict, margin: float = REFRESH_MARGIN["oauth"]) -> str:
         return tok["access_token"]
 
 
+_antigravity: dict[str, tuple[str, float]] = {}       # grant id -> (access token, expiry epoch), this process only
+_antigravity_secret: dict[tuple, str] = {}           # (cli path, size, mtime, client id) -> the CLI's client secret
+
+
+def _antigravity_client_secret(cli: Path, client_id: str, refresh) -> tuple[str, dict | None]:
+    """The Antigravity CLI's OAuth client secret (an installed-app client: public, compiled into the CLI binary,
+    never stored by Walter). Read from the binary the grant names; the candidate Google accepts for this client id
+    is kept in memory while the binary stays the same file (a CLI update re-reads it). Returns (secret, the
+    refresh answer when finding it took one)."""
+    import mmap
+    import re
+    st = cli.stat()
+    key = (str(cli), st.st_size, st.st_mtime, client_id)
+    if key in _antigravity_secret:
+        return _antigravity_secret[key], None
+    with open(cli, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        candidates = sorted({x.decode() for x in re.findall(rb"GOCSPX-[A-Za-z0-9_-]{28}", m)})
+    for secret in candidates:
+        status, answer = refresh(secret)
+        if status == 200:
+            _antigravity_secret[key] = secret
+            return secret, answer
+        if status not in (400, 401):            # network or server trouble: not a wrong secret
+            raise GrantError(f"Antigravity refresh failed (HTTP {status})")
+    raise GrantError("Antigravity CLI binary holds no client secret Google accepts for this session")
+
+
+def _antigravity_subscription_access(c: dict, margin: float = 300) -> str:
+    """Google AI Pro through the official Antigravity CLI's own login (2026-12-16, Monsieur's go).
+
+    The CLI stays the single writer of its token file ({token: {access_token, refresh_token, expiry}}); Walter
+    never rewrites it. When the CLI's access token is about to expire, Walter refreshes with the same refresh token
+    and the CLI's public OAuth client, and keeps the new access token in this process only (Google does not
+    rotate installed-app refresh tokens, so the CLI's own session is untouched). Card: provider
+    "google-antigravity", renewer "vendor:antigravity", [secret] token = "file:<CLI token file>",
+    `vendor_cli` = path of the agy binary, `oauth_client_id` = the CLI's client id (non-secret)."""
+    import httpx
+    scheme, where, _ = _split(c["secret"]["token"])
+    if scheme != "file":
+        raise GrantError(f"grant {c['id']}: the Antigravity session lives in the CLI's own file")
+    with _lock:
+        hit = _antigravity.get(c["id"])
+        if hit and hit[1] - margin > time.time():
+            return hit[0]
+        tok = (json.loads(_file(where).read_text()) or {}).get("token") or {}
+        current, expires_at = _oauth_state(tok)
+        if current and expires_at - margin > time.time():
+            return current
+        if not tok.get("refresh_token") or not c.get("vendor_cli") or not c.get("oauth_client_id"):
+            raise GrantError(f"grant {c['id']}: no valid session (log in again with the Antigravity CLI)")
+
+        def refresh(secret: str):
+            r = httpx.post("https://oauth2.googleapis.com/token", timeout=30, data={
+                "client_id": c["oauth_client_id"], "client_secret": secret,
+                "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"})
+            return r.status_code, (r.json() if r.headers.get("content-type", "").startswith("application/json") else {})
+
+        secret, fresh = _antigravity_client_secret(_file(c["vendor_cli"]), c["oauth_client_id"], refresh)
+        status, fresh = (200, fresh) if fresh is not None else refresh(secret)
+        if status != 200 or not fresh.get("access_token"):
+            raise GrantError(f"grant {c['id']}: Antigravity refresh refused (HTTP {status})")
+        _antigravity[c["id"]] = (fresh["access_token"], time.time() + float(fresh.get("expires_in") or 3599))
+        return fresh["access_token"]
+
+
 def _subscription_access(c: dict) -> str:
     """A vendor CLI session (e.g. Codex): the CLI stays the single writer; we make it refresh, then re-read."""
     if c.get("provider") == "anthropic-claude":
         return _claude_subscription_access(c)
+    if c.get("provider") == "google-antigravity":
+        return _antigravity_subscription_access(c)
     storage = c["secret"]["token"]
     tok = str(_read(storage) or "")
     if tok and _jwt_exp(tok) - time.time() > REFRESH_MARGIN["subscription"]:
