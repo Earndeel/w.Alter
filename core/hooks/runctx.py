@@ -28,7 +28,7 @@ def _dir() -> Path:
         try:
             root = POINTER.read_text().strip()
         except OSError:
-            root = "/instances/monsieur"
+            root = "/walter/user"
     return Path(root) / "state" / "runs" / "current"
 
 
