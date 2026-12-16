@@ -1,0 +1,11 @@
+{
+ "base_sha": "4b10349cfa204fae19bbea29695f491480f7ccb7a54ef165880838fd66bae54e",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-16T04:14:17.264819+00:00",
+ "domain": "3d-reconstruction",
+ "kind": "patch",
+ "reason": "Extends the existing camera-fit skill with a repeatable way to measure small setting features and isolate geometry, pose and lighting errors. The session used projected 0.5 mm guides and matched crops to refine bar thickness and placement, caught the apparent height shift after a clearance adjustment, and confirmed via a pose sweep that the original profile angle should stay. [session claude_code/vm/db6ad99f-923b-48df-a3b4-24711f1a6990]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/db6ad99f-923b-48df-a3b4-24711f1a6990",
+ "target": "sir-edmund-jre-validation"
+}
