@@ -60,3 +60,24 @@ Run this through a session-independent job runner if it must survive agent teard
 3. Crop only allowed originals into the assigned scratchpad. Set `SRC` to the allowed `originals` directory, `D` to the assigned inspector scratch directory, `VIEW` to an allowed basename, `OUT` to a descriptive PNG basename, and `X0 Y0 X1 Y1` to pixel coordinates chosen from the original. Run `mkdir -p "$D"` and `python3 -c 'from PIL import Image; import sys; im=Image.open(sys.argv[1]).crop(tuple(map(int,sys.argv[3:7]))); im.resize((im.width*2,im.height*2),Image.Resampling.LANCZOS).save(sys.argv[2])' "$SRC/$VIEW" "$D/$OUT" "$X0" "$Y0" "$X1" "$Y1"`. Open the result with `Read`. Label crops by view and feature. If a rotated or contrast-enhanced copy helps, keep the original crop and verify candidate details against it; enlargement does not add evidence.
 4. Record each finding with its view IDs and confidence. Cover center orientation, claw count and placement, halo or other accent rows, gallery, shoulders, and shank. Keep supplier-stated counts and weights separate from visible counts; reconcile them where possible without assigning an ambiguous supplier size group to a feature just to make the totals fit. Distinguish observed, inferred, and unresolved details.
 5. Write the report only to the authorized output path. For the demonstrated product layout, set `P=/projects/elie/sir-edmund/engine/products/<product_id>` with the actual ID substituted, run `mkdir -p "$P/12_quality_control"`, and write `"$P/12_quality_control/inspector_blind_reading.json"`. Check syntax with `python3 -m json.tool "$P/12_quality_control/inspector_blind_reading.json" >/dev/null`. When the subagent harness requires `SubagentHandback`, call it last with the full report and artifact path. Do not duplicate delivery through `SendMessage` or rely on final plain text.
+
+## Measure prongs and gallery bars in calibrated photo overlays
+
+1. Use the original `source/vue-*.jpg` files, not thumbnails or an earlier comparison sheet. Start with the existing fitted cameras. Take the stone's girdle and clipped corners as reference geometry; project a 3D ruler in 0.5 mm steps below the girdle through each fitted camera onto its source image. Measure the visible top and bottom of the gallery bar in several rear, oblique and profile views. Do not use a single pixels-per-mm conversion across a perspective image. Record the source view numbers, measurement and uncertainty in the product's `blueprint.json`.
+2. Snapshot the generator and blueprint before changing either. For the Rosalind example, run from the VM:
+   ```bash
+   cd /projects/elie/sir-edmund
+   R="$PWD/site/catalogue/par-type/bagues/pierres-de-couleur/SE-027-rosalind"
+   G=tools/pieces3d/se027_rosalind.py
+   mkdir -p "$R/essais"
+   RUN=$(mktemp -d "$R/essais/gallery-XXXXXX")
+   cp "$G" "$R/blueprint.json" "$RUN/"
+   mkdir -p "$RUN/3d"
+   # After editing the generator and blueprint, build into staging:
+   timeout 600 blender -b --python-exit-code 1 -P "$G" -- "$RUN/3d" >"$RUN/blender.log" 2>&1
+   test -s "$RUN/3d/rosalind-or-rose.glb"
+   ```
+   Stop on a failing build or missing output. Read the full log and run the existing GLB collision checks before promoting anything. Do not pipe Blender directly into `grep` and use the pipeline status as proof of success.
+3. Render matching close-ups with the same pose, scale and crop for photo and GLB. Check bar height, cross-section and clearance from the pavilion separately, then check where each prong meets the bar and where the branches cross. After moving a bar outward to clear the pavilion, remeasure its projected height: in the observed iteration it appeared about one bar-height too high even though its thickness was already right. Verify the crossing in two oblique views, not just the profile.
+4. If a profile still looks wrong, sweep nearby camera angles before changing the geometry. Hold the viewer pose, wait for a settled frame, and reject empty render masks before taking bounding boxes or scoring silhouettes. Keep the existing angle if it still scores best. Once the geometry matches, tune lighting or metal separately in `site/visionneuse/src/bague-3d.js`; viewer-only material overrides are not baked into the exported GLB and will not automatically carry over to Shopify.
+5. Keep the staged GLBs, blueprint evidence and a photo-left/render-right comparison sheet together. Include the rear, rear three-quarter, top and profile angles so the next reviewer can distinguish geometry changes from lighting or camera changes.
