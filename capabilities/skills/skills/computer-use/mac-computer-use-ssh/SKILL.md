@@ -83,7 +83,7 @@ Two separate permissions must be granted **manually** by the user:
 
 ### SSH Tunnel
 ```bash
-ssh -o ConnectTimeout=5 -f -N -L 18765:localhost:18765 -i ~/.ssh/id_ed25519 lucasjouvencon@100.127.150.1
+ssh -o ConnectTimeout=5 -f -N -L 18765:localhost:18765 mac
 # Verify:
 curl -s http://localhost:18765/health
 ```

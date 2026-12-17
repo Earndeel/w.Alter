@@ -15,7 +15,7 @@ parameters fit which need).
 1. **Learned profile first**: the persistent index (value-free URL scope + extraction schema) may propose a validated
    route; it is a hint only — the semantic gate decides, failures fall through. Entries older than 7 days are
    diagnostic only; two consecutive failures degrade an entry until a later valid extraction repairs it. Index:
-   `$HERMES_HOME/cache/universal-web-extraction/profiles.json` (route metadata only, never payloads, cookies,
+   `@instance/state/browse/profiles.json` (route metadata only, never payloads, cookies,
    authorization headers or request bodies).
 2. **Signal-aware probe**: one GET reading up to 256 KiB → status, content type, JSON vs HTML, scripts, visible-text
    ratio, challenge markers (403/429/503, Cloudflare), `content_present` (the requested field aliases occur in the
