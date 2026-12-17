@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-17T04:18:37.424458+00:00",
+ "description": "Use when changing the Walter Portal UI on Monsieur's VM and verifying delivery in the browser and the Mac app's server-loaded view.",
+ "domain": "walter",
+ "kind": "new",
+ "reason": "The session repeated the same Portal release loop across dictation, the welcome animation, and conversation quoting. It established VM-specific paths, content-hash cache busting, the distinction between a server-loaded window and native Mac code, and a concrete Playwright failure mode: a collapsed range or the wrong paragraph caused « Citer » to time out until the test targeted text in the full message bubble. The listed skills do not cover Walter Portal releases. [session claude_code/vm/eb9859c5-2985-4b89-9033-56896eeea6ea]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/eb9859c5-2985-4b89-9033-56896eeea6ea",
+ "target": "walter-portal-ui-release-qa"
+}
