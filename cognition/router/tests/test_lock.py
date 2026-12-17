@@ -20,12 +20,25 @@ def conn():
         c.rollback()  # the real database is left untouched
 
 
-def _weak_3d(conn):
+def _weakest_measured_3d(conn) -> str:
+    """The last model of the live 3d composite: measured on the task's boards, so the podium overtakes it.
+    (2026-12-17: a hard-coded 'glm-5-3' left the AA 3D board for glm-5-4; an unmeasured favourite has no challenger.)"""
+    from walter_router.analysis import select as sel
+    from walter_router.analysis.scoring import composite
+    comp = composite(conn, "3d", sel.latest_snapshots(conn))
+    if len(comp) < 2:
+        pytest.skip("3d composite has fewer than two measured models")
+    return comp[-1]["model_id"]
+
+
+def _weak_3d(conn) -> str:
     """3d pinned to a weaker model: better ones become 'baseline' challengers (seen by this cycle)."""
     # a clean slate (rolled back): since 046 the only 3d board is AA 3D, whose podium already has rows
     conn.execute("delete from models.alerts where kind = 'challenger' and task = '3d'")
-    out = choose.set_preference(conn, "3d", pin="glm-5-3")
+    weak = _weakest_measured_3d(conn)
+    out = choose.set_preference(conn, "3d", pin=weak)
     assert out["baseline_challengers"] > 0
+    return weak
 
 
 def test_a_model_is_locked_by_default_and_a_locked_one_never_switches(conn):
@@ -33,19 +46,19 @@ def test_a_model_is_locked_by_default_and_a_locked_one_never_switches(conn):
     assert conn.execute("""select column_default from information_schema.columns where table_schema = 'models'
                            and table_name = 'preferences' and column_name = 'locked'""").fetchone()["column_default"] == "true"
     conn.execute("update models.preferences set locked = true where task = '3d'")
-    _weak_3d(conn)
+    weak = _weak_3d(conn)
     assert all(c["task"] != "3d" for c in alerts.auto_adopt(conn))
-    assert choose.pick(conn, "3d")["model_id"] == "glm-5-3"
+    assert choose.pick(conn, "3d")["model_id"] == weak
 
 
 def test_opening_the_padlock_follows_the_best_challenger_and_closes_its_proposals(conn):
-    _weak_3d(conn)
+    weak = _weak_3d(conn)
     best = max(conn.execute("""select subject, evidence from models.alerts where kind = 'challenger' and task = '3d'
                                and role = 'default' and status = 'baseline' and evidence ? 'boards'""").fetchall(),
                key=lambda a: a["evidence"]["composite"]["challenger"])["subject"]
     out = alerts.set_lock(conn, "3d", None, False)
     assert out["locked"] is False and [c["to"] for c in out["changed"]] == [best]
-    assert out["changed"][0]["from"] == "glm-5-3"
+    assert out["changed"][0]["from"] == weak
     assert choose.pick(conn, "3d")["model_id"] == best
     assert not conn.execute("""select 1 from models.alerts where kind = 'challenger' and task = '3d'
                                and status in ('open', 'notified')""").fetchone()
@@ -55,10 +68,10 @@ def test_opening_the_padlock_follows_the_best_challenger_and_closes_its_proposal
 
 
 def test_a_stale_challenger_is_not_followed(conn):
-    _weak_3d(conn)
+    weak = _weak_3d(conn)
     conn.execute("update models.alerts set last_seen = now() - interval '5 days' where kind = 'challenger' and task = '3d'")
     assert alerts.set_lock(conn, "3d", None, False)["changed"] == []
-    assert choose.pick(conn, "3d")["model_id"] == "glm-5-3"
+    assert choose.pick(conn, "3d")["model_id"] == weak
 
 
 def test_opening_an_undeclared_task_pins_the_model_in_use(conn):
