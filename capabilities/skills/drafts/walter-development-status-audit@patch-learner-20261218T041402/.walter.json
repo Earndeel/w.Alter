@@ -1,0 +1,11 @@
+{
+ "base_sha": "694025fa113736cd030ab7db2e3dde90736823b4ee9f4860c3e0b083a2bcacae",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-18T04:14:02.601306+00:00",
+ "domain": "walter",
+ "kind": "patch",
+ "reason": "The generic commits-and-Memory-logs audit missed the structural work Monsieur meant. Neon was found in Antigravity's local SQLite index, and its changes had to be distinguished from other agents' edits in dirty worktrees. The checkpoint comparison separated pre-existing failures from candidates introduced by the change, while the isolated anti-loop test passed after failing in the full suite. The session also exposed a misleading background-task exit of 0 wrapping a pytest exit of 1. [session claude_code/vm/7b2be3c8-f770-43ba-9253-9a77ebf53851]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/7b2be3c8-f770-43ba-9253-9a77ebf53851",
+ "target": "walter-development-status-audit"
+}
