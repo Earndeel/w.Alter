@@ -88,3 +88,35 @@ Report each issue with the declared policy, observed selection and route, affect
 4. Check interactive Codex separately in `/root/.codex/sessions/` and `/root/.codex/archived_sessions/`. Inspect JSONL `token_count` events by timestamp, including the current audit thread. Difference cumulative `total_token_usage` within each session using its pre-window baseline; do not sum successive cumulative snapshots or count a duplicated rollout twice. Split cached input from uncached input and output. Align this timeline with the gauge and Router calls. Do not double-count calls with overlapping telemetry, or treat an absence of VM session events as proof that no other client used the account.
 5. If `memory.understanding` dominates, rank successful calls by observed token volume. To explain a costly revision, inspect `system.model_calls` and `processing.decisions`: use the same `processor` and a candidate `decided_at` between `m.at` and `m.at + interval '1 second'`, then check match uniqueness and recover `input_key` and `refs`. Do not claim a match based on proximity alone if candidates are ambiguous. Inspect the saved version and its predecessor in `views.version`; compare evidence references, retained points, open questions, and `source_refs->'points'` entries marked `new` or `revised`. Check `/walter/cognition/memory/walter_memory/understanding.py` for how prior versions and evidence enter the prompt. Report the volume read versus the actual change delivered, using aggregate counts where possible.
 6. Report the measured gauge movement, the ranked observed workloads, and any gaps in visibility separately. A meter rise during background processing with no local interactive activity supports identifying a principal observed consumer; it does not prove exclusivity or assign an exact share of quota points.
+
+## Verify an exact provider route for agent use before and after rollout
+
+1. Separate catalog price, configured route, and observed capability. On Monsieur's VM, inspect `/user/Lucas/config/llm/gateway.json` for the model and provider, then query the local catalog:
+   ```bash
+   Q(){ docker exec walter-pg psql -U walter -d walter -P pager=off -c "$1"; }
+   Q "select distinct on (o.provider,o.offer_key) o.provider,o.offer_key,o.model_id,o.interface,o.access,o.price_in_1m,o.price_out_1m,s.fetched_at from models.offers o join models.snapshots s using(snapshot_id) where o.model_id ilike '%neon%' or o.offer_key ilike '%neon%' order by o.provider,o.offer_key,s.fetched_at desc nulls last,o.snapshot_id desc;"
+   ```
+   Replace the search term for other models. Treat these as last-seen offers: a global latest snapshot can miss provider entries, and a stale offer does not establish current availability. Inspect `o.pricing` when the normalized per-million columns do not tell the whole story.
+2. Run `walter-llm test-budget` before a paid probe. Pass JSON on stdin: on this VM, `walter-llm call --help` tried to parse stdin and returned `JSONDecodeError`. Consult `/walter/cognition/router/llm/README.md` and the `exact_call` implementation in `llm/gateway.py` for the current request and response shapes. For example, create `t1.json` with:
+   ```json
+   {"route":{"provider":"kie","model":"gemini-4-neon","reasoning":"low"},"timeout":90,"messages":[{"role":"user","content":"What time is it in Tokyo? Use get_time and report its result."}],"tools":[{"type":"function","function":{"name":"get_time","description":"Return the time in a timezone","parameters":{"type":"object","properties":{"timezone":{"type":"string"}},"required":["timezone"]}}}]}
+   ```
+   ```bash
+   WALTER_RUN_CHANNEL=test /walter/cognition/router/llm/venv/bin/python3 /walter/cognition/router/llm/gateway.py call < t1.json > r1.json
+   ```
+   Require a real `tool_calls` entry with the expected function and usable arguments, not prose claiming to have called a tool. Build `t2.json` from the same request: append the returned assistant message with its original tool call, then a `role: tool` message with the matching `tool_call_id` and a controlled result such as `{"time":"13:47 JST"}` encoded as a string in `content`. Run the same command with `t2.json` and require a final answer that uses the result. Repeat with the intended provider and reasoning setting; success on Kie does not establish success on Antigravity. Test images, structured output and streaming separately if the route needs them.
+3. Change production only with Monsieur's approval. For the already-installed Antigravity transport, the switch is `antigravity_subscription.transport` in `/user/Lucas/config/llm/gateway.json`; `oauth` activates the direct transport. Save a dated backup, check the live file has not changed since the backup, validate the edited JSON and replace it atomically. Review `git -C /walter/cognition/router status --short` and coordinate any overlapping gateway changes or restart with the other session; a restart loads its working-tree changes too. Before restarting, check recent interactive traffic:
+   ```bash
+   docker exec walter-pg psql -U walter -d walter -Atc "select count(*) from models.exec_log where at > now()-interval '90 seconds' and role in ('agent:engine','agent:devboard');"
+   ```
+   If nonzero, recheck after 30 seconds rather than restarting immediately. A zero count is a quiet-window signal, not proof that no calls are in flight. Once coordinated:
+   ```bash
+   systemctl restart walter-llm && systemctl is-active walter-llm
+   curl -fsS --max-time 20 http://127.0.0.1:8894/health
+   journalctl -u walter-llm --since '2 minutes ago' --no-pager
+   ```
+4. Prove live behavior separately from the local CLI probe and from `/health`. Use the authenticated loopback HTTP service with an authorized test identity and its supported exact-route selector (inspect `grep -n 'exact:' /walter/cognition/router/llm/gateway.py`; use `vault-lookup` for credential injection without printing secrets). Repeat both tool turns and, if needed, streaming. Check provider/model and outcome against the response and available telemetry:
+   ```bash
+   Q "select at,role,task,provider,model,ok,skipped,seconds from models.exec_log where at > now()-interval '10 minutes' and provider in ('antigravity','kie') order by at desc limit 20;"
+   ```
+   Do not count an empty log as a successful production test or a Kie fallback as proof that Antigravity worked. If the rollout breaks service or the route fails validation, coordinate restoration of the backed-up config and recheck health after restarting. Record the verified capabilities and rollback path in `docs/ANTIGRAVITY-SUBSCRIPTION.md` and `llm/README.md` for Antigravity changes.
