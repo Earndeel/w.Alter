@@ -1,0 +1,11 @@
+{
+ "base_sha": "390897595f1d41e55f2ad46a7a574fef261be6f9222ae9b8afa79d4de82b83cc",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-18T04:13:08.262255+00:00",
+ "domain": "ecommerce",
+ "kind": "patch",
+ "reason": "Adds a repeatable hosted account and checkout workflow to the existing Sir Edmund Shopify skill. The session found that global branding left Profile's header white, requiring a section-level override, and established Shopify's exact CNAME request without completing the DNS cutover. [session claude_code/vm/2bb56454-1787-4407-a27d-f10f53224f16]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/2bb56454-1787-4407-a27d-f10f53224f16",
+ "target": "sir-edmund-shopify-theme"
+}
