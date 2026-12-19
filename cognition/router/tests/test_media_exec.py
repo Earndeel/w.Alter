@@ -21,18 +21,59 @@ def conn():
         c.rollback()
 
 
+def _prices(conn, offers: dict[str, list[tuple]]) -> None:
+    """Fix the price catalogues inside the test's transaction (2026-12-19: Kie delisted Seedance from its live
+    catalogue and this test, which read the live prices, failed): a newer snapshot per provider with these offers
+    (model_id, resolution, norm_price, modes)."""
+    import uuid
+    for provider, rows in offers.items():
+        sid = conn.execute("""insert into models.snapshots (kind, fetched_at, source_url, sha256, row_count, raw)
+                              values (%s, now() + interval '1 day', 'test', %s, %s, '{}') returning snapshot_id""",
+                           (provider, "test-" + uuid.uuid4().hex, len(rows))).fetchone()["snapshot_id"]
+        for model_id, res, price, modes in rows:
+            conn.execute("""insert into models.offers (snapshot_id, provider, offer_key, model_id, interface, access,
+                            unit_price, unit, offer_kind, modes, resolution, norm_price, norm_unit)
+                            values (%s, %s, %s, %s, 'video', 'paid', %s, 'per second', 'generation', %s, %s, %s,
+                                    'per second')""",
+                         (sid, provider, f"{model_id} {res} {'/'.join(modes)}", model_id, price, modes, res, price))
+
+
+SEEDANCE_OR = [("seedance-2-5", "720p", 0.138, ["t2v", "i2v"])]
+H3_OR = [("minimax-h3", None, 0.13, ["t2v", "i2v"])]
+H3_KIE = [("minimax-h3", "768p", 0.04, ["t2v"]), ("minimax-h3", "768p", 0.04, ["i2v"])]
+
+
 def test_kie_first_unless_clearly_dearer_and_openrouter_down_goes_last(conn):
     # This scenario assumes Kie is healthy, independently of the latest live probe.
     conn.execute("""insert into models.provider_status (provider, ok, detail) values ('kie', true, 't'), ('kie-media', true, 't')
                     on conflict (provider) do update set ok = true""")
     conn.execute("""insert into models.provider_status (provider, ok, detail) values ('openrouter', true, 't')
                     on conflict (provider) do update set ok = true""")
+    # Prices of the scenario (Kie's catalogue of 2026-12-17), independent of the live catalogues
+    _prices(conn, {"kie": [("seedance-2-5", "720p", 0.19, ["v2v"]), ("seedance-2-5", "720p", 0.315, ["t2v", "i2v"])]
+                   + H3_KIE, "openrouter": SEEDANCE_OR + H3_OR})
     # Seedance 2.5: OpenRouter is ~30 % cheaper than Kie at 720p -> OpenRouter first
     assert media_exec.choose_provider(conn, "seedance-2-5", "video", "720p", True, "bytedance/seedance-2.5")[0] == "openrouter"
     conn.execute("update models.provider_status set ok = false where provider = 'openrouter'")
     assert media_exec.choose_provider(conn, "seedance-2-5", "video", "720p", True, "bytedance/seedance-2.5")[0] == "kie"
     # H3: Kie is cheaper -> Kie first
     assert media_exec.choose_provider(conn, "minimax-h3", "video", "768p", True, "minimax/hailuo-3")[0] == "kie"
+
+
+def test_model_delisted_by_kie_goes_to_openrouter_first(conn):
+    """2026-12-19: Kie's catalogue was read (701 offers) but no longer lists any Seedance: Kie does not have the model
+    any more, whatever its configured path says -> OpenRouter first, Kie kept last; Kie first again only when
+    OpenRouter is down."""
+    conn.execute("""insert into models.provider_status (provider, ok, detail) values ('kie', true, 't'), ('kie-media', true, 't'),
+                    ('openrouter', true, 't') on conflict (provider) do update set ok = true""")
+    _prices(conn, {"kie": H3_KIE, "openrouter": SEEDANCE_OR + H3_OR})
+    assert media_exec.choose_provider(conn, "seedance-2-5", "video", "720p", True, "bytedance/seedance-2.5") == \
+        ["openrouter", "kie"]
+    assert media_exec.choose_provider(conn, "minimax-h3", "video", "768p", True, "minimax/hailuo-3")[0] == "kie"
+    # no OpenRouter route: Kie stays the only one
+    assert media_exec.choose_provider(conn, "seedance-2-5", "video", "720p", True, None) == ["kie"]
+    conn.execute("update models.provider_status set ok = false where provider = 'openrouter'")
+    assert media_exec.choose_provider(conn, "seedance-2-5", "video", "720p", True, "bytedance/seedance-2.5")[0] == "kie"
 
 
 def test_ui_only_role_is_not_paid_silently(conn):

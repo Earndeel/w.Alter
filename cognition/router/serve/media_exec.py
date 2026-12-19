@@ -171,8 +171,13 @@ def choose_provider(conn, model_id: str, interface: str, resolution: str | None,
                     or_id: str | None) -> list[str]:
     """The owner's order for paid media: Kie if it has the model and is not > 25 % dearer than OpenRouter at this
     resolution, then OpenRouter (last when its credit is exhausted). A provider the last probe saw down
-    (models.provider_status) goes last."""
-    offers = sel.load_offers(conn, sel.latest_snapshots(conn)).get(model_id, [])
+    (models.provider_status) goes last. 2026-12-19: Kie's catalogue was read but no longer lists the model at all
+    (Kie delisted the whole Seedance family) -> Kie does not « have the model »: OpenRouter first, Kie kept last
+    (its configured path may still answer)."""
+    snaps = sel.latest_snapshots(conn)
+    offers = sel.load_offers(conn, snaps).get(model_id, [])
+    kie_delisted = bool(or_id) and not any(o["provider"] == "kie" for o in offers) and snaps.get("kie") is not None \
+        and conn.execute("select 1 from models.offers where snapshot_id = %s limit 1", (snaps["kie"],)).fetchone() is not None
 
     def price(provider: str) -> float | None:
         p = [o["norm_price"] for o in offers if o["provider"] == provider and o["interface"] == interface
@@ -185,7 +190,7 @@ def choose_provider(conn, model_id: str, interface: str, resolution: str | None,
     or_down, kie_down = status.get("openrouter") is False, status.get("kie-media", status.get("kie")) is False
     kie_p, or_p = price("kie"), price("openrouter")
     order = []
-    if has_kie_path and not (kie_down and or_id) and \
+    if has_kie_path and not (kie_down and or_id) and not (kie_delisted and not or_down) and \
             (or_p is None or kie_p is None or kie_p <= or_p * execution.KIE_MAX_PREMIUM or or_down):
         order.append("kie")
     if or_id:
