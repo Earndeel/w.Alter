@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "The existing skills cover media generation and QA, not Dot's persistent browser composer. This session exposed a repeatable operational trap: a no-send attachment probe left a saved draft, reopening restored it after the initial fill check, and the next real message was delivered with extra text despite `not_confirmed`. The session established no-send probing, verified cleanup across two reopens, and a targeted test and restart procedure. [session claude_code/vm/646efef2-537d-485f-857f-9adb776e5504]",
+ "store_sha": "7ec4fd117247335b08ed167ab26484cd04c9757623aa6f7f17fd9c212d441ff2"
+}

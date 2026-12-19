@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "The session exposed a recurring Portal release workflow not covered by the browser or SSH skills: preserve a dirty working-tree baseline, recover overwritten originals by reversing transcript-recorded edits and checking hashes, then verify the live asset version and exercise composer behavior with submission blocked. It also demonstrated why a server-browser pass must not be reported as a Mac microphone test. [session claude_code/vm/d9db68fb-83a6-4319-bb4d-b23d78c8e3d7]",
+ "store_sha": "9dcf2e207bbdf6c5aadeeadb582ffe688d2f84e943b1f88c7f239d3185336770"
+}

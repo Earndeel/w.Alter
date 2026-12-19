@@ -1,0 +1,11 @@
+[Unit]
+Description=Walter Memory: Builder understanding investigations due (Walter Decision queued them; runs only within the Claude subscriptions' pace, one at a time, owner first)
+After=network-online.target docker.service walter-llm.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/walter/cognition/memory
+Environment=PGPASSFILE=/root/.pgpass
+ExecStart=/usr/local/bin/walter-memory investigate due
+TimeoutStartSec=3h
+Nice=10

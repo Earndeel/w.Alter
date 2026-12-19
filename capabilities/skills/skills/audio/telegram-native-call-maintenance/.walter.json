@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "No existing skill covers W.Alter's native Telegram call stack. The session exposed repeatable maintenance pitfalls: a saved contact is needed to avoid relying on the chat for peer resolution, local call policy can look like a Telegram rate limit, contact maintenance can race event-order assertions, and restarting the bot can overlap an Engine turn. It provides exact paths, test commands, and deployment checks, but not enough visible evidence for a from-scratch installation procedure. [session claude_code/vm/cc123e36-450f-45f5-b8ee-53b8044fa11c]",
+ "store_sha": "a8b7d35c66b4a7642d9c44d28fdcbbf5204b738fa068fb8f18027c69ccf81fca"
+}
