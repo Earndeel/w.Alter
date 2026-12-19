@@ -1,0 +1,11 @@
+{
+ "base_sha": "bef65f340578189f70dfa93422463bba57d07a1788a052888839838e2262b57b",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-19T04:11:40.212272+00:00",
+ "domain": "ecommerce",
+ "kind": "patch",
+ "reason": "The bilingual rollout adds a repeatable verification procedure to the existing Shopify theme skill. The session caught three concrete failure modes: an in-place rewrite truncated main-product.liquid, concurrent snapshots left incomplete captures, and French content in the English snapshot set made the 3D key audit unreliable until the served locale was checked. [session claude_code/vm/d729c147-8853-4ff3-b5bc-8e65b06aa743]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/d729c147-8853-4ff3-b5bc-8e65b06aa743",
+ "target": "sir-edmund-shopify-theme"
+}
