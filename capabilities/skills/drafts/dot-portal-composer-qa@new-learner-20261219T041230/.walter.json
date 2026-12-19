@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-19T04:12:30.648236+00:00",
+ "description": "Use when debugging Dot Portal sends, file attachments, or stale drafts on Monsieur's persistent Browse Chromium session.",
+ "domain": "walter",
+ "kind": "new",
+ "reason": "The existing skills cover media generation and QA, not Dot's persistent browser composer. This session exposed a repeatable operational trap: a no-send attachment probe left a saved draft, reopening restored it after the initial fill check, and the next real message was delivered with extra text despite `not_confirmed`. The session established no-send probing, verified cleanup across two reopens, and a targeted test and restart procedure. [session claude_code/vm/646efef2-537d-485f-857f-9adb776e5504]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/646efef2-537d-485f-857f-9adb776e5504",
+ "target": "dot-portal-composer-qa"
+}
