@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-20T04:16:13.072498+00:00",
+ "description": "Use when Monsieur asks for a nearby Major Cineplex screening in Bangkok and a specific seat verified on the live booking map.",
+ "domain": "web",
+ "kind": "new",
+ "reason": "The session uncovered a reusable Major Cineplex workflow: locate a showtime by its Thai auditorium heading, read the live seat map without selecting seats, and work around the browser CLI truncating full-map output. Monsieur explicitly asked for the missing captures and links, so the procedure makes delivery of both screenshots and the official booking URL part of the first reply. [session walter/vm/28e8b90f-ef06-41d1-b8c4-7ba1d9c58ae3]",
+ "runtime": "learner",
+ "session_id": "walter/vm/28e8b90f-ef06-41d1-b8c4-7ba1d9c58ae3",
+ "target": "major-cineplex-imax-seat-check"
+}
