@@ -1,10 +1,7 @@
 {
- "created_at": "2026-12-20T04:16:38.143241+00:00",
- "description": "Use when Walter Portal shows delivered images as download pills, gives image or video cards the wrong shape, or needs browser verification after a renderer change.",
- "domain": "walter",
- "kind": "new",
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
  "reason": "This is a Walter Portal maintenance procedure, not media generation or landing-page QA. The session traced existing deliveries to a missing image preview branch, found that browser replay requires the encoded web conversation ID rather than the journal UUID, refreshed SHA-1 asset versions, and verified intrinsic sizing and overlays on desktop and phone. VP8 fixtures let it test both video orientations despite the test browser's apparent H.264 limitation. [session claude_code/vm/ea2b923b-4a37-455d-8161-b335743da13a]",
- "runtime": "learner",
- "session_id": "claude_code/vm/ea2b923b-4a37-455d-8161-b335743da13a",
- "target": "portal-delivered-media-qa"
+ "store_sha": "d8a39b3dee440501d5af83e2f12b10293833bfbf2268f421277426dd95ec1ebc"
 }
