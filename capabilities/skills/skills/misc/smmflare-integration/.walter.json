@@ -1,8 +1,5 @@
 {
- "archived_at": "2026-10-23T04:15:09+00:00",
- "archived_reason": "never read by any agent",
  "content_since": "2026-05-30T14:10:58Z",
- "domain": "misc",
  "hermes": {
   "note": "vault-value scrub applied on both sides 2026-11-01",
   "path": "/root/.hermes/skills/smmflare-integration",
@@ -12,5 +9,7 @@
  "imported_at": "2026-10-09T17:16:13+00:00",
  "origin": "hermes-agent",
  "owner": "walter",
+ "restore_reason": "read by an agent",
+ "restored_at": "2026-12-20T02:42:53+00:00",
  "store_sha": "26959114e5ff1b7bad16e8480eda94662c1734c1701dc5236731131f2b94409a"
 }
