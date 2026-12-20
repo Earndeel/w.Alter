@@ -1,0 +1,11 @@
+{
+ "base_sha": "b93e2623b8ea09215dd5020f7b667fc91575e6c0374b0eb537be3bf182ffd69e",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-20T04:15:41.675447+00:00",
+ "domain": "models",
+ "kind": "patch",
+ "reason": "Adds a repeatable cache-regression procedure to the existing Router skill. The session traced flat cached reads to LiteLLM suppressing automatic markers, verified the gateway fix and Guardian check, and recovered from a misleading accepted-but-quota-skipped probe. A five-step synthetic Engine run then reread 99.9% of the preceding input on warm steps; real Portal runs were not yet verified. [session claude_code/vm/a9fb9d8d-efd8-4ea3-89c4-0636e9f66718]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/a9fb9d8d-efd8-4ea3-89c4-0636e9f66718",
+ "target": "walter-model-router"
+}
