@@ -316,3 +316,34 @@ Si `walter_memory/purge.py` domine, suis `verify()` → `ledger()` / `present()`
    ```
 
    Record the probe start time and rerun the ledger query with `at` bounded to times after it. Require a fresh `guardian-check` row with `model='liquidai/d1.2-ultra'` and `status='ok'`; a successful result from another model is only failover. Check fresh `walter-context-preflight` rows for recurrence of the malformed-ID 404. If there is no post-fix preflight traffic, report gateway proof and preflight recovery separately. Historical errors can remain in the health window after the route is fixed.
+
+## Diagnose paid-media routing when a provider catalogue changes
+
+1. Start in `/walter/cognition/router` (confirm with `walter path router`). Run `git status --short` and `venv/bin/python -m pytest -q -p no:cacheprovider tests/test_media_exec.py`. Read `serve/media_exec.py::choose_provider` and `analysis/select.py::{latest_snapshots,load_offers}`. Check configured provider IDs, catalogue membership, comparable prices at the requested resolution, and probe health separately. A configured adapter or green probe does not prove that the provider still lists the model.
+2. Compare persisted snapshots with normalized offers before editing the parser or router. Run the following from the Router directory, replacing the model ID and search term for the incident. Use `PYTHONPATH=.` for standalone probes, especially scripts in `/tmp`. `db.connect()` returns rows keyed by column name; `models.snapshots` uses `snapshot_id` and `kind`, not `id` or `source`. Inspect only counts, not full raw payloads.
+
+```sh
+cd /walter/cognition/router
+PYTHONPATH=. venv/bin/python - <<'PY'
+import json
+from walter_router.analysis import select as sel
+from walter_router.store import db
+model, term = 'seedance-2-5', 'seedance'
+with db.connect() as c:
+    c.execute('SET TRANSACTION READ ONLY')
+    snaps = sel.latest_snapshots(c)
+    print('selected snapshots:', snaps)
+    print('selected providers:', sorted({o['provider'] for o in sel.load_offers(c, snaps).get(model, [])}))
+    for r in c.execute("""SELECT s.snapshot_id, s.kind, s.fetched_at, s.row_count,
+        (SELECT count(*) FROM models.offers o WHERE o.snapshot_id = s.snapshot_id AND o.model_id = %s) AS model_offers,
+        s.raw FROM models.snapshots s WHERE s.kind = 'kie'
+        ORDER BY s.fetched_at DESC LIMIT 4""", (model,)):
+        raw = r['raw'] if isinstance(r['raw'], str) else json.dumps(r['raw'])
+        print(r['snapshot_id'], r['kind'], r['fetched_at'], r['row_count'], r['model_offers'], raw.lower().count(term))
+    print(list(c.execute("SELECT provider, ok FROM models.provider_status WHERE provider IN ('kie', 'kie-media', 'openrouter')")))
+PY
+```
+
+3. If normalized offers disappeared, check whether the stored raw catalogue still contains the model. If the raw entries remain, inspect normalization and model mapping. If they are absent from an otherwise populated snapshot, check upstream without ingesting anything: inspect `research/prices/kie.py`, then run `PYTHONPATH=. timeout 100 venv/bin/python -c 'from walter_router.research.sources import SOURCES; d, _, _ = SOURCES["kie"](); rows = d["data"]; print(len(rows), sum("seedance" in (str(r.get("modelDescription") or "") + str(r.get("anchor") or "")).lower() for r in rows))'`. Treat a fetch error, missing snapshot, or obviously incomplete catalogue as unknown, not as a delisting. Absence from the pricing catalogue is evidence about catalogue membership, not proof that the generation API rejects the model.
+4. Make ordering tests independent of live prices and health. In `tests/test_media_exec.py`, use the test connection's rollback transaction to seed snapshots, matching offers, and provider status so `latest_snapshots()` selects the fixtures. Cover a listed model with comparable prices, the existing health fallback, and a populated Kie catalogue that omits the model while OpenRouter lists it. Prove that the delisting regression fails against the old implementation, then passes with the fix. Compare against the baseline in an isolated checkout or worktree; do not overwrite a dirty source file with `git show HEAD:... > file`.
+5. Run `venv/bin/python -m pytest -q -p no:cacheprovider tests`. Re-run unexpected failures against the baseline before attributing them to the patch. Verify the live order by calling `choose_provider` with the actual model, interface, resolution, and configured provider IDs inside a read-only DB transaction; do not submit a paid generation. Check the actual caller and its process lifetime before deciding whether any service needs a restart.
