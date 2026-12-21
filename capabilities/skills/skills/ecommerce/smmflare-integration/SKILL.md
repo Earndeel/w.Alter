@@ -67,3 +67,39 @@ See `references/smmflare-cookie-workflow.md` for the exact curl/python commands 
 - **API key input field is masked** — `<input id="api_key" value="***">` — the actual key is in the alert message, not the input. Parse `API key has been generated:<br>([a-f0-9]+)` from the response HTML
 - **Do NOT launch a second Brave instance on Mac** — it crashes the main Brave. Use cookie extraction + curl instead. See `webtop-authenticated-browsing` skill pitfall #21
 - **AppleScript `do javascript` is disabled by default in Brave** — View > Developer > Allow JavaScript from Apple Events. Don't waste attempts — use curl with extracted cookies instead
+
+## Audit the live catalog without placing an order
+1. Resolve the SMMFlare vault item with `secret_search` (query: `smmflare`). Set `SMMFLARE_ITEM_ID` to the returned item reference, not the API key. Fetch the live catalog instead of relying on prices in the skill. Use only `action=services` for this audit.
+2. Run the following read-only check. Change the arguments to match the platforms and product terms under investigation. The key stays in process memory; do not print it or enable request logging.
+
+```sh
+SMMFLARE_ITEM_ID='<vault item reference>' python3 -I - trustpilot 'trust pilot' review rating <<'PY'
+import html, json, os, subprocess, sys, unicodedata
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+def normalize(value):
+    return unicodedata.normalize('NFKC', html.unescape(str(value))).casefold()
+
+result = subprocess.run(['walter-secret', 'get', os.environ['SMMFLARE_ITEM_ID'], 'field:api_key'], capture_output=True, text=True)
+key = result.stdout.strip()
+if result.returncode != 0 or not key:
+    raise SystemExit('Vault lookup failed; catalog not checked')
+request = Request('https://smmflare.com/api/v2', data=urlencode({'key': key, 'action': 'services'}).encode())
+try:
+    with urlopen(request, timeout=30) as response:
+        rows = json.load(response)
+except (OSError, ValueError):
+    raise SystemExit('Catalog request failed; no absence conclusion')
+if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) and 'name' in row and 'category' in row for row in rows):
+    raise SystemExit('Unexpected catalog response; no absence conclusion')
+terms = [normalize(term) for term in sys.argv[1:]]
+print(f'Searched {len(rows)} catalog entries')
+for row in rows:
+    text = normalize(f'{row["category"]} {row["name"]}')
+    if any(term in text for term in terms):
+        print(json.dumps({field: row.get(field) for field in ('service', 'category', 'name', 'rate', 'min', 'max', 'refill')}, ensure_ascii=False))
+PY
+```
+
+3. Inspect what each match actually delivers. A referral-traffic listing is not a review, and a star rating is not a written review. For comparisons, keep minimums, maximums, and refill terms alongside the rate; distinguish seller claims from verified performance. Report negative findings as 'no matching listing in the live API catalog checked,' with the entry count. Do not generalize to the website or other vendors unless they were checked separately.
