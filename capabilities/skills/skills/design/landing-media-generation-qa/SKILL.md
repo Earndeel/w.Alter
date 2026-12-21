@@ -9,7 +9,7 @@ metadata:
   hermes:
     tags: [landing-page, image-generation, video-generation, kie, qa, web-performance]
     category: creative
-    related_skills: [landing-page-product-images, kie-video-generation, headless-screenshot-qa, video-postproduction]
+    related_skills: [landing-page-product-images, kie-video-generation-operations, headless-screenshot-qa, video-postproduction]
 ---
 
 # AI Landing Media Pipeline Skill
