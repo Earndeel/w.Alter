@@ -38,3 +38,31 @@ def test_triage_fallback_decisions_are_counted():
 def test_settings_defaults():
     s = health.settings()
     assert s['model_calls']['min_calls'] >= 1 and 0 < s['model_calls']['error_ratio'] < 1
+
+
+def test_purge_verify_reused_while_ok_and_never_when_failed(tmp_path, monkeypatch):
+    """22/12/2026: purge.verify took 43 s of a 54 s health run on a loaded VM and the guardian's 120 s timeout
+    reported `health:unavailable`. An ok verification is reused for `every_h`; a failure is checked every time."""
+    monkeypatch.setenv(health.PURGE_CACHE_ENV, str(tmp_path / 'purge.json'))
+    calls = []
+
+    def ok():
+        calls.append(1)
+        return {'ok': True, 'ledger': {'event': 3}, 'present_again': {'event': 0}}
+
+    cfg = {'every_h': 6}
+    assert health.purge_verify(cfg, now=1000.0, verify=ok)['ok'] and len(calls) == 1
+    again = health.purge_verify(cfg, now=1000.0 + 3600, verify=ok)
+    assert len(calls) == 1 and again['ok'] and again['age_min'] == 60 and again['ledger'] == {'event': 3}
+    health.purge_verify(cfg, now=1000.0 + 6 * 3600, verify=ok)          # expired: verified again
+    assert len(calls) == 2
+
+    def bad():
+        calls.append(1)
+        return {'ok': False, 'ledger': {'event': 3}, 'present_again': {'event': 2}}
+
+    assert not health.purge_verify(cfg, now=1000.0 + 13 * 3600, verify=bad)['ok']     # refreshed at 6 h, expired
+    n = len(calls)
+    assert not health.purge_verify(cfg, now=1000.0 + 13 * 3600 + 60, verify=bad)['ok']
+    assert len(calls) == n + 1                                          # a failure is never cached
+    assert health.purge_verify({'every_h': 0}, now=1.0, verify=ok)['age_min'] == 0      # 0 = no reuse

@@ -4,8 +4,11 @@ model calls in 4 h had stayed invisible). Returns problems as short strings (emp
 `metrics["errors"]` lists the problems of severity error (prefix `model_calls:`), the others are warnings."""
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
+import time
 import tomllib
 from functools import lru_cache
 from pathlib import Path
@@ -15,7 +18,9 @@ from .llm import ACCOUNT_FLOOR_USD, account_balance, budget_status
 
 ERROR_PREFIXES = ("model_calls:",)
 DEFAULTS = {"model_calls": {"window_min": 30, "min_calls": 5, "error_ratio": 0.5},
-            "triage": {"window_h": 24, "min_errors": 5}}
+            "triage": {"window_h": 24, "min_errors": 5},
+            "purge": {"every_h": 6}}
+PURGE_CACHE_ENV = "WALTER_MEMORY_HEALTH_PURGE_CACHE"
 _MASKS = [
     (re.compile(r"(?i)(bearer\s+)\S+"), r"\1***"),
     (re.compile(r"(?i)((?:password|passwd|secret|token|api[_-]?key|authorization|session)[\"']?\s*[:=]\s*)\S+"), r"\1***"),
@@ -75,6 +80,47 @@ def triage_problems(errors: int, total: int, cfg: dict | None = None) -> list[st
     if errors >= int(cfg["min_errors"]):
         return [f"triage: {errors}/{total} decisions in {cfg['window_h']} h taken without the model (payload.error, rule fallback)"]
     return []
+
+
+def _purge_cache_path() -> Path | None:
+    if os.environ.get(PURGE_CACHE_ENV):
+        return Path(os.environ[PURGE_CACHE_ENV])
+    try:
+        p = subprocess.run(["walter", "instance", "path", "state", "memory", "health-purge-verify.json"],
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return Path(p) if p else None
+
+
+def purge_verify(cfg: dict | None = None, now: float | None = None, verify=None) -> dict:
+    """purge.verify(), reused for `every_h` hours while it last said ok (22/12/2026: the 45 000-target ledger lookups
+    took 43 s of a 54 s health run on a loaded VM — load 23 on 4 CPUs — and the guardian's 120 s timeout reported
+    `health:unavailable`). The ledger only matters after a restore of the database, which is rare and followed by
+    `purge reapply`; a found problem is never cached, so it is checked again on every run until it is gone."""
+    every_s = float((cfg or DEFAULTS["purge"]).get("every_h", 6)) * 3600
+    now = time.time() if now is None else now
+    path = _purge_cache_path()
+    if path and every_s > 0:
+        try:
+            c = json.loads(path.read_text())
+            age = now - float(c["at"])
+            if c["result"]["ok"] and 0 <= age < every_s:
+                return {**c["result"], "age_min": int(age // 60)}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    if verify is None:
+        from . import purge
+        verify = purge.verify
+    v = verify()
+    if path:
+        try:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"at": now, "result": v if v["ok"] else {"ok": False}}))
+            tmp.replace(path)
+        except OSError:
+            pass
+    return {**v, "age_min": 0}
 
 
 def check() -> tuple[list[str], dict]:
@@ -169,9 +215,9 @@ def check() -> tuple[list[str], dict]:
     except Exception as e:
         problems.append(f"memory pipeline health unreadable: {type(e).__name__}")
     try:        # purged data must stay purged, including after a restore (purge ledger, cleanup phase 2)
-        from . import purge
-        v = purge.verify()
-        m["purge_ledger"] = {"targets": sum(v["ledger"].values()), "present_again": v["present_again"]}
+        v = purge_verify(cfg["purge"])
+        m["purge_ledger"] = {"targets": sum(v["ledger"].values()), "present_again": v["present_again"],
+                             "checked_age_min": v.get("age_min", 0)}
         if not v["ok"]:
             problems.append("purged data present again (restore?): walter-memory purge reapply --by … --execute")
     except Exception as e:  # noqa: BLE001

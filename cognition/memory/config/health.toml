@@ -8,3 +8,6 @@ error_ratio = 0.5      # failed / calls above this = problem `model_calls:<proce
 [triage]
 window_h = 24          # triage decisions stored with payload.error (model failed, rule fallback used)
 min_errors = 5
+
+[purge]
+every_h = 6            # purge ledger verification (purged data present again after a restore) reused this long while ok
