@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-22T04:14:59.739053+00:00",
+ "description": "Use when W.Alter’s shared Chromium cannot open a tab or complete a login, or when a Shopify embedded app still fails after the admin loads.",
+ "domain": "computer-use",
+ "kind": "new",
+ "reason": "The session verified a reusable VM recovery procedure: health and activity checks revealed a recently used ChatGPT tab, an approved Chromium process restart restored Shopify Admin, and separate iframe checks showed that restarting did not resolve Meta or TikTok onboarding. [session claude_code/vm/02840bad-0338-41af-b04c-0be31ed2ff33]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/02840bad-0338-41af-b04c-0be31ed2ff33",
+ "target": "walter-chromium-recovery"
+}
