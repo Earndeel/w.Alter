@@ -66,3 +66,10 @@ def test_purge_verify_reused_while_ok_and_never_when_failed(tmp_path, monkeypatc
     assert not health.purge_verify(cfg, now=1000.0 + 13 * 3600 + 60, verify=bad)['ok']
     assert len(calls) == n + 1                                          # a failure is never cached
     assert health.purge_verify({'every_h': 0}, now=1.0, verify=ok)['age_min'] == 0      # 0 = no reuse
+
+
+def test_refusal_without_error_names_its_status():
+    """22/12/2026: refused_budget rows have no error; the SQL falls back to the status, the message carries it."""
+    out = health.model_call_problems([{'processor': 'memory.understanding', 'calls': 32, 'failed': 32,
+                                       'dominant': 'refused_budget'}], CFG)
+    assert out and out[0].endswith('32/32 model calls failed in 30 min: refused_budget')

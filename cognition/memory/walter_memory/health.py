@@ -154,10 +154,12 @@ def check() -> tuple[list[str], dict]:
                                   and at > now() - interval '1 day'""").fetchone()["n"]
         m["new_secret_flags_24h"] = secrets
         cfg = settings()
-        # 'dropped' = a late sample of a multi-sample decision the gateway did not wait for: neither ok nor failed
+        # 'dropped' = a late sample of a multi-sample decision the gateway did not wait for: neither ok nor failed.
+        # A refusal before the call (refused_budget, refused_privacy) carries no error: its status is the cause
+        # (22/12/2026: « 32/32 model calls failed in 30 min: » said nothing of the exhausted budget).
         mc = conn.execute("""select processor, count(*) filter (where status <> 'dropped') calls,
                                     count(*) filter (where status not in ('ok', 'dropped')) failed,
-                                    mode() within group (order by left(error, 200))
+                                    mode() within group (order by coalesce(left(error, 200), status))
                                         filter (where status not in ('ok', 'dropped')) dominant
                              from system.model_calls where at > now() - make_interval(mins => %s)
                              group by 1""", (int(cfg["model_calls"]["window_min"]),)).fetchall()
