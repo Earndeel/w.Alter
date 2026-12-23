@@ -51,3 +51,15 @@ def test_healthy_host_keeps_unresponsive_g1():
     mod = load()
     i = mod.engine_incident("camoufox-max", BAD, MEM_LOW, {"swap_used": 0.2, "io_full_avg60": 1.0})
     assert i["kind"] == "engine_unresponsive" and i["key"] == "engine:camoufox-max"
+
+
+def test_cloakbrowser_incident_of_23_12_is_host_pressure():
+    # Incident engine:cloakbrowser-max (23/12/2026 12:24 UTC): 1.37 of 2.5 GB, 65 MB swap of its own, probe timed out
+    # in 35 s while the VM had 0 of 8 GB swap left and I/O stalled (PSI io full avg60 ~ 37-51 %). A restart only buys
+    # time; the fault is the host's, not Chromium's.
+    mod = load()
+    mem = ["MemoryCurrent=1370546176", "MemorySwapCurrent=67813376", "MemoryHigh=2684354560"]
+    i = mod.engine_incident("cloakbrowser-max", {"error": "TimeoutError: timed out", "seconds": 35.0}, mem,
+                            {"swap_used": 1.0, "io_full_avg60": 36.7})
+    assert i["kind"] == "engine_starved" and i["suggested_level"] == "G0"
+    assert i["key"] == "engine:cloakbrowser-max:host-pressure"
