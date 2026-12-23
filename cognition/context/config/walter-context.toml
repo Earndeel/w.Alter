@@ -204,7 +204,7 @@ enabled = true
 audio = true                        # the voice note itself beside its transcript (Liquid reads OGG natively)
 image_max_bytes = 3000000
 audio_max_bytes = 2000000
-roots = ["@instance/state/core/telegram", "@instance/state/context/bench"]
+roots = ["@instance/state/core/telegram", "@instance/state/core/engine/native/web/uploads", "@instance/state/context/bench"]
 
 # Per-message pack (walter_context.assembly / retrieval). Budgets in tokens (chars / 4), header included.
 # Measured 07-11/11 (741 packs): median L0 115, L1 1588, L2 2983, L3 2889, L4 4666; max 7257.

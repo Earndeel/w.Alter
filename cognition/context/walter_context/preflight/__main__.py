@@ -296,7 +296,7 @@ def handle(d: dict, shadow: bool, want_pack: bool = False, warm: bool = False) -
                           "last_answer": str(prev.get("answer") or "")[:200]})
         req = Request(turn_id=str(d.get("turn_id") or f"t{int(t0 * 1000)}"), message=str(d.get("message") or ""),
                       previous=Exchange(**{k: prev.get(k) for k in ("message", "answer", "age_s", "thread_id",
-                                                                    "explicit", "quote") if k in prev})
+                                                                    "explicit", "quote", "model_level") if k in prev})
                       if prev else None,
                       candidates=cands, privacy_class=d.get("privacy_class") or "cloud_allowed",
                       default_thread=waiting or d.get("default_thread"), waiting_age_s=waiting_age,
@@ -400,6 +400,12 @@ def main(argv: list[str]) -> int:
         if not shadow:
             print(json.dumps({"error": f"invalid request: {exc}"[:200]}))
         return 0 if shadow else 1
+    if "--http" in argv:
+        from .service import post_json
+        code, body = post_json("/preflight?shadow=1" if shadow else "/preflight", d)
+        if body is not None and not shadow:
+            print(json.dumps(body, ensure_ascii=False))
+        return 0 if code in (200, 204) else 1
     plan, row = handle(d, shadow)
     if shadow:
         return 0

@@ -54,8 +54,10 @@ def pack(case: dict, port: str = "8897") -> dict:
            "runtime": "dsh", "session_id": "dsh/vm/bench-levels", "privacy_class": "cloud_allowed", "run_id": None,
            "exclude_blocks": ["capabilities"]}
     t0 = time.time()
+    from walter_context.preflight.service import auth_headers
+    hdrs = {"Content-Type": "application/json", **auth_headers()}
     r = urllib.request.Request(f"http://127.0.0.1:{port}/preflight?inject=1", data=json.dumps(req).encode(),
-                               headers={"Content-Type": "application/json"})
+                               headers=hdrs)
     out = json.loads(urllib.request.urlopen(r, timeout=60).read())
     text, plan = out.get("text") or "", out.get("plan") or {}
     blocks = (out.get("pack") or {}).get("blocks") or []

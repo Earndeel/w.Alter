@@ -331,12 +331,14 @@ def test_service_answers_like_the_cli_and_records_shadow_plans(fake_llm, monkeyp
     _full(answers)
     monkeypatch.setattr(service, "_router", lambda: {"chain": ["fake/decider"]})
     monkeypatch.setattr(cli, "_STATE", [tmp_path])
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    tok = "test-preflight-token"
+    srv = service.PreflightHTTPServer(("127.0.0.1", 0), service.Handler, auth_token=tok)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
 
     def post(path, body):
-        req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST")
+        req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Authorization": f"Bearer {tok}"})
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read()
     try:

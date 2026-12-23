@@ -373,10 +373,11 @@ def schemas() -> dict[str, dict]:
                                        "the message carries on, resumes or finishes it (>= 0.5: the Run Plane attaches "
                                        "the run to the thread's task instead of opening another, 2026-11-13)")},
                                    "effort": {"enum": list(LEVELS), "description": (
-                                       "the level whose ceilings the engine gives the turn (SOCLE A7): the context "
-                                       "level raised to the difficulty asked (text tier) and to L4 for work to carry "
-                                       "out; absent (fast path, degraded plan) = the plan's level, or the general "
-                                       "ceilings when degraded")}}}}},
+                                       "the execution budget level whose ceilings the engine gives the turn (SOCLE A7, "
+                                       "2026-11-27): independent from context level; derived from the text tier (L1-L3) "
+                                       "and raised to L4 for work to carry out (work >= 0.5) or extensive search/"
+                                       "investigation (extensive >= 0.5); absent (fast path, degraded plan) = the plan's "
+                                       "level, or the general ceilings when degraded")}}}}},
         "session-state.v1.json": {
             "$schema": "https://json-schema.org/draft/2020-12/schema", "$id": base + "session-state.v1.json",
             "title": "SessionState v1", "type": "object", "required": ["version", "thread_id"],

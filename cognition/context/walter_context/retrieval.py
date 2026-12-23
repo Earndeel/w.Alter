@@ -213,9 +213,9 @@ def session_state(plan: ContextPlan, message: str, session_key: str | None, socl
         source, _, thread = session_key.split("/", 2)
         source = {"claude-code": "claude_code"}.get(source, source)
     budget = {k: 0 for k in ("profile", "people", "records", "knowledge", "evidence", "views")} | NOT_HERE | STATE_BUDGET
-    if plan is not None and _memory_budget(plan) is not None:
-        # 05/12/2026 (Monsieur, doublons entre blocs): the period synthesis, the projections and the hint sections are
-        # the memory block's; computed here too, « Synthèse de la période — journée du 05/12 » came twice in one pack
+    if plan is None or _memory_budget(plan) is not None:
+        # Cognitive V2: ALWAYS zero out memory-owned sections when plan is None (Prefetch) or memory runs,
+        # eliminating duplicate periods/state/family/dates/money computation on every turn!
         budget |= {k: 0 for k in ("periods", "state", "family", "dates", "money")}
     if plan is not None and not continues(plan):
         # observation 2026-11-27: a new subject received the previous subject's working state (2.6 k tokens). A level
@@ -260,7 +260,7 @@ def subject(plan: ContextPlan, at: datetime | None = None, message: str = "") ->
     être périmé », never as current: Memory has no declared rebuild-on-read, the model reads the logs if it matters."""
     depth = SUBJECT_DEPTH.get(plan.level)
     key = plan.thread.id
-    if not depth or not key or not key.startswith("subject:"):
+    if not depth or not key or not key.startswith(("subject:", "entity:")):
         return None
     from walter_memory import views
     budget = PACK["subject_tokens_by_level"].get(plan.level, PACK["subject_tokens"])
@@ -891,6 +891,98 @@ class Prefetch:
             self._go.set()
 
 
+CROSS_CUTTING_RX = re.compile(
+    r"(?i)\b(chantiers?|priorit|synerg|liens?\s+entre|transversal|projets?\s+(?:actuels?|en\s+cours|prioritaires?)|"
+    r"contacts?\s+cl[ée]s?|d[ée]pendances?|vue\s+d['’]ensemble|panorama)\b"
+)
+
+
+def graph_dossiers(plan: ContextPlan, message: str) -> Block | None:
+    """Cognitive V2 S0+S1 graph-augmented dossier & bridge block (< 25 ms, 0 LLM, strictly cloud-safe).
+    Resolves entities via in-RAM cognitive_index, expands 1-hop PPR graph bridges, serves active understanding@2
+    dossiers (for projects/orgs/bonds/entities), and surfaces live S1 cognitive clusters on cross-cutting queries."""
+    if not message or not message.strip():
+        return None
+    if plan.fast_path == "short_reply" and plan.act == "approve":
+        return None
+    try:
+        from walter_memory import cognitive_index as CI, understanding
+        from walter_memory.db import connection
+        ci = CI.index()
+        if not ci.is_prod_db():
+            return None
+    except Exception:  # noqa: BLE001 — fail open cleanly (e.g. pytest ProductionGuard)
+        return None
+    matched = ci.find_entities(message, max_hits=4)
+    seed_ids = list(dict.fromkeys(
+        [m["entity_id"] for m in matched]
+        + [e["entity_id"] for e in (plan.entities or []) if e.get("entity_id") and e.get("status") != "ambiguous"]
+    ))[:4]
+    already_people = {e["entity_id"] for e in (plan.entities or []) if e.get("entity_id") and e.get("status") != "ambiguous"}
+    parts, sources = [], []
+    is_cross = bool(CROSS_CUTTING_RX.search(message))
+
+    with connection() as conn:
+        if seed_ids:
+            nbrs = ci.ppr(seed_ids, top_k=5, conn=conn)
+            if nbrs:
+                nb_lines = [
+                    f"- {n['name']} ({n['type']})"
+                    + (f" [{', '.join(n['predicates'][:2])}]" if n.get("predicates") else "")
+                    for n in nbrs
+                ]
+                parts.append("Connexions actives (graphe 1-saut) :\n" + "\n".join(nb_lines))
+                sources += [f"entity:{n['entity_id']}" for n in nbrs[:5]]
+            # Serve living understanding@2 dossiers for resolved entities (plus bond:<person> for people!)
+            budget_each = 420 if len(seed_ids) == 1 else 280
+            served_n = 0
+            for eid in seed_ids:
+                if served_n >= 2:
+                    break
+                ent = ci.ents.get(eid) or {}
+                keys_to_try = []
+                if eid not in already_people:
+                    keys_to_try.append(f"entity:{eid}")
+                if ent.get("type") == "person":
+                    keys_to_try.append(f"bond:{eid}")
+                for vk in keys_to_try:
+                    if vk.startswith("entity:") and eid not in ci.dossiers:
+                        continue
+                    s = understanding.served_understanding(conn, vk, message, budget_each, changes=True)
+                    if s and s.get("text"):
+                        label_t = f"Relation Monsieur ↔ {ent.get('name', eid)}" if vk.startswith("bond:") else f"Dossier {ent.get('name', eid)}"
+                        parts.append(f"### {label_t}\n{s['text']}")
+                        sources += s.get("sources") or [vk]
+                        served_n += 1
+                        if served_n >= 2:
+                            break
+        if is_cross:
+            clusters, bridges = ci.communities_and_bridges(min_size=4, top_clusters=5, conn=conn)
+            if clusters:
+                cl_lines = []
+                for idx_c, cl in enumerate(clusters[:5], 1):
+                    top_names = ", ".join(f"{e['name']} ({e['type']})" for e in cl["entities"][:5])
+                    cl_lines.append(f"- Grappe {idx_c} ({cl['size']} entités) : {top_names}")
+                parts.append("Grappes cognitives actives (projets, contacts & dépendances) :\n" + "\n".join(cl_lines))
+            if bridges:
+                br_str = ", ".join(f"{b['name']} ({b['type']}, {b['clusters_linked']} grappes)" for b in bridges[:6])
+                parts.append(f"Entités ponts transversales : {br_str}")
+            # Also include top 2 active project dossiers if none served yet
+            if not seed_ids:
+                for cl in clusters[:2]:
+                    for e in cl["entities"]:
+                        if e["type"] == "project" and e["entity_id"] in ci.dossiers:
+                            s = understanding.served_understanding(conn, f"entity:{e['entity_id']}", message, 220, changes=False)
+                            if s and s.get("text"):
+                                parts.append(f"### Dossier {e['name']}\n{s['text']}")
+                                sources += [f"entity:{e['entity_id']}"]
+                            break
+    if not parts:
+        return None
+    text = "Dossiers vivants & graphe cognitif (S0/S1) :\n\n" + "\n\n".join(parts)
+    return Block("graph_dossiers", 3, text, sources=list(dict.fromkeys(sources))[:20])
+
+
 def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, native_history: bool = True,
            deadline: float | None = None, prefetch: Prefetch | None = None,
            socle_rules: bool = False) -> tuple[list[Block], list[str]]:
@@ -922,22 +1014,31 @@ def gather(plan: ContextPlan, message: str, *, session_key: str | None = None, n
             pending.settle(plan, left)
             return fn()
         return step
+    short_approve = plan.fast_path == "short_reply" and plan.act == "approve" and native_history
     steps = [("capabilities", lambda: capabilities(plan)), ("tool_cards", lambda: tool_cards(plan)),
              ("now", settled(lambda: now(plan=plan)))]
-    if pending is not None or (plan.observations or {}).get("people") or plan.entities:
+    if not short_approve and (pending is not None or (plan.observations or {}).get("people") or plan.entities):
         steps.append(("people", settled(lambda: people(plan, message))))
     if "location" in (plan.personal or []):
         steps.append(("position", lambda: position(plan)))
     if plan.level != "L0":
-        steps += [("board", lambda: board(plan)), ("session_state", lambda: session_state(plan, message, session_key, socle_rules)),
-                  ("subject", lambda: subject(plan, message=message))]
-    steps += [("tasks", lambda: tasks(plan, session_key=session_key)), ("experience", lambda: experience(plan, message))]
+        if short_approve:
+            steps += [("session_state", lambda: session_state(plan, message, session_key, socle_rules))]
+        else:
+            steps += [("board", lambda: board(plan)), ("session_state", lambda: session_state(plan, message, session_key, socle_rules)),
+                      ("subject", lambda: subject(plan, message=message)),
+                      ("graph_dossiers", settled(lambda: graph_dossiers(plan, message)))]
+    elif not short_approve and ("memory" in plan.capabilities or CROSS_CUTTING_RX.search(message)):
+        steps += [("graph_dossiers", settled(lambda: graph_dossiers(plan, message)))]
+    steps += [("tasks", lambda: tasks(plan, session_key=session_key))]
+    if not short_approve:
+        steps += [("experience", lambda: experience(plan, message))]
     mem_partial: dict = {}
-    if _gets_memory(plan):
+    if not short_approve and _gets_memory(plan):
         steps.append(("memory", lambda: memory(plan, message, session_key, partial=mem_partial)))
-    if plan.level != "L0":
+    if not short_approve and plan.level != "L0":
         steps.append(("recent", lambda: recent(session_key, native_history)))
-    if not _gets_memory(plan):
+    if not short_approve and not _gets_memory(plan):
         steps.append(("records", lambda: records(plan, message)))
 
     early = prefetch.taken(plan, message, session_key) if prefetch is not None else {}

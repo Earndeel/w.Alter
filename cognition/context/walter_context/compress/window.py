@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import cards
 from ..config import DEFAULT_PATH, Config, load
 from .layers import RECORD_HEADER, _brief_entry, _results, dialogue
 from .wire import Message, strip_injected, text_of, tokens
@@ -195,17 +196,20 @@ def kernel_note(kernel: list[dict] | None, limit: int = 40) -> str:
 def decide(messages: list[Message], *, model: str = "", budget_tokens: int = 0, measured_tokens: int = 0,
            now_ms: int = 0, plan: dict | None = None, live_turn: int | None = None, checkpoint_tokens: int = 0,
            force: bool = False, cfg: Config | None = None, rel: dict | None = None,
-           kernel: list[dict] | None = None) -> dict:
+           kernel: list[dict] | None = None, poste: str | None = None, route: str | None = None,
+           route_poste: str | None = None) -> dict:
     """The window decision for one boundary. `messages` are the session's original conversation messages in order,
     each annotated by the host: `turn`, `at` (ms), `src` (source kind), `visible` (still verbatim on the surface),
     `tok` (the host's own token count when visible), and `thread` on a context pack. `cut` is the index of the first
-    message that stays verbatim; `content` replaces everything before it (previous record included)."""
+    message that stays verbatim; `content` replaces everything before it (previous record included).
+    `poste` = the tier about to serve, `route`/`route_poste` = the route and tier of the last answer: the model's own
+    cache rules come from the Router's card (cards.py); without them, the profiles of the config."""
     cfg = cfg or load()
     rel = rel or settings()
-    profile = cfg.profile(model)
+    profile, card, same = cards.profile_for(cfg, model, poste, route, route_poste)
     budget = min(profile.effective_budget, budget_tokens) if budget_tokens > 0 else profile.effective_budget
     base = {"version": 1, "engine": "walter-context", "mode": "window", "needed": False, "cut": None,
-            "content": None, "budget_tokens": budget, "measured_tokens": measured_tokens}
+            "content": None, "budget_tokens": budget, "measured_tokens": measured_tokens, "card": card}
     turns = turns_of(messages)
     live = [t for t in turns if live_turn is not None and t.number == live_turn]
     done = [t for t in turns if live_turn is None or t.number != live_turn]
@@ -220,7 +224,7 @@ def decide(messages: list[Message], *, model: str = "", budget_tokens: int = 0, 
         return {**base, "reason": "irregular_surface"}
     over = measured_tokens >= budget if measured_tokens else False
     last_call = max((int(m.get("at") or 0) for m in messages if m.get("role") == "assistant"), default=0)
-    warm = bool(now_ms and last_call and now_ms - last_call < profile.cache_ttl_s * 1000)
+    warm = bool(same and now_ms and last_call and now_ms - last_call < profile.cache_ttl_s * 1000)
     # warm (28/11): the last turn is already in the provider cache, keeping it costs little and loses nothing
     verbatim = rel.get("verbatim_warm_budget_tokens", rel["verbatim_budget_tokens"]) if warm else \
         rel["verbatim_budget_tokens"]

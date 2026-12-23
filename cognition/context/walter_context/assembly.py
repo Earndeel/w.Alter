@@ -44,7 +44,8 @@ UNSETTLED = ("Préparation de ce message : des lectures du message ne concordent
 LATE_NAMES = {"memory": "la mémoire", "session_state": "l'état de travail du fil", "subject": "la synthèse du sujet",
               "board": "le tableau des sujets", "tasks": "la liste des objectifs", "experience": "l'expérience d'exécution",
               "records": "le registre des décisions", "recent": "les derniers échanges", "tool_cards": "les fiches d'outils",
-              "capabilities": "la carte des modules", "people": "les entités du message"}
+              "capabilities": "la carte des modules", "people": "les entités du message",
+              "graph_dossiers": "les dossiers vivants et le graphe"}
 NEVER_CUT = {"now", "position"}     # position (18/11): asked only when the answer depends on it
 SHRUNK = "\n(… coupé : budget du contexte de ce message)"
 

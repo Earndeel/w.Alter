@@ -189,7 +189,8 @@ STATE_DEFAULTS = {"decision_state": False,        # preflight facts + plan summa
 MEDIA_DEFAULTS = {"enabled": True,                # images / voice notes of a message read by the decision model itself
                   "audio": True,                  # … voice notes too (beside their transcript)
                   "image_max_bytes": 3_000_000, "audio_max_bytes": 2_000_000,   # Liquid's body limit is 4.5 MB
-                  "roots": ["@instance/state/core/telegram", "@instance/state/context/bench"]}
+                  "roots": ["@instance/state/core/telegram", "@instance/state/core/engine/native/web/uploads",
+                            "@instance/state/context/bench"]}
 
 
 def _optional(name: str, defaults: dict, path: str | Path | None) -> dict:

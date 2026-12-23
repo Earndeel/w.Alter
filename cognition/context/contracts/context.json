@@ -29,15 +29,16 @@
     "Python walter_context.capabilities.TurnNotes",
     "JSON bridge op=capability for trusted module notes",
     "CLI walter-context capability all [--write] (Modules W.Alter layer from walter present notes)",
-    "HTTP 127.0.0.1:8897 preflight (POST /preflight[?shadow=1], GET /health; CLI walter-context-preflight goes through it)",
+    "HTTP 127.0.0.1:8897 preflight (Bearer auth via @instance/bootstrap/context-preflight.token or WALTER_CONTEXT_TOKEN; POST /preflight[?shadow=1|?inject=1], GET /v1/state, POST /v1/state/event, POST /v1/reassess, POST /v1/window, POST /v1/live-observe; GET /health unauthenticated; CLI walter-context-preflight authenticates automatically)",
     "Python walter_context.retrieval.gather and walter_context.assembly.pack",
     "Python walter_context.child.build; CLI walter-context-child (ChildContextSpec v1 JSON)",
     "POST /preflight?inject=1 -> plan/text/pack/degraded/error (degraded = decision failed, prudent L3 plan, SOCLE A2; pack.cuts = blocks cut to the level budget); POST /preflight?shadow=1 -> private instance record without injection",
+    "POST /v1/window and POST /v1/live-observe -> in-process HTTP compaction/observation endpoints matching walter_context.bridge ops `window` and `live_observe` (Bearer auth)",
     "CLI walter-context-entrance (Claude Code PostToolUse event on stdin; --report) — large tool outputs on their way in, shadow",
-    "In-process walter.context.window: globalThis[Symbol.for('walter.context.window')](agent, {plan}, signal) published by the DSH port -> window decision report {applied, reason, warm, turns, tokens, measured_tokens} (SOCLE A1; the kernel isolates its compaction service, the engine's intake plugin calls this entry at each owner turn)"
+    "In-process walter.context.window (rollback DSH port only): globalThis[Symbol.for('walter.context.window')](agent, {plan}, signal)"
   ],
   "bindings": {
-    "walter": "Walter Engine natif (walter-engine, 17/11/2026): per-message context in the engine's intake (core/engine/walter_engine/engine.py _intake) calling POST /preflight?inject=1 with the run, the previous exchange and the session key; window decided per turn through the walter-context bridge (op `window`, applied as a `compaction/window` journal event, originals kept); the legacy Memory block only when the preflight fails or times out, said to the model and on the bus (context.degraded)",
+    "walter": "Walter Engine natif (walter-engine, 17/11/2026): per-message context in the engine's intake (core/engine/walter_engine/engine.py _intake) calling POST /preflight?inject=1 with Bearer auth (@instance/bootstrap/context-preflight.token / WALTER_CONTEXT_TOKEN), the run, the previous exchange and the session key; living state via /v1/state, /v1/state/event, /v1/reassess; window and live observation via HTTP POST /v1/window and POST /v1/live-observe (with walter_context.bridge subprocess fallback, applied as a `compaction/window` journal event, originals kept); the legacy Memory block only when the preflight fails or times out, said to the model and on the bus (context.degraded)",
     "dsh": "ROLLBACK ONLY since 2026-11-17 (dsh-web stopped, DSH uninstalled and archived on 2026-11-18). Walter Engine (dsh-web): public checkpoint adapter selected by composition; per-message context through the engine's native intake plugin (core/engine/plugins/intake, mode native, inject pack by default) calling POST /preflight?inject=1; the legacy Memory block only when the preflight fails or times out (verified 2026-11-11 in /opt/dsh/home/cordis.patch.yml)",
     "codex": "Native compaction; additive module notes and hook preflight",
     "claude-code": "Native compaction; additive module notes and hook preflight; entrance reduction of large tool outputs in SHADOW (hook PostToolUse, records numbers only)",
@@ -58,6 +59,11 @@
     "walter-context-preflight"
   ],
   "service_code": {
+    "walter-context-preflight": {
+      "code_roots": [
+        "walter_context"
+      ]
+    },
     "dsh-web": {
       "code_roots": [
         "ports/dsh"
@@ -122,10 +128,34 @@
       {
         "id": "preflight",
         "transport": "http",
-        "interface": "POST /preflight[?shadow=1|?inject=1]",
+        "interface": "POST /preflight[?shadow=1|?inject=1] (Bearer auth)",
         "access": "write",
         "timeout_seconds": 60,
-        "timeout_status": "target"
+        "timeout_status": "implemented"
+      },
+      {
+        "id": "working-state",
+        "transport": "http",
+        "interface": "GET /v1/state, POST /v1/state/event, POST /v1/reassess (Bearer auth)",
+        "access": "write",
+        "timeout_seconds": 10,
+        "timeout_status": "implemented"
+      },
+      {
+        "id": "window",
+        "transport": "http",
+        "interface": "POST /v1/window (Bearer auth; bridge op=window parity)",
+        "access": "read",
+        "timeout_seconds": 30,
+        "timeout_status": "implemented"
+      },
+      {
+        "id": "live-observe",
+        "transport": "http",
+        "interface": "POST /v1/live-observe (Bearer auth; bridge op=live_observe parity)",
+        "access": "read",
+        "timeout_seconds": 30,
+        "timeout_status": "implemented"
       },
       {
         "id": "child",
@@ -228,7 +258,19 @@
       "interfaces": [
         {
           "transport": "http",
-          "interface": "127.0.0.1:8897/preflight"
+          "interface": "127.0.0.1:8897/preflight (Bearer auth)"
+        },
+        {
+          "transport": "http",
+          "interface": "127.0.0.1:8897/v1/state, /v1/state/event, /v1/reassess (Bearer auth)"
+        },
+        {
+          "transport": "http",
+          "interface": "127.0.0.1:8897/v1/window, /v1/live-observe (Bearer auth)"
+        },
+        {
+          "transport": "http",
+          "interface": "127.0.0.1:8897/health (unauthenticated)"
         }
       ],
       "vision_target": "cognition/context/preflight"

@@ -40,6 +40,8 @@ def dispatch(request: dict) -> dict:
                              live_turn=int(live) if live is not None else None,
                              checkpoint_tokens=int(request.get("checkpoint_tokens") or 0),
                              force=bool(request.get("force")),
+                             poste=request.get("poste"), route=request.get("route"),
+                             route_poste=request.get("route_poste"),
                              kernel=[x for x in (request.get("kernel") or []) if isinstance(x, dict)][:60])
     if op == "live_observe":
         from .compress import live
@@ -47,7 +49,8 @@ def dispatch(request: dict) -> dict:
                             max_steps=int(request.get("max_steps") or 0),
                             prefix_tokens=int(request.get("prefix_tokens") or 0),
                             ratio=float(request.get("ratio") or 0.25),
-                            idle_s=float(request["idle_s"]) if request.get("idle_s") is not None else None)
+                            idle_s=float(request["idle_s"]) if request.get("idle_s") is not None else None,
+                            route=request.get("route"))
     if op == "plan":
         return checkpoint.plan(messages, model=str(request.get("model") or ""),
                                measured_tokens=int(request.get("measured_tokens") or 0),

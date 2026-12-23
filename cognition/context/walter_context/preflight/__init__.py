@@ -127,6 +127,7 @@ class Exchange:
     # still overrides; `quote` = the passage he selected in it, when the door has one
     explicit: bool = False
     quote: str | None = None
+    model_level: str | None = None   # 2026-12-10: the tier that exchange ran at (a short reply carries it on)
 
 
 def recent(prev: "Exchange | None", window_s: float) -> bool:
@@ -156,6 +157,30 @@ def _words(text: str) -> list[str]:
     return [w for w in WORD.findall((text or "").lower()) if w not in STOP]
 
 
+# The owner names a tier himself (2026-12-10, « passe en L3 » was judged an everyday L1 request): read without a model,
+# so even a three-word message pins it. « auto » / « normal » unpins. Relative wishes (« un meilleur modèle ») are the
+# decision's `tier_asked` signal.
+TIER_NAMED = re.compile(r"(?:^\s*|\b(?:en|au|sur|passe|passes|passez|mets|met|mettez|utilise|utilisez|bascule|prends|prenez|"
+                        r"switch|go)\s+(?:le\s+|en\s+|au\s+|on\s+)?)(?:L|niveau\s*|level\s*)([123])(?![\w/.-])", re.I)
+TIER_AUTO = re.compile(r"\b(?:repasse|reviens|retourne|remets?)\b.{0,25}\b(?:auto(?:matique)?|normal|par défaut)\b", re.I)
+
+
+def named_tier(text: str) -> str | None:
+    """The tier the owner names in his own words: "L1"/"L2"/"L3", "auto" (unpin) or None."""
+    t = text or ""
+    if TIER_AUTO.search(t):
+        return "auto"
+    found = {m.group(1) for m in TIER_NAMED.finditer(t)}
+    return f"L{max(found)}" if found else None
+
+
+def asked_tier(choice: str | None, current: str | None) -> str | None:
+    """The decision's `tier_asked` answer → the tier to pin (or "auto"), given the tier the conversation runs at."""
+    rank = MODEL_LEVELS.index(current) if current in MODEL_LEVELS else 0
+    return {"highest": "L3", "higher": MODEL_LEVELS[min(max(rank + 1, 1), len(MODEL_LEVELS) - 1)],
+            "normal": "auto"}.get(choice or "")
+
+
 def fast_path(req: Request) -> ContextPlan | None:
     text = (req.message or "").strip()
     prev = req.previous
@@ -163,8 +188,19 @@ def fast_path(req: Request) -> ContextPlan | None:
     words = _words(text)
     if prev and waiting and recent(prev, REPLY_WINDOW_S) and (
             len(words) <= 3 or (SHORT.match(text) and len(words) <= 5)):
-        return ContextPlan(turn_id=req.turn_id, thread=ThreadChoice(id=waiting), level="L1",
-                           act="approve" if APPROVE.match(text) else "continue", fast_path="short_reply")
+        # a « oui » / « ok » carries on the work of the exchange it answers, at that exchange's tier (2026-12-10:
+        # a « oui » that launched a 60-credit render ran at L1); a tier he names in it wins
+        named = named_tier(text)
+        approve = bool(APPROVE.match(text))
+        # only an agreement carries the previous tier on (« oui », « vas-y »); a short question of its own stays L1
+        carried = prev.model_level if approve and prev.model_level in MODEL_LEVELS else None
+        tier = named if named in MODEL_LEVELS else (carried or "L1")
+        plan = ContextPlan(turn_id=req.turn_id, thread=ThreadChoice(id=waiting), level="L1",
+                           act="approve" if approve else "continue", fast_path="short_reply",
+                           model_profile=ModelProfile(task="general", level=tier))
+        plan.decision = {"tier_by": "named" if named else ("inherited" if carried else "rule"),
+                         **({"tier_asked": named} if named else {})}
+        return plan
     if TRIVIAL.match(text):
         from .trivial import answer, owner_tz
         return ContextPlan(turn_id=req.turn_id, thread=ThreadChoice(id=None, new=True), act="new", level="L0",
@@ -317,11 +353,23 @@ def questions(req: Request) -> tuple[dict, dict]:
                     "instructions": "Which kind of stored knowledge about the owner matters most here?" + NOTE},
          "horizon": {"type": "choice", "criteria": HORIZON_CRITERIA,
                      "instructions": "Over which time span does that knowledge matter?" + NOTE},
-         "model_level": {"type": "choice", "criteria": {
-             "L1": "everyday: short answer, quick fact, small edit",
-             "L2": "harder: multi-step analysis, comparison, careful writing, planning",
-             "L3": "hardest or high stakes: deep synthesis, complex reasoning, important decision"},
-             "instructions": "How demanding is the work this message asks for?" + NOTE}}
+         "model_level": {"type": "choice", "criteria": {     # same as router manifest « tier » (2026-12-23, Router lot 4)
+             "L1": ("everyday: a quick answer, fact or look-up, what is already known about someone or something; a short"
+                    " message, a small edit of a text, one simple action; a mere question or remark about what was just "
+                    "done"),
+             "L2": ("harder: analysing a conversation, a file or data; research among several options to find the best or"
+                    " cheapest; careful or persuasive writing, a reply to adapt to someone, several proposals or drafts; "
+                    "planning; diagnosing what went wrong; or a job carried out in several steps with tools — changing, "
+                    "adding or repairing something on a website, a shop, an app or a machine (find it, change it, publish"
+                    " it, check it) even asked in a few words, installing or building software, creating an account, "
+                    "signing up, booking or filling in a form online, producing a file, an image or a video, integrating or "
+                    "building what a joined file or screenshot shows"),
+             "L3": ("hardest or high stakes: deep synthesis, complex reasoning, an important decision, a large or risky "
+                    "change to a system; or a tier or model the owner names as the strongest")},
+             "instructions": ("How demanding is the whole job this message sets in motion — the reasoning AND the steps needed to "
+                              "carry it out (what must be found, done, published and checked), not how short or casual the message "
+                              "is, nor the length of the reply? The go-ahead or the missing details for a job are as demanding as "
+                              "that job; a mere question asked in the middle of a job is not." + NOTE)}}
     if ids:
         q["thread"] = {"type": "choice", "criteria": {**_thread_options(req), "new": "opens a subject none of these covers"},
             "instructions": ("The owner talks to their assistant in one continuous stream and switches subjects freely. "
@@ -349,7 +397,8 @@ def questions(req: Request) -> tuple[dict, dict]:
 SIGNALS = SETTINGS["signals"]          # "registry" (composed) | "questions" (set 2, rollback)
 LEGACY_IDS = {"context.act": "act", "context.thread": "thread", "context.plan": "plan",
               "context.extensive": "extensive", "context.domain": "domain", "context.horizon": "horizon",
-              "router.tier": "model_level", "memory.work": "work", "memory.resume": "resume"}
+              "router.tier": "model_level", "router.tier_asked": "tier_asked", "memory.work": "work",
+              "memory.resume": "resume"}
 FOUND_MIN = 0.5                        # an observation the model reads with less certainty is left out
 # Readings apart (17/11, measured): the readings (layer `observation`: dates, people) run on the extraction route,
 # slower than the judgements (2-part decision p50 / p95 0.79 / 1.31 s against 0.66 / 0.85 s for the judgements
@@ -882,7 +931,7 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
     t0 = time.perf_counter()
     plan = fast_path(req)
     if plan is not None:
-        plan.decision = {"ms": round((time.perf_counter() - t0) * 1000, 1)}
+        plan.decision = {**plan.decision, "ms": round((time.perf_counter() - t0) * 1000, 1)}
         return plan.validate()
     if req.privacy_class == "local_only":
         # a decision model is a cloud call: local_only messages get the safe default, nothing leaves the VM
@@ -978,6 +1027,17 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
     if "audio" in kinds:
         seen_media["audio"] = True
     tier = pick("model_level") if pick("model_level") in MODEL_LEVELS else "L1"
+    judged = tier
+    # the tier the owner asks for himself (2026-12-10): his named tier first, else the decision's reading of his words
+    current = req.previous.model_level if req.previous else None
+    tier_named = named_tier(req.message)
+    tier_asked = tier_named or asked_tier(pick("tier_asked"), current)
+    tier_by = "named" if tier_named else ("asked" if tier_asked else "decision")
+    if tier_asked in MODEL_LEVELS:
+        tier = tier_asked if tier_named else max(tier, tier_asked, key=MODEL_LEVELS.index)
+    elif tier_asked is None and pick("act") == "approve" and current in MODEL_LEVELS and \
+            MODEL_LEVELS.index(current) > MODEL_LEVELS.index(tier):
+        tier, tier_by = current, "inherited"     # an agreement carries on the work it approves, at its tier
     work = round(float(a["work"]["noul"]), 2) if isinstance((a.get("work") or {}).get("noul"), (int, float)) else None
     ext = (a.get("extensive") or {}).get("noul")
     extensive = round(float(ext), 2) if isinstance(ext, (int, float)) else None
@@ -991,6 +1051,7 @@ def run(req: Request, *, purpose: str = "walter-context preflight", within: floa
                   **({"signals": traced} if traced else {}),
                   **({"parts": [p.get("model") for p in res["parts"]]} if len(res.get("parts") or ()) > 1 else {}),
                   **({"work": work} if work is not None else {}), "effort": effort(tier, work, extensive),
+                  "tier_by": tier_by, "tier_judged": judged, **({"tier_asked": tier_asked} if tier_asked else {}),
                   **({"extensive": extensive} if extensive is not None else {}),
                   **({"resume": resume} if resume is not None else {}),
                   **({"samples": res["samples"]} if res.get("samples") else {}),

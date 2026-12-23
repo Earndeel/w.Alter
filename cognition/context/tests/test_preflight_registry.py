@@ -217,9 +217,11 @@ def test_the_plan_follows_the_decision_resolver_and_carries_its_trace(registry, 
     assert p.decision["anchors"] == ["Orme"]
 
 
-def test_an_unsettled_conflict_is_said_to_the_model_in_the_modules_own_words():
+def test_an_unsettled_conflict_is_said_to_the_model_in_the_modules_own_words(registry):
     from walter_context.assembly import Pack
     from walter_context.preflight import resolution_brief
+    _, signals = registry
+    _answers(signals)
     rb = resolution_brief({"resolution": {"signals": {}, "changed": {}, "conflicts": [
         {"relation": "context.new_subject_new_thread", "settled": None, "use": "un sujet neuf et un fil existant"}],
         "uncertain_relations": [], "uncertain": [], "missing": [], "set_aside": []}})

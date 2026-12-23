@@ -211,17 +211,17 @@ def test_memory_refresher_is_used_in_the_background_only_with_the_switch(tmp_pat
 # ── HTTP contract on the preflight service ───────────────────────────────────────────────────────────────────────
 @pytest.fixture
 def http(tmp_path, monkeypatch):
-    from http.server import ThreadingHTTPServer
     from walter_context.preflight import service
     m = S.Manager(S.Store(tmp_path / "w"), dict(CFG))
     monkeypatch.setattr(S, "_MANAGER", [m])
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    tok = "test-state-token"
+    srv = service.PreflightHTTPServer(("127.0.0.1", 0), service.Handler, auth_token=tok)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
 
     def call(method, path, body=None):
         req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None, method=method,
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, json.loads(r.read() or b"null")
@@ -229,6 +229,7 @@ def http(tmp_path, monkeypatch):
             return e.code, json.loads(e.read() or b"null")
     yield call
     srv.shutdown()
+    srv.server_close()
 
 
 def test_http_event_then_state(http):

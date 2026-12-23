@@ -19,6 +19,7 @@ import re
 import tomllib
 from pathlib import Path
 
+from .. import cards
 from ..config import DEFAULT_PATH, Config, load
 from .digest import result as digest_result
 
@@ -56,7 +57,8 @@ def _marks(text: str, limit: int = 300) -> set[str]:
 
 
 def observe(messages: list[dict], *, model: str = "", step: int = 0, max_steps: int = 0, prefix_tokens: int = 0,
-            ratio: float = 0.25, idle_s: float | None = None, cfg: Config | None = None, live: dict | None = None) -> dict:
+            ratio: float = 0.25, idle_s: float | None = None, cfg: Config | None = None, live: dict | None = None,
+            route: str | None = None) -> dict:
     """`messages` = the live turn as the next call sends it (OpenAI shape, from the owner's request on);
     `prefix_tokens` = what precedes it (system, record, earlier turns); `ratio` = the host's tokens per character;
     `idle_s` = seconds since the previous model call ended (past the profile's cache TTL the cache is cold: the next
@@ -68,7 +70,7 @@ def observe(messages: list[dict], *, model: str = "", step: int = 0, max_steps: 
         return {**base, "skipped": "off"}
     if step < live["from_step"]:
         return {**base, "skipped": "early"}
-    p = cfg.profile(model)
+    p, base["card"], _ = cards.profile_for(cfg, model, route=route)      # inside a turn: the route that just answered
     tok = lambda chars: int(chars * ratio)                                              # noqa: E731
     names, steps_at, calls = {}, [], []
     n_step = 0

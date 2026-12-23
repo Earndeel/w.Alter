@@ -156,20 +156,22 @@ def test_interrupted_with_open_work_asks_resume_and_decision_failure_is_said(mgr
 
 def test_http_reassess(tmp_path, monkeypatch):
     import json, threading, urllib.request
-    from http.server import ThreadingHTTPServer
     from walter_context.preflight import service
     m = S.Manager(S.Store(tmp_path / "w"), dict(CFG))
     monkeypatch.setattr(S, "_MANAGER", [m])
     monkeypatch.setattr(reassess, "_default_decide", Decider())
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+    tok = "test-reassess-token"
+    srv = service.PreflightHTTPServer(("127.0.0.1", 0), service.Handler, auth_token=tok)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/v1/reassess", method="POST",
+                                     headers={"Authorization": f"Bearer {tok}"},
                                      data=json.dumps({"session_id": "h", "run_id": "r", "trigger": {"kind": "info.arrived", "text": "Le client a répondu"}}).encode())
         out = json.loads(urllib.request.urlopen(req, timeout=10).read())
         assert out["asked"] is True and out["decisions"]["plan"] == "thread_and_memory"
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 # ── the preflight wiring ─────────────────────────────────────────────────────────────────────────────────────────
