@@ -153,6 +153,8 @@ def _pick(pieces: list[Piece], choice: Choice, message: str, names) -> tuple[lis
     near.sort(key=lambda p: (-p.score, p.source))
     first = [p for p in near if p.kind == "property" and p.hit]
     rest = [p for p in near if p not in first]
+    if choice.size == "ligne" and first:              # a recorded value answers it (birth, address): nothing to order
+        return first + [p for p in rest if p.hit], held
     got = _order(_said(message, choice), rest[:RERANK_MAX]) if len(rest) >= RERANK_MIN else {}
     if not got:
         return first + [p for p in rest if p.hit or p.near >= CLOSE], held

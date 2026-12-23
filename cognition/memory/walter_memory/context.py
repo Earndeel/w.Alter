@@ -1098,6 +1098,10 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
             state_fut = pool.submit(lambda: relation.state(state_key, max_privacy=mp))
         else:
             state_fut = pool.submit(lambda: projection.project(state_key, max_privacy=max_privacy))
+    from . import persona
+    # what a question opens of a person is ordered by a model call: started with the searches, not after them
+    cards = {eid: pool.submit(_drawer_lines, eid, query) for eid in people_in(query)[:3]} \
+        if b["people"] > 0 and persona.enabled() and not (state_key or "").startswith("person:") else {}
     pool.shutdown(wait=False)
     fut = {k: _Section(rank, k) for k in want}
     user_md = _owner_profile() if include_profile and b["profile"] > 0 else None
@@ -1235,9 +1239,9 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         # Granular LOD: focused factual property questions get prioritized properties + tighter understanding slice;
         # open questions about a person keep full understanding depth (3x section budget).
         deep = int(b["people"] * (1.2 if targeted_props else 3.0) / max(1, len(who)))
-        from . import persona
         by_drawers = persona.enabled()
-        lines = [l for eid in who for l in _drawer_lines(eid, query, card=eid != in_state)] if by_drawers else \
+        lines = [l for eid in who for l in (cards[eid].result() if eid in cards else _drawer_lines(eid, query, card=eid != in_state))] \
+            if by_drawers else \
             [l for eid in who for l in ((_card_lines(eid, query=query) if eid != in_state
                                              else _thread_lines(social.person_card(eid, "cloud_allowed")["conversations"]))
                                             + _understanding_lines(eid, query, deep))]

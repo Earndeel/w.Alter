@@ -122,3 +122,16 @@ def test_a_person_only_probably_right_shows_nothing_sensitive(known):
 def test_sizes(known):
     for q, top in (("Karim a quel âge", 120), ("Karim fume encore ?", 350), ("dis moi tout ce que tu sais sur Karim", 900)):
         assert ask(known[0], q)[1]["tokens"] <= top
+
+
+def test_a_recorded_value_answers_without_asking_a_model(monkeypatch):
+    who = person("Zoé")
+    ids = [str(fact(who, who, f"Zoé aime la randonnée numéro {i}")) for i in range(30)]
+    search.reindex_derived(ids)
+    monkeypatch.setattr(persona, "_order", lambda *a: pytest.fail("the birth date is recorded"))
+    props = {"birthday": [{"value": "1999-01-21", "sources": [], "status": "current"}]}
+    monkeypatch.setattr(persona, "_props", lambda *a, **k: [persona.Piece("né le 21 janvier 1999", "- naissance : 21 janvier 1999",
+                        "property:birthday", "naissance", drawer="identite.naissance", kind="property")])
+    with connection() as c:
+        r = persona.serve(c, who, "Zoé a quel âge ?", drawers.for_question("Zoé a quel âge ?", names=["Zoé"]), name="Zoé", props=props)
+    assert "21 janvier 1999" in r["lines"][0]
