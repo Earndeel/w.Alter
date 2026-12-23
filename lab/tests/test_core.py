@@ -9,10 +9,22 @@ def r(variant, ok, calls):
     return {"variant": variant, "ok": ok, "metrics": {"model_calls": calls}}
 
 
-def test_summary_counts_failures_and_ignores_their_metrics():
+def test_summary_counts_failures_and_includes_recorded_metrics():
     s = core.summarise([r("base", True, 6), r("base", False, 40), r("new", True, 4), r("new", True, 5)], EXP["metrics"])
     assert s["base"] == {"n": 2, "ok_rate": 0.5, "median model_calls": 23}
     assert s["new"] == {"n": 2, "ok_rate": 1.0, "median model_calls": 4.5}
+
+
+def test_decision_supports_numeric_thresholds_and_rejects_invalid_rhs():
+    import pytest
+    exp_num = {**EXP, "decision": {"prefer": "new", "if": ["ok_rate >= 0.95", "median model_calls <= 5"]}}
+    ok = core.decide(exp_num, {"base": {"ok_rate": 0.5, "median model_calls": 6}, "new": {"ok_rate": 0.96, "median model_calls": 4.5}})
+    assert ok["proposal"] == "adopter new" and ok["checks"][0]["holds"] is True
+    fail = core.decide(exp_num, {"base": {"ok_rate": 0.5, "median model_calls": 6}, "new": {"ok_rate": 0.90, "median model_calls": 4.5}})
+    assert fail["proposal"].startswith("ne rien changer") and fail["checks"][0]["holds"] is False
+    bad = {**EXP, "decision": {"prefer": "new", "if": ["ok_rate >= bogus"]}}
+    with pytest.raises(ValueError):
+        core.decide(bad, {"base": {"ok_rate": 1.0}, "new": {"ok_rate": 1.0}})
 
 
 def test_decision_proposes_the_candidate_only_when_every_condition_holds():

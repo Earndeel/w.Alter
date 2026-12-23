@@ -115,15 +115,30 @@ def profile() -> str:
 
 def bubble(argv: list[str], *, timeout: int, env: dict | None = None, stdin: str | None = None,
            unit: str | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
-    """argv run as a transient systemd unit: read-only system, writable state folder only (see module doc)."""
+    """argv run as a transient systemd unit: read-only system, writable state folder only, host secrets inaccessible."""
+    inst = INSTANCE
     props = ["ProtectSystem=strict", "ProtectHome=read-only", f"ReadWritePaths={STATE}", "PrivateTmp=yes",
              "NoNewPrivileges=yes", "RestrictSUIDSGID=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
              "ProtectControlGroups=yes", "ProtectClock=yes", "MemoryMax=6G", "TasksMax=512", "CPUQuota=300%",
              f"RuntimeMaxSec={timeout}", f"EnvironmentFile={TOKEN_FILE}",
-             # ways out of the bubble for a root process: Docker, SSH keys (the Mac), the system bus (systemctl)
+             # ways out of the bubble & host secrets: Docker, SSH, D-Bus, Postgres/Git/Vault/Instance bootstrap secrets
              "InaccessiblePaths=-/run/docker.sock", "InaccessiblePaths=-/var/run/docker.sock",
              "InaccessiblePaths=-/run/containerd", f"InaccessiblePaths=-{HOME / '.ssh'}",
+             f"InaccessiblePaths=-{HOME / '.pgpass'}", f"InaccessiblePaths=-{HOME / '.git-credentials'}",
+             f"InaccessiblePaths=-{HOME / '.env'}", f"InaccessiblePaths=-{HOME / '.hermes'}",
+             "InaccessiblePaths=-/etc/walter", "InaccessiblePaths=-/services/postgres",
+             "InaccessiblePaths=-/dev/shm/walter-secret",
+             f"InaccessiblePaths=-{inst / 'bootstrap'}", f"InaccessiblePaths=-{inst / 'accounts'}",
              "InaccessiblePaths=-/run/dbus/system_bus_socket", "InaccessiblePaths=-/run/systemd/private"]
+    if os.environ.get("WALTER_UNHARNESSED_ALLOW_ROOT") != "1":
+        # Run untrusted LLM-generated Python as unprivileged walter-sandbox user (never root by default)
+        import pwd
+        try:
+            pwd.getpwnam("walter-sandbox")
+            props.insert(0, "User=walter-sandbox")
+            props.insert(1, "Group=walter-sandbox")
+        except KeyError:
+            props.insert(0, "DynamicUser=yes")
     envs = {"HOME": str(HOME), "PATH": PATH, "LANG": "C.UTF-8", "UNHARNESSED_CODING_AGENT_DIR": str(AGENT),
             "UNHARNESSED_PACKAGE_DIR": str(PKG), "UNHARNESSED_KERNEL_VENV": str(CACHE / "kernel-venv"),
             "UV_CACHE_DIR": str(CACHE / "uv"),

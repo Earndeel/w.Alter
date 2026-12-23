@@ -102,16 +102,28 @@ def summarise(results: list[dict], metrics: list[str]) -> dict:
 
 
 def decide(exp: dict, summary: dict) -> dict:
-    """The rule written before the runs, evaluated mechanically: `<stat> <op> baseline`."""
+    """The rule written before the runs, evaluated mechanically: `<stat> <op> (baseline | <number>)`."""
     rule = exp.get("decision") or {}
     variants = list(exp["variants"])
     base, cand = variants[0], rule.get("prefer") or (variants[1] if len(variants) > 1 else variants[0])
+    ops = {"<=": lambda x, y: x <= y, ">=": lambda x, y: x >= y, "<": lambda x, y: x < y, ">": lambda x, y: x > y}
     checks = []
     for cond in rule.get("if") or []:
-        stat, op, _ = cond.rsplit(" ", 2)
-        a, b = summary.get(cand, {}).get(stat), summary.get(base, {}).get(stat)
-        ok = a is not None and b is not None and {"<=": a <= b, ">=": a >= b, "<": a < b, ">": a > b}[op]
-        checks.append({"condition": cond, cand: a, base: b, "holds": ok})
+        stat, op, rhs = cond.rsplit(" ", 2)
+        if op not in ops:
+            raise ValueError(f"unsupported operator {op!r} in decision condition {cond!r}")
+        a = summary.get(cand, {}).get(stat)
+        if rhs == "baseline":
+            b = summary.get(base, {}).get(stat)
+            rhs_key = base
+        else:
+            try:
+                b = float(rhs)
+            except ValueError as exc:
+                raise ValueError(f"decision RHS must be 'baseline' or a number, got {rhs!r} in {cond!r}") from exc
+            rhs_key = "threshold"
+        ok = a is not None and b is not None and ops[op](a, b)
+        checks.append({"condition": cond, cand: a, rhs_key: b, "holds": ok})
     holds = bool(checks) and all(c["holds"] for c in checks)
     return {"baseline": base, "candidate": cand, "checks": checks,
             "proposal": f"adopter {cand}" if holds and cand != base else f"ne rien changer (garder {base})",
@@ -131,10 +143,11 @@ def run(name: str, repeats: int | None = None, *, requested_by: str | None = Non
                 "order": "interleaved",
                 "experiment_sha256": hashlib.sha256(json.dumps(exp, sort_keys=True, default=str).encode()).hexdigest(),
                 "implementation_sha256": hashlib.sha256(b"".join(
-                    p.name.encode() + b"\\0" + p.read_bytes() for p in sorted((MODULE / "walter_lab").glob("*.py")))).hexdigest()}
+                    p.name.encode() + b"\0" + p.read_bytes() for p in sorted((MODULE / "walter_lab").glob("*.py")))).hexdigest()}
     n = int(repeats or exp.get("repeats") or 3)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out_dir = instance_root() / "state" / "lab" / exp["name"]
+    safe_name = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(exp["name"])).strip(".") or "experiment"
+    out_dir = instance_root() / "state" / "lab" / safe_name
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{stamp}.json"
     results = []
