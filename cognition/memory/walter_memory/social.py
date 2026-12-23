@@ -204,7 +204,9 @@ def conversations(conn, entity_id: str, allowed: list[str], limit: int = 8) -> l
     source, thread_id, network, single/group, message count, first/last exchange, last message from each side.
     Counts skip retracted events (duplicates, corrections)."""
     rows = conn.execute("""
-        with mine as (select distinct e.source, e.thread_id from core.events e
+        with gone as materialized (select r.payload->>'target_event_id' id from core.events r where r.event_type = 'event.retracted'
+                                     and r.payload->>'target_event_id' is not null),
+             mine as (select distinct e.source, e.thread_id from core.events e
                       join core.identity_links l on l.identity_id = e.actor_identity_id
                       where l.entity_id = %(e)s and l.status = 'confirmed' and e.thread_id is not null
                         and e.event_type in ('message.received', 'message.sent', 'email.received', 'email.sent'))
@@ -216,8 +218,7 @@ def conversations(conn, entity_id: str, allowed: list[str], limit: int = 8) -> l
         from mine m join core.events e on e.source = m.source and e.thread_id = m.thread_id
         where e.event_type in ('message.received', 'message.sent', 'email.received', 'email.sent')
           and e.privacy_class = any(%(a)s)
-          and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
-                          and r.payload->>'target_event_id' = e.event_id::text)
+          and not exists (select 1 from gone where gone.id = e.event_id::text)   -- read once: a probe per message and month = 7.5 M reads
         group by 1, 2
         order by max(e.payload->'chat'->>'type') = 'single' desc nulls last, max(e.occurred_at) desc limit %(n)s""",
                         {"e": entity_id, "a": allowed, "n": limit}).fetchall()
