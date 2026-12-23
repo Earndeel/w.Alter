@@ -770,11 +770,24 @@ def _d(v) -> str:
         return str(v)[:10]
 
 
+def _age(born, props: dict) -> str:
+    """« , 36 ans » from a full birth date; nothing for a year alone or for someone who died."""
+    if any(e.get("status") != "withdrawn" for e in props.get("deces") or []):
+        return ""
+    try:
+        b, t = date.fromisoformat(str(born)), date.today()
+    except ValueError:
+        return ""
+    n = t.year - b.year - ((t.month, t.day) < (b.month, b.day))
+    return f", {n} ans" if 0 <= n < 120 else ""
+
+
 def lines(props: dict, *, cloud: bool = True, keys=None, past: int = 1) -> list[str]:
     """Properties as lines a reader (person card, Context, a model) reads: current values first, contradictions
     said as such, the last past value of a state, the old card's values only where Memory has none.
     cloud=True: a sensitive key says only that it is known (callers pass cloud=False when read_policy lets the cloud
     model reason on everything, organic.toml [privacy] kardex_cloud = "full"); shown, it is marked never to repeat."""
+    from . import certainty
     out = []
     order = list(vocab()) + sorted(k for k in props if k not in vocab())
     for k in order:
@@ -784,6 +797,8 @@ def lines(props: dict, *, cloud: bool = True, keys=None, past: int = 1) -> list[
         if cloud and sensitive(k):
             out.append(f"- {label(k)} : connu (local, non transmis)")
             continue
+        if not (keys and k in keys):               # certainty.annotate: a weak value is said only when it is asked for
+            entries = [e for e in entries if (e.get("certainty") or {}).get("band") != "basse"]
         cur = [e for e in entries if e.get("status") == "current"]
         con = [e for e in entries if e.get("status") == "contested"]
         old = [e for e in entries if e.get("status") == "past"]
@@ -791,14 +806,17 @@ def lines(props: dict, *, cloud: bool = True, keys=None, past: int = 1) -> list[
 
         def one(e):
             v = e.get("display") or e["value"]
+            if e.get("certainty") and k == "naissance":
+                v = f"{v}{_age(e['value'], props)}"
+            doubt = certainty.phrase(e.get("certainty"))
             if e.get("status") == "legacy":            # the line already says where it comes from
-                return f"{v} (fiche du {_d(e.get('stated_at'))})"
+                return f"{v} (fiche du {_d(e.get('stated_at'))}){doubt}"
             src = e.get("source")
             bits = [e.get("said_by") or src, f"le {_d(e.get('stated_at'))}" if e.get("stated_at") else None,
                     e.get("precision"), e.get("note"),
                     f"réf. {e['refs'][0][:8]}" if e.get("refs") and src == "memory" else src
                     if src not in ("memory", e.get("said_by")) else None]
-            return f"{v} ({' · '.join(str(b) for b in dict.fromkeys(bits) if b)})"
+            return f"{v} ({' · '.join(str(b) for b in dict.fromkeys(bits) if b)}){doubt}"
         if con:
             out.append(f"- {label(k)} : CONTRADICTION entre les sources, non tranchée — " + " ; ".join(one(e) for e in con))
         if cur:

@@ -282,8 +282,8 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
             # the old Hermes card (frozen since 08/2026): kept, dated, never presented as confirmed (audit 06/12)
             kardex = {"contact": c, "claims": read_policy.kardex_claims(conn, en["kardex_contact_id"], audience),
                       "card_updated_at": upd["updated_at"] if upd else None, "legacy": True}
-        from . import properties as _props
-        props = _props.of(conn, entity_id)
+        from . import certainty, properties as _props
+        props = certainty.annotate(conn, _props.of(conn, entity_id))
         groups = conn.execute("""select g.canonical_name, g.attributes->>'network' network from core.relationships r
                                  join core.entities g on g.entity_id = r.object_id
                                  where r.subject_id = %s and r.predicate = 'member_of' limit 15""", (entity_id,)).fetchall()

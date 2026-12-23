@@ -209,6 +209,11 @@ agent_quiet_s = 1200
 contact_idle_s = 3600
 contact_max_wait_s = 14400
 
+[kardex]
+# 2026-12-23 (lot 1): "on" = each fact about a person says when it is not sure, and why (certainty.py: who said it, how
+# many independent sources, contradictions, age); a weak value is shown only when it is asked for. "off" = as before.
+certainty = "off"
+
 [rules]
 # Règles de Monsieur injectées à chaque message (couche stable de Context ; plan payload, lot 1, 2026-11-23).
 # "all" = toute règle en vigueur peut remplir la couche, les plus récentes d'abord (comportement d'avant) ;

@@ -108,11 +108,12 @@ def _ago(days: float) -> str:
     return f"{round(days / 30.4)} mois" if days < 700 else f"{round(days / 365.25)} ans"
 
 
-def phrase(c: Certainty | None) -> str:
-    """What the reader is told: nothing when it is sure, else the doubt and its reason."""
-    if c is None or c.band == "haute":
+def phrase(c) -> str:
+    """What the reader is told (a Certainty, or its annotated form): nothing when it is sure, else the doubt and why."""
+    band, why = (c.get("band"), c.get("why")) if isinstance(c, dict) else (c.band, c.why) if c else (None, None)
+    if band in (None, "haute"):
         return ""
-    return f" ({'à confirmer' if c.band == 'moyenne' else 'incertain'} : {c.why})"
+    return f" ({'à confirmer' if band == 'moyenne' else 'incertain'} : {why})"
 
 
 # ───────────────────────────── the proofs, read where they live ─────────────────────────────
@@ -337,3 +338,24 @@ def _when(v) -> datetime | None:
     except ValueError:
         return None
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def annotate(conn, props: dict) -> dict:
+    """The same properties, each standing value carrying how sure it is ({"band", "why", "score"}), the surest first —
+    what properties.lines and the card's readers show. Setting off: the very same object, nothing read."""
+    if not props or not enabled():
+        return props
+    out = dict(props)
+    for k, rows in for_properties(conn, props).items():
+        done = {id(e) for e, _ in rows}
+        out[k] = [{**e, "certainty": {"band": c.band, "why": c.why, "score": c.score}} for e, c in rows] \
+            + [e for e in props[k] if id(e) not in done]
+    return out
+
+
+def points_said(conn, points: list[dict], kind: str | None) -> list[str]:
+    """The doubt to add after each point of a person's understanding (nothing on projects and tools: what agents did is
+    reported by agents, saying so on every line would teach nothing)."""
+    if kind not in ("person", "relation") or not points or not enabled():
+        return [""] * len(points)
+    return [phrase(c) for c in for_points(conn, points)]

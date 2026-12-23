@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import acquisition, privacy
+from . import acquisition, certainty, privacy
 from .db import connection
 
 log = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
         name = e["canonical_name"]
         from .entities import owner_id
         from . import properties as _props, read_policy
-        props = _props.of(conn, entity_id)
+        props = certainty.annotate(conn, _props.of(conn, entity_id))
         cloud = max_privacy != "local_only" and not read_policy._reasoning_full()
         prop_blocks = {   # 06/12/2026: the property registry (open-ended), and the location as a need of its own
             "properties": ("Propriétés connues (sourcées, datées)", [(l, None) for l in _props.lines(props, cloud=cloud, past=2)], []),
@@ -309,10 +309,11 @@ def _analysis(conn, entity_id: str, ref: str | None = None, *, bond: bool = Fals
     pts, held = _discreet_gate(u["points"], ref, comm_context=comm)
     pts = _rank_points_for_view(pts, ref, comm_context=comm)
     corr = _corrections(conn, pts[:10])
+    doubts = certainty.points_said(conn, pts[:10], "person" if bond else u.get("kind"))
     # Under tight budgets (`compact=True`), omit verbose nested cross-links so 3-4 key points fit instead of 1 point + 1 long link
     conns = {} if compact else relevant_connections(pts[:10], ref)
     lines = [("\n".join([f"- {p['text']} [{p.get('kind', 'interprétation')}, {len(p.get('items') or []) + len(p.get('events') or [])} "
-                          f"preuve(s){when(p)}]{_flag(p, corr)}", *(_connect_line(c) for c in conns.get(i, []))]),
+                          f"preuve(s){when(p)}]{doubts[i]}{_flag(p, corr)}", *(_connect_line(c) for c in conns.get(i, []))]),
               key) for i, p in enumerate(pts[:10])]
     age = (datetime.now(timezone.utc) - u["at"]).days
     tail = _held(held, f"memory_view({key})")
@@ -503,6 +504,7 @@ def served_understanding(conn, key: str, message: str | None, budget: int, *, ch
         if not used_rerank:
             pts = _rank_points_for_view(pts, message, comm_context=comm)
     prov, corr = _provenance(conn, pts[:12]), _corrections(conn, pts[:12])
+    doubts = certainty.points_said(conn, pts[:12], u.get("kind"))
     conns = relevant_connections(pts[:12], message)
     title = u.get("title") or key
     lines = [f"{title} — ce que Walter en comprend ({u['at']:%d/%m/%Y}, {u['evidence']} preuves lues"
@@ -510,7 +512,7 @@ def served_understanding(conn, key: str, message: str | None, budget: int, *, ch
     used, shown, n_conn = _tokens(lines[0]), [], 0
     for i, p in enumerate(pts[:12]):
         line = (f"- {'(' + p['aspect'] + ') ' if p.get('aspect') else ''}{p['text']} [{p.get('kind', 'interprétation')}, "
-                f"{_proof(p, prov)}" + (f", jusqu'au {p['latest']}" if p.get("latest") else "") + f"]{_flag(p, corr)}")
+                f"{_proof(p, prov)}" + (f", jusqu'au {p['latest']}" if p.get("latest") else "") + f"]{doubts[i]}{_flag(p, corr)}")
         extra = [_connect_line(c) for c in conns.get(i, [])]
         cost = _tokens(line) + sum(_tokens(x) for x in extra)
         if used + cost > budget:
@@ -1652,7 +1654,7 @@ def split(key: str) -> tuple[str, str]:
 def current(conn, key: str, version: int | None = None) -> dict | None:
     """The understanding in force of a key: {version, points, open_questions, at, watermark, stale, title, epistemic…};
     `version`: the latest one up to that version (what an answer written against an earlier state was written against)."""
-    r = conn.execute("""select v.version, v.source_refs, v.built_at, v.watermark, v.stale_since, v.inputs_hash, w.title, w.privacy_class,
+    r = conn.execute("""select v.version, v.source_refs, v.built_at, v.watermark, v.stale_since, v.inputs_hash, w.title, w.kind, w.privacy_class,
                                w.attributes, w.status
                         from views.view w join lateral (select * from views.version x where x.view_key = w.view_key
                           and x.depth = 'overview' and (%s::int is null or x.version <= %s::int) order by version desc limit 1) v on true
@@ -1662,7 +1664,7 @@ def current(conn, key: str, version: int | None = None) -> dict | None:
     s = r["source_refs"] or {}
     return {"version": r["version"], "points": s.get("points") or [], "open_questions": s.get("open_questions") or [],
             "asked": s.get("asked") or {}, "question_refs": {q: _item_refs(v) for q, v in (s.get("question_refs") or {}).items()}, "questions": s.get("questions") or {}, "answered": s.get("answered") or [], "rules": s.get("rules"), "written": s.get("written"), "by": s.get("by"), "investigated": s.get("investigated"), "evidence": s.get("evidence") or 0, "at": r["built_at"], "watermark": r["watermark"], "stale": r["stale_since"],
-            "hash": r["inputs_hash"], "title": r["title"], "cls": r["privacy_class"], "attributes": r["attributes"] or {}}
+            "hash": r["inputs_hash"], "title": r["title"], "kind": r["kind"], "cls": r["privacy_class"], "attributes": r["attributes"] or {}}
 
 
 _ASPECTS: dict = {"at": 0.0, "items": []}
