@@ -508,10 +508,17 @@ def rescan(batch: int = 5000) -> dict:
     return out
 
 
+_MEDIA_DATA_URI = re.compile(r"^data:(?:image|audio|video)/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\r\n]+$", re.I)
+
+
 def mask_tree(value):
     """mask_secrets on every string of a row / payload (dicts, lists): what leaves Memory for a model never carries a
-    credential, whatever field it sits in (05/12/2026, owner: « le masquage doit intervenir avant la transmission »)."""
+    credential, whatever field it sits in (05/12/2026, owner: « le masquage doit intervenir avant la transmission »).
+    Binary media data URIs (data:image|audio|video/...;base64,<pure-base64>) are never regex-rewritten, otherwise
+    random 40-char base64 runs matching token regexes get replaced by UTF-8 «secret:...» and corrupt the image payload."""
     if isinstance(value, str):
+        if value.startswith("data:") and ";base64," in value[:64] and _MEDIA_DATA_URI.fullmatch(value):
+            return value
         return mask_secrets(value)
     if isinstance(value, list):
         return [mask_tree(v) for v in value]

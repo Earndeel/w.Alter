@@ -374,11 +374,16 @@ def keywords(conn, query: str) -> list[tuple[str, float]]:
     words = list(dict.fromkeys(x for x in re.findall(r"\w+", norm) if len(x) > 1 and x not in QUERY_STOP))
     out = []
     # prefix match from 5 letters: plural / conjugation without a stemmer on the unaccented 'simple' lexemes
-    for w in (re.sub(r"(?<=\w{4})[sx]$", "", x) + ":*" if len(x) >= 5 else x for x in words[:8]):
-        df = conn.execute("""select count(*) as n from (select 1 from search.chunks
-                             where tsv @@ to_tsquery('simple', %s) limit %s) x""", (w, RARE_DF)).fetchone()["n"]
-        if df:
-            out.append((w, math.log(1 + RARE_DF / df)))
+    terms = [re.sub(r"(?<=\w{4})[sx]$", "", x) + ":*" if len(x) >= 5 else x for x in words[:8]]
+    if not terms:
+        return []
+    rows = conn.execute(
+        """select t.w, (select count(*) from (select 1 from search.chunks
+                         where tsv @@ to_tsquery('simple', t.w) limit %s) x) as n
+           from unnest(%s::text[]) as t(w)""",
+        (RARE_DF, terms),
+    ).fetchall()
+    out = [(r["w"], math.log(1 + RARE_DF / r["n"])) for r in rows if r["n"]]
     return sorted(out, key=lambda x: -x[1])
 
 
@@ -485,13 +490,17 @@ def _rerank(query: str, results: list[dict], limit: int, timeout: float = 8) -> 
         return results
     if query_class == 'redacted_cloud' and privacy.pseudonymise():
         query = privacy.redact(query)[0]
+    # 17/12/2026: cap remote Rerank payload to top-40 RRF candidates × 700 chars (was unbounded × 2000 chars, burning
+    # 20k–54k tokens per call / 25% of all W.Alter tokens); local hybrid S1+FTS already concentrates top-10 recall inside top-40.
+    rerank_cap = min(len(cloud), min(40, max(limit * 2, 24)))
+    cloud_head = cloud[:rerank_cap]
     docs = []
-    for r in cloud:
+    for r in cloud_head:
         text = r["text"]
         if r["privacy_class"] == "redacted_cloud" and privacy.pseudonymise():
             text, _ = privacy.redact(text, [r.get("actor") or ""])
-        docs.append(text[:2000])
-    if len(cloud) < 2:
+        docs.append(text[:700])
+    if len(cloud_head) < 2:
         return results
     from . import llm, processing
     top_n = min(limit, len(docs))
@@ -510,7 +519,7 @@ def _rerank(query: str, results: list[dict], limit: int, timeout: float = 8) -> 
     try:
         idx, _ = processing.decide_once("search.rerank", RERANK_VERSION, inputs, call,
                                         privacy_class="redacted_cloud")
-        order = [cloud[i] for i in idx if 0 <= i < len(cloud)]
+        order = [cloud_head[i] for i in idx if 0 <= i < len(cloud_head)]
     except Exception:
         return results
     rest = [r for r in results if r not in order]

@@ -30,6 +30,23 @@ _MASKS = [
 ]
 
 
+# processors held by a paused stage (organic.toml [stages]): their keys wait on the owner's decision, not on a fault
+PAUSED_BY = {"memory.understanding": "understanding", "memory.investigation": "understanding"}
+
+
+def queue_problems(rows: list[dict]) -> list[str]:
+    from . import organic
+    out = []
+    for b in rows:
+        if b["processor"] in PAUSED_BY and organic.paused(PAUSED_BY[b["processor"]]):
+            continue
+        if (b["oldest_due_s"] or 0) > 3600:
+            out.append(f"assimilation {b['processor']}: {b['due']} keys overdue for {b['oldest_due_s'] // 60} min")
+        if b["failing"]:
+            out.append(f"assimilation {b['processor']}: {b['failing']} keys failing (walter-memory assimilation status)")
+    return out
+
+
 @lru_cache(maxsize=1)
 def settings() -> dict:
     """config/health.toml, the instance override first; defaults when absent or unreadable."""
@@ -204,11 +221,7 @@ def check() -> tuple[list[str], dict]:
             m["bus:memory.organic"] = lo
             if lo["oldest_s"] > 900:
                 problems.append(f"memory assimilation {lo['oldest_s'] // 60} min behind on the bus ({lo['pending']} events)")
-            for b in processing.backlog():
-                if (b["oldest_due_s"] or 0) > 3600:
-                    problems.append(f"assimilation {b['processor']}: {b['due']} keys overdue for {b['oldest_due_s'] // 60} min")
-                if b["failing"]:
-                    problems.append(f"assimilation {b['processor']}: {b['failing']} keys failing (walter-memory assimilation status)")
+            problems += queue_problems(processing.backlog())
             m["assimilation_24h"] = {r["processor"]: {k: int(v or 0) for k, v in r.items() if k != "processor"}
                                      for r in processing.summary(24)}
             for proc, st24 in m["assimilation_24h"].items():   # errors counted, not hidden behind a fallback

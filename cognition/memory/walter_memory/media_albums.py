@@ -221,25 +221,17 @@ def _wanted(t: str, tier: str) -> bool:
 
 # ───────────────────────────── one album, one call ─────────────────────────────
 def vision_route() -> dict:
-    """The Router's model for memory_extraction on the ChatGPT subscription only (exact model@provider: never a paid
-    fallback), within the media pace of [media] (its own ceiling, its margin may run ahead of the linear pace: the
-    history is a one-off read of a few million tokens). Otherwise quota.Waiting."""
-    import subprocess
+    """Pure Router cognitive contract for multimodal album assimilation (17/12/2026).
+    Expresses cognitive need (`memory_vision` = L1 image+JSON) + `background` priority + `subscription_only` policy
+    + shared `cache_key` so consecutive albums reuse the warm system prompt across all verified vision subscriptions
+    (claude-pro, antigravity gemini/claude, codex — zero hardcoded openai-plus lock, zero paid fallback)."""
     from . import quota
-    s = media.settings()
-    sub = s.get("subscription", "openai-plus")
-    g = quota.background({"subscription": sub, "ceiling": s.get("ceiling", 60), "margin": s.get("margin", -15)})
+    g = quota.gate("memory_vision")
     if not g["ok"]:
-        raise quota.Waiting({"reason": g.get("reason") or "abonnement au-delà du rythme des médias",
-                             "until": (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()})
-    d = json.loads(subprocess.run(["walter-router", "route", "memory_extraction"], capture_output=True, text=True,
-                                  timeout=60).stdout or "{}")
-    ex = next((e for e in d.get("execution") or [] if e.get("access") == "subscription"
-               and e.get("provider") == "codex"), None)
-    if not ex or not d.get("model_id"):
-        raise quota.Waiting({"reason": "aucune route ChatGPT sur abonnement pour les médias",
-                             "until": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
-    return {"model": f"{d['model_id']}@codex", "reasoning_effort": s.get("effort", "low")}
+        raise quota.Waiting({"reason": g.get("reason") or "abonnements vision en attente",
+                             "until": g.get("until") or (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()})
+    return {"poste": "memory_vision", "priority": "background", "access_policy": "subscription_only",
+            "cache_key": "media:album:v2"}
 
 
 def _image_part(path, mime: str | None) -> dict | None:
@@ -478,9 +470,15 @@ def run(tier: str = "priority", *, kind: str = "image", limit_albums: int = 20, 
             log.warning("album failed: %s", f"{type(e).__name__}: {e}"[:200])
             return {"status": "error", "error": type(e).__name__}
 
+    # Warm the shared `media:album:v2` system prompt on album #1 before parallel fan-out across `workers`
+    if al:
+        batches = [[al[0]], *[al[i:i + max(1, workers)] for i in range(1, len(al), max(1, workers))]]
+    else:
+        batches = []
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-        for i in range(0, len(al), max(1, workers)):
-            for r in ex.map(one, al[i:i + workers]):
+        for batch in batches:
+            results = [one(batch[0])] if len(batch) == 1 else list(ex.map(one, batch))
+            for r in results:
                 if r.get("status") == "waiting":
                     tot["stopped"] = "waiting"
                 elif r.get("status") == "error":

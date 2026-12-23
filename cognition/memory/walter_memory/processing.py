@@ -35,25 +35,33 @@ def _now() -> datetime:
 
 
 def mark(conn, processor: str, key: str, *, at_from: datetime | None = None, at_to: datetime | None = None,
-         reason: str = "", settle: float = 0.0, max_wait: float | None = None, due: datetime | None = None) -> None:
+         reason: str = "", settle: float = 0.0, max_wait: float | None = None, due: datetime | None = None,
+         align_s: float = 0.0) -> None:
     """Make (processor, key) dirty. `settle` s of calm before it is due (a burst of events → one computation), never
-    later than `max_wait` s after it became dirty; `due` = an explicit deadline (the later of the two wins)."""
+    later than `max_wait` s after it became dirty; `due` = an explicit deadline (the later of the two wins).
+    `align_s > 0` snaps non-urgent background due_at UP to the next UTC clock boundary (e.g. 900 s = :00/:15/:30/:45)
+    so scattered marks coalesce into tight prompt-cache waves without delaying urgent work or adding keep-alive calls."""
     max_wait = max_wait if max_wait is not None else max(settle * 6, 60.0)
+    target_sql = (
+        "to_timestamp(ceil(extract(epoch from (now() + make_interval(secs => %(s)s))) / %(a)s) * %(a)s)"
+        if align_s and align_s > 0
+        else "now() + make_interval(secs => %(s)s)"
+    )
     conn.execute(
-        """insert into processing.queue as q (processor, key, range_from, range_to, reason, due_at)
+        f"""insert into processing.queue as q (processor, key, range_from, range_to, reason, due_at)
            values (%(p)s, %(k)s, %(f)s, %(t)s, %(r)s,
-                   greatest(now() + make_interval(secs => %(s)s), coalesce(%(d)s::timestamptz, '-infinity')))
+                   greatest({target_sql}, coalesce(%(d)s::timestamptz, '-infinity')))
            on conflict (processor, key) do update set
              range_from = least(q.range_from, excluded.range_from),
              range_to = greatest(q.range_to, excluded.range_to),
              reason = left(case when q.reason = excluded.reason or excluded.reason = '' then q.reason
                                 else concat_ws(',', nullif(q.reason, ''), excluded.reason) end, 200),
-             due_at = greatest(least(greatest(q.due_at, now() + make_interval(secs => %(s)s)),
+             due_at = greatest(least(greatest(q.due_at, {target_sql}),
                                      q.dirty_since + make_interval(secs => %(w)s)),
                                coalesce(%(d)s::timestamptz, '-infinity')),
              rev = q.rev + 1, updated_at = now()""",
         {"p": processor, "k": key, "f": at_from, "t": at_to or at_from, "r": reason[:60], "s": settle,
-         "w": max_wait, "d": due})
+         "w": max_wait, "d": due, "a": float(align_s)})
 
 
 def due(processor: str, now: datetime | None = None, limit: int = 200) -> list[dict]:

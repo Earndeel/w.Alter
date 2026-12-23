@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 CONNECTOR = "agent_sessions"
+CODEX_CONNECTOR = "agent_sessions:codex"   # the same connector, as seen by source `codex`
 CLAUDE_DIR = Path("/root/.claude/projects")
 CODEX_DIR = Path("/root/.codex/sessions")
 DSH_DIR = Path("/opt/dsh/home/sessions")
@@ -396,6 +397,12 @@ def main() -> int:
             ingestion.record_failure(CONNECTOR, f"{type(e).__name__}: {e}")
             raise
         ingestion.mark_success(CONNECTOR)
+        # Codex sessions are this connector's too, under source `codex`: without a connector row of that source,
+        # Memory's freshness said « codex: archived, no enabled connector » and every memory_events answer warned the
+        # model that newer Codex events may be missing (2026-12-10)
+        if any(r == "codex" for r, _ in targets):
+            ingestion.register_connector(CODEX_CONNECTOR, "codex", "push", "Codex transcripts, by agent_sessions")
+            ingestion.mark_success(CODEX_CONNECTOR)
         print(f"agent_sessions: {len(targets)} file(s), {total} event(s) seen, {ins} new "
               f"({datetime.now(timezone.utc):%H:%M:%S}Z)")
     return 0

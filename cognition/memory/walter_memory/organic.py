@@ -9,12 +9,13 @@ from pathlib import Path
 DEFAULTS = {"generations": {"enforce": True}, "extraction": {"mode": "active"}, "working_memory": {"mode": "shadow"},
             "consolidation": {"mode": "shadow", "poste": "general/L3"},
             "episodes": {"mode": "active", "every_s": 600, "plans_every_s": 1800, "plans_per_run": 20, "attest": True},
-            "periods": {"tz": "Asia/Bangkok"},
+            "periods": {"tz": "UTC"},
             "history": {"sources": [], "events": 160, "workers": 3, "subscription": "openai-plus", "ceiling": 75, "margin": 10},
             "tranches": {"understand": "manual"},
-            "initial": {}, "investigation": {}, "understanding": {},
+            "initial": {}, "investigation": {}, "understanding": {}, "extraction_pace": {}, "media": {},
             "privacy": {"cloud_context": "cloud_allowed", "pseudonymise": True, "kardex_cloud": "policy"},
             "stages": {},
+            "quota_share": {},     # subscription -> points of its week Memory's background work may use (quota.memory_share)
             "rules": {"always": "all", "relevance_only_channels": ["contact"], "relevance_only_subjects": ["project:"]},
             "nature": {"extraction": "v3", "restitution": "rules"},
             "reconcile": {"mode": "decision", "candidates": 5, "batch": 12, "min_confidence": 0.5,
@@ -26,20 +27,37 @@ STAGES = ("extraction", "catchup", "reconcile_existing", "retype", "episode_summ
           "reconsolidation_universal", "understanding", "history")
 
 
+def _deep_merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
 @lru_cache(maxsize=1)
 def settings() -> dict:
-    path = None
+    shipped = Path(__file__).resolve().parent.parent / "config" / "organic.toml"
     try:
-        path = subprocess.run(["walter", "instance", "config", "memory", "organic.toml"], capture_output=True,
-                              text=True, timeout=5).stdout.strip()
+        base_data = tomllib.loads(shipped.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        base_data = {}
+    inst_path = None
+    try:
+        inst_path = subprocess.run(["walter", "instance", "config", "memory", "organic.toml"], capture_output=True,
+                                   text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         pass
-    p = Path(path) if path else Path(__file__).resolve().parent.parent / "config" / "organic.toml"
-    try:
-        data = tomllib.loads(p.read_text())
-    except (OSError, tomllib.TOMLDecodeError):
-        data = {}
-    return {k: {**v, **(data.get(k) or {})} for k, v in DEFAULTS.items()}
+    inst_data: dict = {}
+    if inst_path and Path(inst_path).resolve() != shipped.resolve():
+        try:
+            inst_data = tomllib.loads(Path(inst_path).read_text())
+        except (OSError, tomllib.TOMLDecodeError):
+            inst_data = {}
+    merged = _deep_merge(base_data, inst_data)
+    return {k: _deep_merge(v, merged.get(k) or {}) for k, v in DEFAULTS.items()}
 
 
 def stage(name: str) -> dict:

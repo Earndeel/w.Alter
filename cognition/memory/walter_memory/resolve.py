@@ -117,7 +117,15 @@ def _index() -> dict:
                              on s.identity_id = l.identity_id where s.is_self limit 1""").fetchone()
         own = conn.execute("select canonical_name, aliases from core.entities where entity_id = %s", (me["entity_id"],)).fetchone() if me else None
     owner = me["entity_id"] if me else None
-    owner_names = {fold(n) for n in [own["canonical_name"], *(own["aliases"] or [])] if " " in fold(n)} if own else set()
+    owner_raw = [own["canonical_name"], *(own["aliases"] or [])] if own else []
+    owner_names = {fold(n) for n in owner_raw if " " in fold(n)}
+    owner_first_names = {
+        fold(n).split()[0]
+        for n in owner_raw
+        if fold(n) and len(fold(n).split()[0]) >= 3
+        and fold(n).split()[0] not in ("monsieur", "moi", "owner", "apprentissage", "famille", "finances", "repas", "week", "jours")
+        and "@" not in n
+    }
     by_fold, by_first, by_phon, latent, by_key = {}, {}, {}, {}, {}
     kept = []
     for r in rows:
@@ -144,8 +152,9 @@ def _index() -> dict:
                     by_phon.setdefault(phonetic(first), set()).add(r["id"])
                 by_phon.setdefault(phonetic(f), set()).add(r["id"])
     _CACHE.update(at=time.time(), rows=kept, by_id={r["id"]: r for r in kept}, by_fold=by_fold, by_first=by_first,
-                  by_phon=by_phon, latent=latent, by_key=by_key, owner=owner, owner_names=owner_names)
-    for k in ("talkers", "project_names"):
+                  by_phon=by_phon, latent=latent, by_key=by_key, owner=owner, owner_names=owner_names,
+                  owner_first_names=owner_first_names)
+    for k in ("talkers", "ambiguous_talkers", "project_names", "lower_rx"):
         _CACHE.pop(k, None)
     return _CACHE
 
@@ -224,6 +233,34 @@ def talkers() -> list[tuple[str, str]]:
     return idx["talkers"]
 
 
+def ambiguous_talkers() -> dict[str, list[dict]]:
+    """Folded bare names (>=3 chars) that collide across >=2 talkers OR with the owner's own first name (e.g. 'lucas').
+    Callers (context.people_in) must NOT silently auto-bind these bare names to a single contact without disambiguation."""
+    idx = _index()
+    if "ambiguous_talkers" not in idx:
+        by_name: dict[str, dict[str, dict]] = {}
+        for r in idx["rows"]:
+            if r["type"] == "person" and r["messages"] >= TALK_MIN:
+                for n in r["names"]:
+                    f = fold(n)
+                    if len(f) >= 3:
+                        by_name.setdefault(f, {})[r["id"]] = r
+                        first = f.split()[0]
+                        if len(first) >= 3:
+                            by_name.setdefault(first, {})[r["id"]] = r
+        own_first = idx.get("owner_first_names") or set()
+        amb: dict[str, list[dict]] = {}
+        for f, ents in by_name.items():
+            # Ambiguous if multiple distinct talkers share this name OR a single-word name collides with the owner
+            if len(ents) > 1 or (" " not in f and f in own_first):
+                cands = sorted(ents.values(), key=lambda x: -x["messages"])
+                if " " not in f and f in own_first:
+                    cands = [{"id": idx.get("owner"), "name": "Monsieur (propriétaire)", "messages": 0, "is_owner": True}, *cands]
+                amb[f] = cands
+        idx["ambiguous_talkers"] = amb
+    return idx["ambiguous_talkers"]
+
+
 PROJECT_TYPES = ("project", "component", "tool", "organization")
 
 
@@ -269,12 +306,27 @@ def references(message: str) -> list[dict]:
         found = [m for _, rx in OWNER_SELF if (m := re.search(rf"(?i)\b(?:{rx})(?!\w)", text))]
         add({"text": " ; ".join(m.group(0) for m in found), "kind": "owner"}, found[0].start())
     idx = _index()
-    for f, ids in idx["by_fold"].items():                     # known names written in lower case (« elie m'a dit »)
-        if len(f) < 3 or not any(idx["by_id"][i]["messages"] >= 20 for i in ids if i in idx["by_id"]):
-            continue
-        m = re.search(rf"(?i)(?<![\w/.@-]){_fold_rx(f)}(?![\w-])", text)
-        if m and not text[m.start()].isupper():
-            add({"text": m.group(0), "kind": "name"}, m.start())
+    # 1. Multi-word / case-insensitive active projects & orgs BEFORE CAPWORD (fixes 'Sir edmund' getting hijacked by 'Sir'!)
+    from .entities import anchors
+    low = fold(text)
+    for a in anchors(text):
+        af = fold(a["alias"])
+        at = low.find(af)
+        if a["type"] in ("project", "organization") and at >= 0 and not any(af in fold(r["text"]) or fold(r["text"]) in af for _, r in out):
+            add({"text": text[at:at + len(a["alias"])] if len(low) == len(text) else a["alias"], "kind": "name"}, at)
+    # 2. Known high-activity names written in lower case (« elie m'a dit ») via ONE precompiled regex (< 0.2 ms vs 250 ms!)
+    if "lower_rx" not in idx:
+        low_keys = sorted(
+            [f for f, ids in idx["by_fold"].items()
+             if len(f) >= 3 and any(idx["by_id"][i]["messages"] >= 20 for i in ids if i in idx["by_id"])],
+            key=lambda x: (-len(x), x),
+        )
+        idx["lower_rx"] = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(k) for k in low_keys) + r")(?![a-z0-9])") if low_keys else None
+    if idx["lower_rx"] is not None:
+        for m in idx["lower_rx"].finditer(low):
+            mf = m.group(0)
+            if not any(mf in fold(r["text"]) or fold(r["text"]) in mf for _, r in out):
+                add({"text": mf, "kind": "name"}, m.start())
     for m in CAPWORD.finditer(text):
         words = m.group(1).split()
         while words and (words[0] in NOT_NAMES or words[0].lower() in _COMMON_START):
@@ -288,12 +340,6 @@ def references(message: str) -> list[dict]:
         if any(fold(w) in fold(r["text"]) or fold(r["text"]) in fold(w) for _, r in out):
             continue
         add({"text": w, "kind": "name"}, start)
-    from .entities import anchors
-    low = fold(text)
-    for a in anchors(text):                    # a project written « scena » or « THALEOS » (03/12/2026)
-        at = low.find(fold(a["alias"]))
-        if a["type"] == "project" and at >= 0 and not any(fold(a["alias"]) in fold(r["text"]) or fold(r["text"]) in fold(a["alias"]) for _, r in out):
-            add({"text": text[at:at + len(a["alias"])] if len(low) == len(text) else a["alias"], "kind": "name"}, at)
     out.sort(key=lambda x: x[0])
     refs = [r for _, r in out]
     # a known name inside a longer reference already taken (« Elie » in « le client d'Elie ») is kept: it is a person

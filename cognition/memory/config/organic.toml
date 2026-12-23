@@ -50,8 +50,7 @@ reconsolidation_universal = "active"
 # stay queued and are taken up on "active"; extraction, linking and views keep running).
 # 04/12/2026 evening (owner's mission « Accélération massive »: no understanding refresh after each small extraction;
 # the Builder (Opus) understands by periods): paused during the historical initialisation, its marks stay queued.
-# 06/12/2026 (Monsieur: « Après mon premier reset ChatGPT, termine l'assimilation historique et prépare la compréhension
-# approfondie restante »): set back to "active" by the Codex reset watch (/user/Lucas/state/llm/codex_reset_watch.py) once
+# 06/12/2026: set back to "active" by the Codex reset watch (`@instance/state/llm/codex_reset_watch.py`) once
 # the agents' history is read, with the course trigger ([investigation] course) and the bounded routine pace ([understanding]).
 understanding = "active"
 # history = the owner's whole history beyond the runtimes' window (03/12/2026, mission « Assimilation globale et
@@ -120,6 +119,9 @@ ceiling = 85
 # 07/12/2026 night (Monsieur: « Exploite pleinement les ressources disponibles » to end the initialisation): 5 → −25, so
 # the routine understanding also runs on ChatGPT ahead of the linear pace; the ceiling (70 %) and the reserve rules stay
 margin = -100
+# 15/12/2026: a thing (not a person or a group) is reconsidered once the work about it has settled
+settle_things_s = 1800
+max_wait_things_s = 21600
 
 [understanding.google]
 # 07/12/2026 (Monsieur: « Exploite intelligemment Neon, Sol… »): when ChatGPT is ahead of its pace, the routine takes the
@@ -171,8 +173,8 @@ renew_min = 10
 verify = true               # 04/12: every investigation is read again against the text of its proofs before it is stored
 verify_effort = "high"      # (two blind judges found the unverified answer broader but less faithful than one-call answers)
 per_day = 4                 # Walter-initiated investigations per 24 h (requested ones are not counted against anything)
-# 05/12 Monsieur: « oui j'autorise le local only pour tous » — Claude and Gemini readers too (raw bank rows stay out: [privacy] raw_local_sources)
-cloud_ceiling = "local_only"   # was redacted_cloud (04/12: « local_only ne doivent pas être transmises à Claude ou Gemini »)
+# Neutral safe default: redacted_cloud; instance override (@instance/config/memory/organic.toml) may widen if authorized.
+cloud_ceiling = "redacted_cloud"
 
 # [quota] removed 2026-11-20 (owner: « aucune limitation artificielle de quota »): no percentage gate. Memory's work
 # waits only on a real provider refusal of every route (walter_memory/quota.py: one hold per poste, until the reset
@@ -197,6 +199,15 @@ state_ttl_days = 7      # a transient state without an end date expires after th
 # marked or directive owner messages at once, the rest grouped) and the working state is injected by Context;
 # "shadow" = extraction keeps its 20-minute policy, states only recorded (extraction.working_shadow); "off" = neither.
 mode = "adaptive"
+
+[extraction_pace]
+# 15/12/2026 (Monsieur: « optimiser Walter Memory … sans perdre en qualité ») — when a conversation is read. An agent
+# session (Claude Code, Codex, engine) waits agent_quiet of calm unless the owner asks to keep, corrects or decides
+# something (read as soon as its turn closes); a contact's exchange waits contact_idle of calm, at most
+# contact_max_wait, unless triage found a message to tell him (notify / urgency now) or he asks to keep or corrects.
+agent_quiet_s = 1200
+contact_idle_s = 3600
+contact_max_wait_s = 14400
 
 [rules]
 # Règles de Monsieur injectées à chaque message (couche stable de Context ; plan payload, lot 1, 2026-11-23).
@@ -258,24 +269,16 @@ plans_per_run = 20
 attest = true
 
 [periods]
-# P1.6: the owner's local time zone for days, weeks and months.
-tz = "Asia/Bangkok"
+# P1.6: default neutral timezone; set owner's local time zone in @instance/config/memory/organic.toml.
+tz = "UTC"
 
 [privacy]
-# What a cloud reader (a cloud model's context or call, MCP tools of cloud agents) may read. Monsieur, 2026-11-03:
-# « Oui tout » — Walter has no local model, all its reasoning is cloud: "local_only" = everything (GPS, places,
-# conversations marked local, messaging). Earlier values: "redacted_cloud", "cloud_allowed" (the strict rule).
-# Classes stay on every row; what goes to a PERSON is decided apart (disclosure check on outgoing messages).
-cloud_context = "local_only"
-# false = no pseudonymisation before a cloud model call or in a cloud context (real names).
-pseudonymise = false
-# "full" = the cloud model reasons with everything Kardex knows about people (each claim tagged when it must never be
-# repeated to someone else); "policy" = the filtered view used before.
-kardex_cloud = "full"
-# Sources whose RAW events never reach a cloud reader, whatever cloud_context says (Monsieur, 2026-12-04: « ne transmets
-# pas l'historique bancaire brut à un fournisseur externe »): their rows are local_only, never indexed for search, and
-# cloud readers see only the knowledge computed from them on the VM (walter_memory/finances.py). [] = no exception.
-raw_local_sources = ["revolut"]
+# Neutral safe defaults for shipped software (a fresh instance never sends local_only data unredacted to cloud models).
+# An instance overrides these in @instance/config/memory/organic.toml when explicitly authorized by its owner.
+cloud_context = "cloud_allowed"
+pseudonymise = true
+kardex_cloud = "policy"
+raw_local_sources = []
 
 [media]
 # A5 (SOCLE, 2026-11-11): every Raw Vault object gets a derived text found from its message (walter_memory/media.py).

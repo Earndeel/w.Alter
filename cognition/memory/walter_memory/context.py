@@ -30,14 +30,14 @@ from pathlib import Path
 from . import entities, events, privacy, search, social
 from .db import connection
 
-@functools.lru_cache(maxsize=1)
-
 @functools.lru_cache(maxsize=8192)
 def word_rx(name: str) -> re.Pattern:
     """A name as a whole word, compiled once: the known names outnumber re's own cache (512), which otherwise
     recompiled each of them on every message (02/12/2026)."""
     return re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
 
+
+@functools.lru_cache(maxsize=1)
 def _owner_profile() -> Path | None:
     """The owner's curated profile, @instance/profile/USER.md (in ~/.hermes/memories until 2026-11-16)."""
     from .purge import _instance
@@ -150,10 +150,98 @@ def _known_people() -> list[tuple[str, str]]:
     return resolve.talkers()
 
 
+_PEOPLE_RX_CACHE: dict[tuple, tuple[re.Pattern | None, dict[str, str]]] = {}
+
+
+def _fold_name(text: str) -> str:
+    import unicodedata
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
+
+
 def people_in(query: str) -> list[str]:
-    q = _name_text(query)
-    return list(dict.fromkeys(eid for name, eid in _known_people()
-                              if word_rx(name).search(q)))[:2]
+    q = _fold_name(_name_text(query))
+    known = _known_people()
+    try:
+        from . import resolve
+        ambiguous = set(resolve.ambiguous_talkers().keys())
+        owner_full = set(resolve._index().get("owner_names") or ())
+    except Exception:  # noqa: BLE001
+        ambiguous, owner_full = set(), set()
+    ck = (id(known), len(known), len(ambiguous))
+    cached = _PEOPLE_RX_CACHE.get(ck)
+    if cached is None:
+        by_low: dict[str, str] = {}
+        first_to_ids: dict[str, set[str]] = {}
+        keys: list[str] = []
+        for name, eid in known:
+            low = _fold_name(name).strip()
+            # Never auto-bind an ambiguous bare name (e.g. 'lucas' shared by owner + multiple contacts) or owner full name
+            if low and low not in by_low and low not in ambiguous and low not in owner_full:
+                by_low[low] = eid
+                keys.append(low)
+            toks = re.findall(r"[a-z]{3,}", low)
+            if toks:
+                first_to_ids.setdefault(toks[0], set()).add(eid)
+        # Also match unambiguous first names (e.g. "irene" -> "irene hsu (紫柔)"), never ambiguous ones
+        for first, ids in first_to_ids.items():
+            if len(ids) == 1 and first not in by_low and first not in ambiguous and len(first) >= 4:
+                by_low[first] = next(iter(ids))
+                keys.append(first)
+        keys.sort(key=lambda x: (-len(x), x))
+        rx = re.compile(r"(?i)(?<![\w])(?:" + "|".join(re.escape(k) for k in keys) + r")(?![\w])") if keys else None
+        if len(_PEOPLE_RX_CACHE) > 8:
+            _PEOPLE_RX_CACHE.clear()
+        _PEOPLE_RX_CACHE[ck] = (rx, by_low)
+    else:
+        rx, by_low = cached
+    if rx is None:
+        return []
+    out, seen = [], set()
+    for m in rx.finditer(q):
+        eid = by_low.get(m.group(0).lower())
+        if eid and eid not in seen:
+            seen.add(eid)
+            out.append(eid)
+            if len(out) >= 2:
+                break
+    return out
+
+
+def ambiguous_people_in(query: str, *, already_matched: list[str] | None = None) -> list[str]:
+    """Explicit concise disambiguation lines when `query` names an ambiguous bare person name (e.g. 'Lucas')
+    without a disambiguating surname (e.g. 'Lucas Thai' or 'Lucas Jouvençon')."""
+    try:
+        from . import resolve
+        amb = resolve.ambiguous_talkers()
+        owner_full = set(resolve._index().get("owner_names") or ())
+    except Exception:  # noqa: BLE001
+        return []
+    if not amb:
+        return []
+    q = _fold_name(_name_text(query))
+    matched_set = set(already_matched or ())
+    # Strip any already-matched full owner name so 'Lucas Jouvençon' doesn't also trigger bare 'lucas' ambiguity
+    q_clean = q
+    for oname in sorted(owner_full, key=len, reverse=True):
+        q_clean = re.sub(rf"(?i)(?<![\w]){re.escape(oname)}(?![\w])", " ", q_clean)
+    lines: list[str] = []
+    for name, cands in sorted(amb.items(), key=lambda kv: -len(kv[0])):
+        if not re.search(rf"(?i)(?<![\w]){re.escape(name)}(?![\w])", q_clean):
+            continue
+        # If one of the candidates was already unambiguously matched by its full name (e.g. 'Lucas Thai'), skip warning
+        if any(c.get("id") in matched_set for c in cands):
+            continue
+        labels = []
+        for c in cands[:4]:
+            if c.get("is_owner"):
+                labels.append("Monsieur (propriétaire)")
+            else:
+                labels.append(f"{c['name']} ({c.get('messages', 0)} msgs)")
+        extra = f" +{len(cands) - 4}" if len(cands) > 4 else ""
+        lines.append(f"- Homonymie « {name} » : plusieurs identités possibles ({', '.join(labels)}{extra}) — ne pas confondre ; préciser ou utiliser person_lookup.")
+        if len(lines) >= 2:
+            break
+    return lines
 
 
 def resolve_people(names, exclude=()) -> dict:
@@ -200,16 +288,18 @@ def _understanding_lines(entity_id: str, query: str = "", budget: int = 300) -> 
     each with its own qualification (fait, régularité, évolution, interprétation…) and its proofs, so a fact or a
     measure is never presented as an interpretation; the rest is one memory_view away. 07/12/2026 (Monsieur, § 19:
     « Pourquoi exactement un seul point ? » — the quantity follows the request and the depth, not a fixed number).
-    The intimate sphere stays held back unless the message touches it."""
+    The intimate sphere stays held back unless the message touches it or explicitly asks to reply/communicate with her."""
     from . import understanding
     out = []
+    comm = understanding.is_comm_intent(query)
     try:
         with connection() as conn:
-            for key, share in ((f"entity:{entity_id}", 0.6), (f"bond:{entity_id}", 0.4)):
+            for key, share in ((f"entity:{entity_id}", 0.55 if comm else 0.6), (f"bond:{entity_id}", 0.45 if comm else 0.4)):
                 # a question about the relation itself touches the relation's intimate points (its own sphere)
                 gate = "relation affective" if key.startswith("bond:") and re.search(
                     r"\b(relation|lien|couple|entre nous|nous deux|on en est)\b", query.lower()) else None
-                s = understanding.served_understanding(conn, key, query, int(budget * share), changes=False, gate=gate)
+                s = understanding.served_understanding(conn, key, query, int(budget * share), changes=False,
+                                                       gate=gate, comm_context=comm)
                 if s and s.get("text"):
                     out += ["  " + l for l in s["text"].splitlines() if l.strip()]
                     out.append(f"  (la suite et les preuves : memory_view({key}))")
@@ -218,7 +308,31 @@ def _understanding_lines(entity_id: str, query: str = "", budget: int = 300) -> 
     return out
 
 
-def _card_lines(entity_id: str) -> list[str]:
+_QUERY_PROP_HINTS: tuple[tuple[re.Pattern, tuple[str, ...]], ...] = (
+    (re.compile(r"\b(anniversaire|naissance|n[ée]e?|age|âge|birthday|born)\b", re.I), ("anniversaire", "naissance")),
+    (re.compile(r"\b(habite|vit|r[ée]side|localisation|ville|pays|adresse|o[uù]\s+(?:est|vit|habite|se trouve))\b", re.I),
+     ("localisation", "residence", "pays", "adresse")),
+    (re.compile(r"\b(m[ée]tier|travail|job|poste|profession|entreprise|bo[îi]te|r[ôo]le)\b", re.I), ("metier", "entreprise")),
+    (re.compile(r"\b(langue|parle|nationalit[ée]|origine)\b", re.I), ("langues", "nationalite")),
+    (re.compile(r"\b(t[ée]l[ée]phone|num[ée]ro|email|mail|contact|acc[èe]s|code|mot de passe|digicode|wifi)\b", re.I),
+     ("telephone", "email", "acces")),
+    (re.compile(r"\b(surnom|appelle|nickname)\b", re.I), ("surnoms",)),
+)
+
+
+def _wanted_prop_keys(query: str) -> list[str]:
+    if not query:
+        return []
+    out: list[str] = []
+    for rx, keys in _QUERY_PROP_HINTS:
+        if rx.search(query):
+            for k in keys:
+                if k not in out:
+                    out.append(k)
+    return out
+
+
+def _card_lines(entity_id: str, query: str = "") -> list[str]:
     c = social.person_card(entity_id, "cloud_allowed")
     e, rel = c["entity"], c["relationship"].get("all") or {}
     acc = sorted({f"{a['account']}" for a in c["accounts"]})
@@ -228,13 +342,25 @@ def _card_lines(entity_id: str) -> list[str]:
     for f in c.get("kin_to_owner") or []:     # kinship (family tree), never read as closeness
         from . import entities
         lines.append(f"  famille de Monsieur (arbre généalogique) : {entities.kin_line(f)}")
-    # what Memory establishes about the person (properties: sourced, dated, contradictions said) before anything else
+    # Granular query-aware property selection: prioritized properties first (with richer past history), then remaining ones
     from . import properties, read_policy
-    lines += ["  " + l for l in properties.lines(c.get("properties") or {}, cloud=not read_policy._reasoning_full())]
+    props = c.get("properties") or {}
+    cloud = not read_policy._reasoning_full()
+    wanted = _wanted_prop_keys(query)
+    if wanted:
+        matched_keys = [k for k in wanted if k in props]
+        if matched_keys:
+            lines += ["  " + l for l in properties.lines(props, cloud=cloud, keys=matched_keys, past=3)]
+            rest_keys = [k for k in props if k not in matched_keys]
+            if rest_keys:
+                lines += ["  " + l for l in properties.lines(props, cloud=cloud, keys=rest_keys, past=0)[:4]]
+        else:
+            lines += ["  " + l for l in properties.lines(props, cloud=cloud)]
+    else:
+        lines += ["  " + l for l in properties.lines(props, cloud=cloud)]
     # the old Hermes card (frozen since 08/2026): only the fields Memory has nothing on, dated, never as confirmed;
     # its claims (incl. psychological conjectures) no longer enter the context automatically (audit 06/12/2026)
     k = c["kardex"].get("contact") or {}
-    props = c.get("properties") or {}
     covered = {"occupation": "metier", "location_current": "localisation"}
     old = [f"{x}: {k[x]}" for x in ("relationship_type", "occupation", "location_current")
            if k.get(x) and covered.get(x) not in props]
@@ -243,7 +369,55 @@ def _card_lines(entity_id: str) -> list[str]:
         lines.append(f"  ancienne fiche Kardex (Hermes, {('mise à jour le ' + str(upd)[:10]) if upd else 'non datée'}, "
                      f"jamais revue ; Memory plus récente l'emporte) : " + ", ".join(old))
     lines += list(dict.fromkeys(f"  ⚠ {d['observation']}" for d in c["deviations"]))[:2]
-    return lines[:1] + _thread_lines(c.get("conversations") or []) + lines[1:]   # where to read, before the details
+    # On explicit communication/reply queries, attach clean S0 pragmatic style measures (turn bursts, latency, silence init)
+    try:
+        from . import style as _style, understanding as _u
+        if _u.is_comm_intent(query):
+            st_lines = _style.lines(_style.toward(entity_id), e["canonical_name"])
+            if st_lines:
+                lines += ["  " + sl for sl in st_lines[:3]]
+    except Exception:  # noqa: BLE001
+        pass
+    # Keep thread pointers compact when query targets specific structured properties
+    n_threads = 2 if wanted else 4
+    return lines[:1] + _thread_lines(c.get("conversations") or [], n=n_threads) + lines[1:]   # where to read, before the details
+
+
+def _entity_property_lines(query: str, max_privacy: str, exclude_ids: set[str]) -> list[str]:
+    """Granular property mobilization for non-person active entities (projects, places, tools, orgs) named in `query`."""
+    try:
+        from . import properties, read_policy, resolve
+        idx = resolve._index()
+    except Exception:  # noqa: BLE001
+        return []
+    q = _fold_name(_name_text(query))
+    wanted = _wanted_prop_keys(query)
+    hits: list[dict] = []
+    for r in idx.get("rows") or ():
+        if not r.get("active") or r.get("type") in ("person", "topic") or r["id"] in exclude_ids:
+            continue
+        for n in r.get("names") or ():
+            fn = _fold_name(n)
+            if len(fn) >= 4 and re.search(rf"(?i)(?<![\w]){re.escape(fn)}(?![\w])", q):
+                hits.append(r)
+                break
+        if len(hits) >= 2:
+            break
+    if not hits:
+        return []
+    cloud = max_privacy != "local_only" and not read_policy._reasoning_full()
+    out: list[str] = []
+    with connection() as conn:
+        for h in hits:
+            props = properties.of(conn, h["id"])
+            if not props:
+                continue
+            keys = [k for k in wanted if k in props] if wanted else None
+            plines = properties.lines(props, cloud=cloud, keys=keys or None, past=2)
+            if plines:
+                out.append(f"- {h['name']} ({h['type']}) — propriétés :")
+                out += ["  " + l for l in plines[:6]]
+    return out
 
 
 def _thread_lines(threads: list[dict], n: int = 4) -> list[str]:
@@ -307,7 +481,7 @@ def _periods(message: str, max_privacy: str, budget: int, span: tuple | None = N
 # lost paraphrased records, knowledge 60 lost « modèles non censurés » → Venice).
 WORK_DOMAINS = {"projects", "walter", "decisions"}   # plan domains under which project knowledge is about the message
 G0_WORK_KINDS = ("decision", "open_loop")         # pre-V1 rows of work, with no subject to tell their project
-CANDIDATES = {"records": 60, "knowledge": 90, "evidence": 40}
+CANDIDATES = {"records": 28, "knowledge": 48, "evidence": 30}
 PERIOD_OUTSIDE = 4      # knowledge lines dated outside the asked span, at most (get_context period)
 
 
@@ -778,8 +952,86 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     if b["evidence"] > 0 and (EVIDENCE_HINT.search(query) or period) and not recent_hours:
         want["evidence"] = (dict(include_derived=False, **({"since": period[0], "until": period[1]} if period else {})),
                             CANDIDATES["evidence"], 8)
-    cand = {k: pool.submit(lambda kw=kw, n=n: search.search(query, limit=n, max_privacy=max_privacy, history=history,
-                                                             **kw)) for k, (kw, n, _) in want.items()}
+    # Fast S0+S1 in-RAM exact cosine + GIN FTS helper (bypassing 1.3s–11.3s pgvector filtered-HNSW stalls on prod DB)
+    fast_qv = None
+    fast_eboost: dict[str, float] = {}
+    use_fast_ci = False
+    if want and not history and not period:
+        try:
+            from . import cognitive_index as CI
+            ci = CI.index()
+            if ci.is_prod_db():
+                fast_qv = search.embed([query[:2000]])[0]
+                seeds = [m["entity_id"] for m in ci.find_entities(query, max_hits=4)]
+                if seeds:
+                    nbrs = ci.ppr(seeds, top_k=5)
+                    fast_eboost = {s: 1.0 for s in seeds} | {n["entity_id"]: n["ppr"] for n in nbrs}
+                use_fast_ci = True
+        except Exception:  # noqa: BLE001 — fallback seamlessly to search.search
+            use_fast_ci = False
+
+    def _fetch_cand(k: str, kw: dict, n: int) -> list[dict]:
+        if use_fast_ci and fast_qv is not None:
+            from . import cognitive_index as CI
+            ci = CI.index()
+            if k == "records" and kw.get("doc_sources"):
+                rows = ci.search_records_fast(fast_qv, doc_sources=kw["doc_sources"], limit=n, max_privacy=max_privacy)
+                if max_privacy == "cloud_allowed" and rows:
+                    from .read_policy import filter_cloud_rows
+                    with connection() as c:
+                        rows = filter_cloud_rows(c, rows)
+                return rows[:n]
+            if k == "g0":
+                rows = ci.search_g0_fast(fast_qv, limit=n, max_privacy=max_privacy)
+                if max_privacy == "cloud_allowed" and rows:
+                    from .read_policy import filter_cloud_rows
+                    with connection() as c:
+                        rows = filter_cloud_rows(c, rows, generations=["g0"])
+                return rows[:n]
+            if k == "knowledge" and kw.get("generations") == ["g1"]:
+                # Exact cosine over all 46k active g1 items (~9 ms) fused with GIN FTS (< 25 ms, NO HNSW!)
+                vec_hits = ci.search_vec(fast_qv, top_k=n, max_privacy=max_privacy, entity_boost=fast_eboost)
+                rrf: dict[str, float] = {}
+                by_id: dict[str, dict] = {}
+                for rank, h in enumerate(vec_hits):
+                    rrf[h["id"]] = rrf.get(h["id"], 0.0) + 1.0 / (50 + rank) * (1.0 + 0.4 * h["score"])
+                    by_id[h["id"]] = {"ref_id": h["id"], "kind": "derived", "occurred_at": h["valid_from"],
+                                      "source": "l3.extract", "label": h["kind"], "thread_id": None,
+                                      "text": h["content"], "privacy_class": h["privacy_class"],
+                                      "generation": "g1", "actor": None, "lane": "knowledge"}
+                # Fast GIN FTS for exact rare keywords (brand/project names: Kew, Primrose, Revolut, Astra...)
+                try:
+                    with connection() as c:
+                        kws = search.keywords(c, query)
+                        if kws:
+                            allowed_cls = privacy.allowed_classes(max_privacy)
+                            fts_w = "not c.hidden and c.dup_of is null and c.privacy_class = any(%s) and c.kind = 'derived' and c.generation = 'g1'"
+                            fts_rows = search._fts(c, fts_w, [allowed_cls], kws, min(n, 30))
+                            if fts_rows:
+                                cids = [r["chunk_id"] for r in fts_rows]
+                                full = c.execute("""select c.chunk_id, c.kind, c.ref_id::text ref_id, c.occurred_at, c.source,
+                                                           c.label, c.thread_id, c.text, c.privacy_class, c.generation
+                                                    from search.chunks c where c.chunk_id = any(%s)""", (cids,)).fetchall()
+                                by_cid = {r["chunk_id"]: r for r in full}
+                                for rank, r in enumerate(fts_rows):
+                                    fr = by_cid.get(r["chunk_id"])
+                                    if not fr:
+                                        continue
+                                    rid = fr["ref_id"]
+                                    rrf[rid] = rrf.get(rid, 0.0) + 1.15 / (50 + rank)
+                                    by_id.setdefault(rid, {**fr, "actor": None, "lane": "knowledge"})
+                except Exception:  # noqa: BLE001 — exact vector results still stand
+                    pass
+                ordered = sorted(rrf, key=rrf.get, reverse=True)[:max(n + 10, n)]
+                rows = [{**by_id[rid], "score": rrf[rid]} for rid in ordered if rid in by_id]
+                if max_privacy == "cloud_allowed" and rows:
+                    from .read_policy import filter_cloud_rows
+                    with connection() as c:
+                        rows = filter_cloud_rows(c, rows, generations=["g1"])
+                return rows[:n]
+        return search.search(query, limit=n, max_privacy=max_privacy, history=history, **kw)
+
+    cand = {k: pool.submit(_fetch_cand, k, kw, n) for k, (kw, n, _) in want.items()}
 
     def ranked():
         pools = {k: (f.result(), want[k][2]) for k, f in cand.items()}
@@ -788,7 +1040,7 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         if "knowledge" in pools and len(pools["knowledge"][0]) < 3:      # thin knowledge: both lanes
             pools["both"] = (search.search(query, limit=CANDIDATES["evidence"], max_privacy=max_privacy,
                                            history=history), 12)
-        out = search.rerank_pools(query, pools)
+        out = search.rerank_pools(query, pools, timeout=2.2)
         return {k: (v if k == "evidence" else search.dedupe(v)) for k, v in out.items()}
     rank = pool.submit(ranked)
     state_fut = None
@@ -935,15 +1187,20 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     if b["people"] > 0:
         t = time.perf_counter()
         in_state = (sections.get("state") and state_key or "").removeprefix("person:")
-        # LOD (07/12/2026, Monsieur § 19): the understanding's share follows the request — one person named = the message
-        # is about her, three times the section's budget of points chosen by the message; several = shared; the card
-        # keeps its own budget per person; three people at most at that depth
         who = named[:3]
-        deep = int(b["people"] * 3 / max(1, len(who)))
-        lines = [l for eid in who for l in ((_card_lines(eid) if eid != in_state   # the relation already says it
+        targeted_props = bool(_wanted_prop_keys(query))
+        # Granular LOD: focused factual property questions get prioritized properties + tighter understanding slice;
+        # open questions about a person keep full understanding depth (3x section budget).
+        deep = int(b["people"] * (1.2 if targeted_props else 3.0) / max(1, len(who)))
+        lines = [l for eid in who for l in ((_card_lines(eid, query=query) if eid != in_state
                                              else _thread_lines(social.person_card(eid, "cloud_allowed")["conversations"]))
                                             + _understanding_lines(eid, query, deep))]
-        text, used = _clip(lines, (2 * b["people"] + deep) * max(1, len(who)))   # the card measures ~1-2× the section budget
+        # Explicit disambiguation when an ambiguous bare name (e.g. 'Lucas') appears without surname
+        lines += ambiguous_people_in(query, already_matched=who)
+        # Granular structured properties for non-person active entities (projects, places, tools) mentioned in query
+        lines += _entity_property_lines(query, max_privacy, set(who) | ({in_state} if in_state else set()))
+        cap_mult = 1.6 if targeted_props else 2.0
+        text, used = _clip(lines, int((cap_mult * b["people"] + deep) * max(1, len(who))))
         if text:
             sections["people"] = text
         trace["sections"]["people"] = {"tokens": used, "ms": round((time.perf_counter() - t) * 1000)}

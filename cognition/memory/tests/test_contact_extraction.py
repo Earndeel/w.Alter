@@ -33,7 +33,7 @@ class Model:
         self.answer, self.calls = answer, []
 
     def __call__(self, messages, **kw):
-        prompt = messages[0]["content"]
+        prompt = "\n\n".join(m["content"] for m in messages[::-1])   # data, then the rules (15/12/2026)
         self.calls.append(prompt)
         part = prompt.split(MARK, 1)[1].split("\n\nRends un JSON", 1)[0]
         lines = [l for l in part.strip().splitlines() if re.match(r"^\d+\. \[", l)]
@@ -243,10 +243,12 @@ def test_a_contact_exchange_is_read_whole_once_the_conversation_is_calm():
     r = extract2.process_thread("beeper", chat, chat=model)
     assert r["segments"] == 0 and r["waiting"] == 3 and not model.calls        # still going: it waits
     r = extract2.process_thread("beeper", chat, chat=model, now=NOW + timedelta(minutes=15))
+    assert r["segments"] == 0 and not model.calls        # 15/12/2026: 25 min of calm is not yet the hour it waits for
+    r = extract2.process_thread("beeper", chat, chat=model, now=NOW + timedelta(minutes=55))
     assert r["segments"] == 1 and len(model.calls) == 1                         # calm: the whole exchange, once
     assert "On se fait un ciné" in model.calls[0] and "Dis-moi vite" in model.calls[0]
     say(c, chat, "owner", "oui", at=NOW)
-    r = extract2.process_thread("beeper", chat, chat=model, now=NOW + timedelta(minutes=25))
+    r = extract2.process_thread("beeper", chat, chat=model, now=NOW + timedelta(minutes=65))
     assert r["segments"] == 1 and len(model.calls) == 2 and last                # the lone « oui » is read
 
 

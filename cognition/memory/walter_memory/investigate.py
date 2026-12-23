@@ -37,13 +37,13 @@ log = logging.getLogger(__name__)
 
 PROCESSOR = "memory.investigation"
 VERSION = "1"
-CLIENT_TAG = "builder-understanding"        # its toolset in /walter/core/config/toolsets.toml
+CLIENT_TAG = "builder-understanding"        # its toolset: core config toolsets.toml
 READ_TOOLS = ("memory_search", "memory_events", "memory_view", "memory_context", "memory_recall", "person_lookup",
               "vault_search", "finance_totals")      # finance_totals: bank aggregates only (06/12/2026)
 DEFAULTS = {"model": "claude-opus-5-5", "effort": "high", "accounts": ["anthropic-pro-2"],
             "grants": {"anthropic-pro": "claude-subscription", "anthropic-pro-2": "claude-subscription-2"},
             "dev_account": "anthropic-pro-2", "dev_quiet_min": 45, "ceiling": 80, "margin": 0, "session_max": 35, "timeout_s": 2700,
-            "max_api_value_usd": 40, "first_evidence": 25, "renew_share": 0.25, "renew_min": 10, "per_day": 4, "verify": True, "verify_effort": "high",
+            "max_api_value_usd": 15, "first_evidence": 25, "renew_share": 0.25, "renew_min": 10, "per_day": 4, "verify": True, "verify_effort": "high",
             "cloud_ceiling": "redacted_cloud"}
 
 SYSTEM = """Tu es le Builder de W.Alter, ici en mission d'ENQUÊTE DE COMPRÉHENSION pour Walter Memory — pas de développement :
@@ -304,6 +304,15 @@ def brief(key: str, version: int | None = None) -> dict:
                     lines.append(f"Q{len(qmap)} [question ouverte, relation] {q}")
             else:
                 lines.append(f"\nAucune compréhension de la relation ({pair}) pour l'instant.")
+        if person or use_name == "bond":
+            try:
+                from . import style as _style
+                st_lines = _style.lines(_style.toward(base, conn=conn), title, include_samples=True)
+                if st_lines:
+                    lines += ["\nStyle et dynamique pragmatique de communication mesurés (S0, à croiser avec les messages bruts) :",
+                              *[f"- {sl}" for sl in st_lines]]
+            except Exception:  # noqa: BLE001
+                pass
         land = _landscape(conn, target, readable)
         if land:
             lines += ["\nPaysage de ce que Memory sait (comptes seulement) :", *[f"- {x}" for x in land]]
@@ -706,8 +715,9 @@ def direct(key: str, *, engine: str = "opus", account: str | None = None, model:
     refs, text = _render(use, title, ev, prev, ents, False)
     question = facet_question(aspect, base) if aspect else \
         OWNER_QUESTION if use_name == "entity" and base == "owner" else use.question
-    system = PROMPT.format(question=question, room=_room(ev), more_form="", more_rule="",
-                           links_form=LINKS_FORM if ents else "", links_rule=LINKS_RULE if ents else "")
+    from .understanding import prompt as _prompt
+    system, lead = _prompt(question, _room(ev), links=bool(ents))      # 15/12/2026: the question leads the data
+    text = lead + text
     cls = privacy.strictest("cloud_allowed", *(r["cls"] for r in ev))
     if engine == "sol":
         t0 = time.monotonic()
@@ -1568,7 +1578,8 @@ def _course_state() -> dict:
         return {}
 
 
-def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) -> dict:
+def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None,
+          pre_ev: list[dict] | None = None, pre_gone: int | None = None) -> dict:
     """What one understanding needs after what arrived: wait | refresh | investigate (OBSERVATION: nothing is applied).
     Code first (no Decision when nothing significant arrived since the understanding — or since the last « wait »), then
     Walter Decision (signal understanding_course), asked once per state. `last` = this key's last observed outcome."""
@@ -1590,12 +1601,25 @@ def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) 
                                             (base.split("+"), list(U.NO_ROUTINE))).fetchone():
             return {"key": key, "course": "skip", "why": "logiciel W.Alter : pas de compréhension de routine (sa documentation fait foi)"}
         prev = U.current(conn, key)
-        ev, gone = U._gather(conn, use, target, prev)
+        if pre_ev is not None and pre_gone is not None:
+            ev, gone = pre_ev, pre_gone
+        else:
+            ev, gone = U._gather(conn, use, target, prev)
         s = U.significance(use, ev, prev, gone)
         mark_ = "" if not prev else (prev["attributes"].get("looked_at") or (prev["watermark"].isoformat() if prev["watermark"] else ""))
         fresh = [r for r in ev if r["seen"].isoformat() > mark_ and r["kind"] != "comptage"]
-        waited = (last or {}).get("course") == "wait" and (last or {}).get("seen")
-        since = [r for r in fresh if r["seen"].isoformat() > last["seen"]] if waited else fresh
+        # 17/12/2026: only a wait decided by Decision / impact_gate (decision_seen) advances the baseline for subsequent
+        # weighing. Code-level waits ("poids < need") never discard accumulated evidence (fixes drip-feed Zeno starvation).
+        _last = last or {}
+        if _last.get("course") == "wait" and "decision_seen" in _last:
+            wait_mark = _last.get("decision_seen")
+        elif (_last.get("course") == "wait" and _last.get("seen") and _last.get("by") != "code"
+              and not str(_last.get("why") or "").startswith(("poids ", "rien de nouveau"))):
+            wait_mark = _last.get("seen")
+        else:
+            wait_mark = None
+        waited = bool(wait_mark)
+        since = [r for r in fresh if r["seen"].isoformat() > wait_mark] if waited else fresh
         sits, tot = _situations(conn, since)
         imp = _importance(conn, base)
         inv = (prev or {}).get("investigated") or {}
@@ -1629,6 +1653,23 @@ def weigh(key: str, *, decide=None, ask: bool = True, last: dict | None = None) 
         # 06/12/2026 (Monsieur): an outside service is kept current only when something of real personal or operational value
         # arrives — his own decision, commitment or instruction about it; its knowledge stays searchable meanwhile
         return {**row, "course": "wait", "by": "code", "why": "outil : aucune décision ni consigne de Monsieur à son sujet"}
+    # Cognitive V2 event-driven S1 epistemic novelty gate (replaces arbitrary cooldowns & d1.2-ultra's 0.88%-wait rubber stamp):
+    # Triggers IMMEDIATELY on critical owner decisions/contradictions or genuine semantic novelty (impact >= 1.8),
+    # while filtering ephemeral agent worklog chatter & redundant paraphrases without burning Decision/LLM quota.
+    if prev and not strong and gone == 0 and len(base) == 36 and "+" not in base:
+        try:
+            from . import cognitive_index as CI
+            ci = CI.index()
+            if ci.is_prod_db():
+                derived_since = [r for r in since if r.get("ref") == "derived"]
+                if derived_since:
+                    nov = ci.entity_novelty(base, derived_since)
+                    row["novelty_s1"] = nov
+                    if not nov["critical"] and nov["impact"] < 1.8 and nov["novel_count"] < 2:
+                        return {**row, "course": "wait", "by": "impact_gate",
+                                "why": f"impact épistémique S1 faible ({nov['impact']:.2f} < 1.8, {nov['novel_count']} fait(s) nouveau(x))"}
+        except Exception:  # noqa: BLE001 — fail open to Decision if S1 index unavailable
+            pass
     if not ask:
         return {**row, "course": "to_decision", "by": "code"}
     state = {"about": (prev or {}).get("title") or U._name_of(base) + (f" — {aspect}" if aspect else ""), "importance": imp,
@@ -1756,8 +1797,17 @@ def course_record(key: str, r: dict) -> None:
     with open(d / "state.lock", "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         st = _course_state()
-        st[key] = {"course": r["course"], "seen": r["seen"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                   **({"why": r["why"]} if r.get("why") else {})}
+        prev_st = st.get(key) or {}
+        entry = {"course": r["course"], "seen": r["seen"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                 **({"by": r["by"]} if r.get("by") else {}),
+                 **({"why": r["why"]} if r.get("why") else {})}
+        if r["course"] == "wait":
+            if r.get("by") in ("decision", "impact_gate") or "confirmations" in str(r.get("why") or ""):
+                entry["decision_seen"] = r["seen"]
+            else:
+                # Code-level weight wait: preserve any earlier Decision cutoff without discarding newly accumulated items
+                entry["decision_seen"] = prev_st.get("decision_seen")
+        st[key] = entry
         tmp = d / "state.json.tmp"
         tmp.write_text(json.dumps(st, ensure_ascii=False))
         os.chmod(tmp, 0o600)
@@ -1813,19 +1863,43 @@ def _dev_busy(minutes: int) -> bool:
 
 
 def capacity(cfg: dict | None = None) -> dict:
-    """The account an investigation may use now: each in order, under the week's pace guard (quota.background); the
-    development account only while development is quiet."""
+    """Ask Router's centralized allocator (`memory_synthesis`, background, subscription_only) which account & model
+    should run a deep investigation right now; falls back to direct local meter checks if gateway is unreachable."""
     from . import quota
     cfg = cfg or settings()
     why = []
+    # Prefer Router's centralized live multi-account / multi-subscription allocator in production
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        alloc = quota.router_allocation("memory_synthesis", priority="background", access_policy="subscription_only")
+        if alloc and isinstance(alloc.get("pool"), list):
+            for cand in sorted((p for p in alloc["pool"] if p.get("eligible")),
+                               key=lambda x: -float(x.get("effective_score") or x.get("score") or 0.0)):
+                prov = cand.get("provider")
+                acc = cand.get("account") or ("google-ai-pro" if prov == "antigravity" else prov)
+                if acc == cfg.get("dev_account") and _dev_busy(cfg["dev_quiet_min"]):
+                    why.append(f"{acc} : développement en cours")
+                    continue
+                if prov == "claude-pro":
+                    return {"ok": True, "account": acc, "model": cand.get("model") or cfg["model"],
+                            "effort": cand.get("reasoning") or cfg["effort"], "via": "router_allocation",
+                            "score": cand.get("score")}
+                if prov == "antigravity":
+                    try:
+                        _agy_paths()
+                        return {"ok": True, "account": "google-ai-pro", "model": cand.get("model") or "gemini-4-neon",
+                                "effort": cand.get("reasoning") or "high", "via": "router_allocation",
+                                "score": cand.get("score")}
+                    except Exception:  # noqa: BLE001
+                        why.append("google-ai-pro : CLI Antigravity indisponible")
+            if why:
+                return {"ok": False, "reasons": why}
+            return {"ok": False, "reasons": [f"Router: aucun abonnement disponible ({alloc.get('retry_until')})"]}
     for acc in cfg["accounts"]:
         m = quota._meter(acc)
         g = quota.background({"subscription": acc, "ceiling": cfg["ceiling"], "margin": cfg["margin"]}, meter=m)
         if not g["ok"]:
             why.append(g.get("reason") or acc)
             continue
-        # measured 04/12: one investigation of the owner = ~57 % of a Pro account's five-hour window; start only when the
-        # whole investigation fits, so Walter's own Opus answers (L3 on the same account) are never starved
         short = (m or {}).get("session") or {}
         if short.get("used_percent") is None or float(short["used_percent"]) > float(cfg["session_max"]):
             why.append(f"{acc} : fenêtre de 5 h à {short.get('used_percent', '?')} % (maximum pour démarrer : {cfg['session_max']} %)")
@@ -1833,8 +1907,111 @@ def capacity(cfg: dict | None = None) -> dict:
         if acc == cfg.get("dev_account") and _dev_busy(cfg["dev_quiet_min"]):
             why.append(f"{acc} : développement en cours")
             continue
-        return {"ok": True, "account": acc, **g}
+        return {"ok": True, "account": acc, "model": cfg["model"], "effort": cfg["effort"], **g}
     return {"ok": False, "reasons": why}
+
+
+def prioritize_queue(rows: list[dict]) -> list[dict]:
+    """Order queued investigations by real human/relational importance, evidence richness, recency, and cognitive deficit
+    (owner always first; then family/high-volume active contacts whose current views are thinnest or uninvestigated)."""
+    import math
+    if len(rows) <= 1:
+        return list(rows)
+    eids = sorted({r["key"].split(":", 1)[1].split("/")[0] for r in rows
+                   if ":" in r["key"] and len(r["key"].split(":", 1)[1].split("/")[0]) == 36})
+    info: dict[str, dict] = {}
+    if eids:
+        with connection() as conn:
+            me = conn.execute("select entity_id::text id from core.entities where coalesce((attributes->>'is_self')::boolean, false) limit 1").fetchone()
+            o = me["id"] if me else None
+            for x in conn.execute("""
+                select e.entity_id::text id, e.entity_type t,
+                       coalesce(rb.messages, 0) msgs, rb.last_contact,
+                       (select count(*) from core.derived_items d where e.entity_id = any(d.subject_entity_ids)
+                          and d.status in ('derived','verified') and d.generation='g1') g1,
+                       exists (select 1 from core.relationships rel where rel.predicate='family_of' and rel.status='derived'
+                               and ((rel.subject_id=e.entity_id and rel.object_id=%s::uuid)
+                                    or (rel.object_id=e.entity_id and rel.subject_id=%s::uuid))) fam,
+                       coalesce((select jsonb_array_length(coalesce(vv.source_refs->'points', '[]'::jsonb))
+                                 from views.version vv where vv.view_key='entity:'||e.entity_id::text and vv.depth='synthesis'
+                                 order by vv.version desc limit 1), 0) ent_pts,
+                       exists (select 1 from views.view v where v.view_key='entity:'||e.entity_id::text
+                               and v.status='active' and v.attributes ? 'investigated_at') inv
+                from core.entities e
+                left join kardex.relationship_baselines rb on rb.entity_id = e.entity_id and rb.window_name = 'all'
+                where e.entity_id = any(%s::uuid[])""", (o, o, eids)).fetchall():
+                info[x["id"]] = dict(x)
+    now = datetime.now(timezone.utc)
+
+    def score(r: dict):
+        k = r["key"]
+        if k.startswith("entity:owner"):
+            return (0, -1e9, r["dirty_since"])
+        eid = k.split(":", 1)[1].split("/")[0] if ":" in k else ""
+        d = info.get(eid)
+        if not d:
+            return (2, 0.0, r["dirty_since"])
+        rec_mult = 1.0
+        if d.get("last_contact"):
+            days = max(0.0, (now - d["last_contact"]).total_seconds() / 86400.0)
+            rec_mult = 1.5 if days <= 60 else (1.1 if days <= 180 else 0.7)
+        s = (
+            (18.0 if d.get("fam") else 0.0)
+            + 2.5 * math.log1p(int(d.get("msgs") or 0)) * rec_mult
+            + 2.0 * math.log1p(int(d.get("g1") or 0))
+            + (12.0 if not d.get("inv") else 0.0)
+            + max(0.0, 10.0 - float(d.get("ent_pts") or 0)) * 1.2
+        )
+        return (1, -s, r["dirty_since"])
+    return sorted(rows, key=score)
+
+
+def enqueue_deepening(limit: int = 3, *, min_msgs: int = 300, min_g1: int = 50) -> list[str]:
+    """Progressively enqueue the highest-value uninvestigated contacts (importance × evidence richness × cognitive
+    deficit) into `memory.investigation` so organic maturation deepens the core human circle smoothly."""
+    from . import processing
+    with connection() as conn:
+        me = conn.execute("select entity_id::text id from core.entities where coalesce((attributes->>'is_self')::boolean, false) limit 1").fetchone()
+        o = me["id"] if me else None
+        rows = conn.execute("""
+            select e.entity_id::text id, e.canonical_name name, rb.messages msgs, rb.last_contact,
+                   (select count(*) from core.derived_items d where e.entity_id = any(d.subject_entity_ids)
+                      and d.status in ('derived','verified') and d.generation='g1') g1,
+                   exists (select 1 from core.relationships rel where rel.predicate='family_of' and rel.status='derived'
+                           and ((rel.subject_id=e.entity_id and rel.object_id=%s::uuid)
+                                or (rel.object_id=e.entity_id and rel.subject_id=%s::uuid))) fam,
+                   coalesce((select jsonb_array_length(coalesce(vv.source_refs->'points', '[]'::jsonb))
+                             from views.version vv where vv.view_key='entity:'||e.entity_id::text and vv.depth='synthesis'
+                             order by vv.version desc limit 1), 0) ent_pts
+            from core.entities e
+            join kardex.relationship_baselines rb on rb.entity_id = e.entity_id and rb.window_name = 'all'
+            where e.entity_type = 'person' and e.status = 'active'
+              and coalesce(e.attributes->>'is_self', 'false') <> 'true'
+              and rb.messages >= %s
+              and not exists (select 1 from views.view v where v.view_key = 'entity:' || e.entity_id::text
+                              and v.status = 'active' and v.attributes ? 'investigated_at')
+              and not exists (select 1 from processing.queue q where q.processor = %s
+                              and q.key = 'entity:' || e.entity_id::text)
+        """, (o, o, min_msgs, PROCESSOR)).fetchall()
+        import math
+        now = datetime.now(timezone.utc)
+        scored = []
+        for r in rows:
+            if int(r["g1"] or 0) < min_g1:
+                continue
+            days = max(0.0, (now - r["last_contact"]).total_seconds() / 86400.0) if r.get("last_contact") else 365.0
+            rec_mult = 1.5 if days <= 60 else (1.1 if days <= 180 else 0.7)
+            sc = ((18.0 if r["fam"] else 0.0)
+                  + 2.5 * math.log1p(int(r["msgs"])) * rec_mult
+                  + 2.0 * math.log1p(int(r["g1"]))
+                  + max(0.0, 10.0 - float(r["ent_pts"] or 0)) * 1.2)
+            scored.append((sc, f"entity:{r['id']}"))
+        scored.sort(key=lambda x: -x[0])
+        queued = []
+        for _, key in scored[:limit]:
+            processing.mark(conn, PROCESSOR, key, reason="progressive deepening", settle=0)
+            queued.append(key)
+        return queued
 
 
 def run_due(*, dry: bool = False) -> dict:
@@ -1862,27 +2039,54 @@ def run_due(*, dry: bool = False) -> dict:
     cap = capacity(cfg)
     if not cap["ok"]:
         return {"status": "waiting_capacity", **cap, "due": len(rows), "slices_left": len(left)}
-    if left:                    # his history first; one other reading a day at most until it is finished
-        from . import tranches
+    if left:                    # his history first whenever a slice IS ready; never deadlock other investigations when waiting for catchup
+        from . import quota, tranches
         with connection() as conn:
             ready = tranches.ready(conn)
         if ready:
             if dry:
                 return {"status": "dry", "slice": ready["id"], "account": cap["account"]}
             return tranches.tick()          # its own lock, ceiling and capacity
-        if sum(not c["purpose"].startswith("investigate tranche") for c in calls) >= 1:
-            return {"status": "owner_history_first", "slices_left": len(left), "due": len(rows)}
+        non_tranche_today = sum(not c["purpose"].startswith("investigate tranche") for c in calls)
+        # Allow smooth organic maturation of queued entity/project investigations when Router reports healthy surplus
+        # (cadence >= 0.6) and no historical slice is ready yet, while keeping owner history priority on tight quotas.
+        surplus_cadence = quota.background_cadence_factor() if not os.environ.get("PYTEST_CURRENT_TEST") else 0.0
+        allowed_non_tranche = int(cfg["per_day"]) if surplus_cadence >= 0.6 else 1
+        if non_tranche_today >= allowed_non_tranche:
+            return {"status": "owner_history_first", "slices_left": len(left), "due": len(rows), "today": non_tranche_today}
         rows = [r for r in rows if not r["key"].startswith("entity:owner")]
         if not rows:
             return {"status": "waiting_history", "slices_left": len(left)}
-    row = sorted(rows, key=lambda r: (not r["key"].startswith("entity:owner"), r["dirty_since"]))[0]
+    # Periodic transversal Cold-Audit S3B reflection: refresh cross-entity clusters every 24h when surplus is healthy
+    cluster_out = None
+    if not dry and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            with connection() as conn:
+                fresh_cl = conn.execute("""select 1 from views.view where view_key like 'cluster:%%' and status = 'active'
+                                           and updated_at > now() - interval '24 hours' limit 1""").fetchone()
+            if not fresh_cl:
+                from . import quota
+                if quota.background_cadence_factor() >= 0.6:
+                    cluster_out = run_clusters(top_k=3)
+        except Exception as e:  # noqa: BLE001 — transversal reflection never blocks queued investigations
+            log.warning("periodic cluster_synthesis: %s", e)
+    # Progressive deepening: when Router surplus is healthy, ensure high-value uninvestigated contacts enter the queue
+    if not dry and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from . import quota
+            if quota.background_cadence_factor() >= 0.6 and len(rows) < 25:
+                enqueue_deepening(limit=3)
+                rows = processing.due(PROCESSOR, limit=50)
+        except Exception as e:  # noqa: BLE001
+            log.warning("progressive deepening enqueue: %s", e)
+    row = prioritize_queue(rows)[0]
     if dry:
         return {"status": "dry", "key": row["key"], "account": cap["account"]}
     try:
         with _DeepLock() as lk:
             if not lk.ok:
                 return {"status": "busy"}
-            res = run(row["key"], account=cap["account"])
+            res = run(row["key"], account=cap["account"], model=cap.get("model"), effort=cap.get("effort"))
     except Exception as e:  # noqa: BLE001
         processing.failed(row, e)
         return {"status": "failed", "key": row["key"], "error": str(e)[:200]}
@@ -1890,7 +2094,8 @@ def run_due(*, dry: bool = False) -> dict:
         processing.failed(row, RuntimeError(res.get("error") or "failed"))
     else:
         processing.done(row)
-    return {"status": res.get("status"), "key": row["key"], "meta": res.get("meta")}
+    return {"status": res.get("status"), "key": row["key"], "meta": res.get("meta"),
+            **({"clusters": len(cluster_out.get("syntheses") or [])} if cluster_out else {})}
 
 
 def status() -> dict:
@@ -1900,6 +2105,115 @@ def status() -> dict:
         done_ = conn.execute("""select view_key, attributes->>'investigated_at' as "at" from views.view where attributes ? 'investigated_at'
                                 order by 2 desc limit 20""").fetchall()
     return {"queued": [dict(r) for r in q], "investigated": [dict(r) for r in done_], "capacity": capacity()}
+
+
+# ---------------------------------------------------------------- Phase 3: Cross-cutting cluster synthesis (S3B Cold Audit)
+CLUSTER_SYSTEM = """Tu es le moteur de synthèse transversale (Cold Audit S3B) de W.Alter.
+À partir d'une grappe d'entités connectées détectée par le graphe épistémique S1, de faits ponts datés et de contradictions
+ouvertes, produis une compréhension transversale concise et rigoureuse :
+- Identifie les dépendances réelles, synergies, tensions ou angles morts entre ces projets, personnes et outils.
+- Chaque point DOIT citer les identifiants de preuves exacts fournis (derived:<uuid>). Aucune extrapolation non prouvée.
+- Remets en question les hypothèses implicites quand deux faits bruts divergent.
+Rends un JSON : {"title": "nom court de la grappe", "summary": "2-4 phrases de synthèse transversale",
+  "insights": [{"text": "...", "kind": "interdépendance|tension|synergie|angle_mort|évolution", "refs": ["derived:..."]}],
+  "open_questions": ["question utile à clarifier avec Monsieur"]}"""
+
+
+def cross_cutting_brief(entity_ids: list[str], *, max_privacy: str = "cloud_allowed") -> dict:
+    """Build a Cold-Audit S3B cross-cutting synthesis brief from S1 graph communities + raw bridge facts."""
+    from . import context_slice
+    sl = context_slice.for_synthesis_cluster(entity_ids, max_privacy=max_privacy)
+    lines = ["Entités de la grappe cognitive : " + ", ".join(f"{e['name']} ({e['type']})" for e in sl["entities"])]
+    if sl["bridge_facts"]:
+        lines.append("\nFaits ponts durables reliant ces entités :")
+        for f in sl["bridge_facts"]:
+            lines.append(f"- [derived:{f['id']} | {f['date']} | {f['who']} | {', '.join(f['entities'])}] {f['text']}")
+    if sl["contradictions"]:
+        lines.append("\nContradictions ouvertes dans la grappe :")
+        for c in sl["contradictions"]:
+            lines.append(f"- {c['a']}  ⚔️  {c['b']}")
+    return {"slice": sl, "text": "\n".join(lines)}
+
+
+def run_clusters(*, top_k: int = 3, dry: bool = False, budget: str = "recurring") -> dict:
+    """Periodic or on-demand cross-cutting reflection over the top S1 cognitive clusters via Router (`memory_synthesis`,
+    background, subscription_only). Populates `views.evidence` for every cited derived item and member entity view so
+    transversal clusters participate in dependency-driven re-evaluation."""
+    from . import cognitive_index as CI, llm
+    ci = CI.index()
+    clusters, bridges = ci.communities_and_bridges(min_size=4, top_clusters=max(top_k, 5))
+    out = {"clusters_found": len(clusters), "bridges_top": bridges[:8], "syntheses": []}
+    if dry or not clusters:
+        out["clusters"] = [{"size": c["size"], "weight": c["weight"],
+                            "top": [f"{e['name']} ({e['type']})" for e in c["entities"][:6]]} for c in clusters[:top_k]]
+        return out
+    for idx_c, cl in enumerate(clusters[:top_k], 1):
+        b = cross_cutting_brief(cl["entity_ids"])
+        if len(b["slice"]["bridge_facts"]) < 2:
+            continue
+        res = llm.chat(
+            [{"role": "system", "content": CLUSTER_SYSTEM}, {"role": "user", "content": b["text"]}],
+            poste="memory_synthesis",
+            priority="background",
+            access_policy="subscription_only",
+            processor="memory.cluster_synthesis", processor_version="1",
+            privacy_class="cloud_allowed", budget=budget,
+            purpose=f"cluster synthesis #{idx_c}",
+            cache_key="cluster_synthesis:v1",
+            response_format={"type": "json_object"},
+            max_tokens=12000,
+            timeout=240,
+        )
+        raw = (res.get("content") or "").strip()
+        try:
+            data = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+        except ValueError:
+            continue
+        slug = re.sub(r"[^a-z0-9]+", "-", (cl["entities"][0]["name"] or f"c{idx_c}").lower()).strip("-")[:40]
+        vkey = f"cluster:{slug}"
+        title = str(data.get("title") or cl["entities"][0]["name"])[:120]
+        body_lines = [str(data.get("summary") or "")]
+        cited_derived: list[str] = []
+        allowed_derived = {str(f["id"]) for f in (b["slice"].get("bridge_facts") or [])}
+        for ins in (data.get("insights") or [])[:12]:
+            if isinstance(ins, dict) and ins.get("text"):
+                refs = ", ".join(str(x) for x in (ins.get("refs") or [])[:3])
+                body_lines.append(f"- [{ins.get('kind', 'synergie')}] {ins['text']}" + (f" ({refs})" if refs else ""))
+                for rref in (ins.get("refs") or []):
+                    rid = str(rref).removeprefix("derived:").strip()
+                    if rid in allowed_derived and rid not in cited_derived:
+                        cited_derived.append(rid)
+        for q in (data.get("open_questions") or [])[:4]:
+            body_lines.append(f"- Question ouverte : {q}")
+        content = "\n".join(x for x in body_lines if x)
+        used_model = res.get("model")
+        with connection() as conn:
+            conn.execute("""insert into views.view (view_key, domain, horizon, title, status, generation, kind, entity_ids,
+                                privacy_class, attributes)
+                            values (%s, 'projects', 'medium', %s, 'active', 'g1', 'relation', %s::uuid[], 'cloud_allowed', %s::jsonb)
+                            on conflict (view_key) do update set updated_at = now(), title = excluded.title,
+                                entity_ids = excluded.entity_ids, status = 'active', attributes = excluded.attributes""",
+                         (vkey, title, cl["entity_ids"], json.dumps({"builder": "cluster_synthesis@1", "model": used_model,
+                                                                     "provider": res.get("provider")})))
+            conn.execute("""insert into views.version (view_key, depth, version, content, source_refs, watermark, builder, model, privacy_class)
+                            values (%s, 'overview', coalesce((select max(version) from views.version where view_key = %s and depth = 'overview'), 0) + 1,
+                                    %s, %s::jsonb, now(), 'cluster_synthesis@1', %s, 'cloud_allowed')""",
+                         (vkey, vkey, content, json.dumps({"insights": data.get("insights") or [], "entities": cl["entity_ids"]}, ensure_ascii=False), used_model))
+            # Index dependency links in views.evidence (cited derived items + member entity views)
+            conn.execute("delete from views.evidence where view_key = %s and added_by = 'cluster_synthesis@1'", (vkey,))
+            for rid in cited_derived:
+                conn.execute("""insert into views.evidence (view_key, ref_kind, ref_id, role, confidence, privacy_class, added_by)
+                                values (%s, 'derived', %s, 'supports', 0.9, 'cloud_allowed', 'cluster_synthesis@1')
+                                on conflict do nothing""", (vkey, rid))
+            for eid in cl["entity_ids"]:
+                ek = f"entity:{eid}"
+                if conn.execute("select 1 from views.view where view_key = %s and status = 'active'", (ek,)).fetchone():
+                    conn.execute("""insert into views.evidence (view_key, ref_kind, ref_id, role, confidence, privacy_class, added_by)
+                                    values (%s, 'view', %s, 'member', 0.9, 'cloud_allowed', 'cluster_synthesis@1')
+                                    on conflict do nothing""", (vkey, ek))
+        out["syntheses"].append({"view_key": vkey, "title": title, "insights": len(data.get("insights") or []),
+                                 "evidence_links": len(cited_derived), "model": used_model, "provider": res.get("provider")})
+    return out
 
 
 # ---------------------------------------------------------------- verification: what really goes to Anthropic

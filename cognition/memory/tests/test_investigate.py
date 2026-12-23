@@ -92,7 +92,7 @@ def test_the_routine_revises_an_investigated_understanding_point_by_point_and_we
     assert u["points"][0]["connects"][0]["label"] == "Autre projet"        # a revised point keeps its connections
 
 
-def test_new_evidence_on_an_investigated_understanding_goes_to_the_builder_not_to_the_routine_model(monkeypatch):
+def test_new_evidence_on_an_investigated_understanding_refreshes_differentially_and_weighs_builder(monkeypatch):
     e, other = thing("person"), shared("project", "Autre projet")
     ids = [item([e, other], f"Constat {i}") for i in range(6)]
     key = f"entity:{e}"
@@ -101,11 +101,16 @@ def test_new_evidence_on_an_investigated_understanding_goes_to_the_builder_not_t
         item([e], f"Nouveau constat {i}")
     weighed = []
     monkeypatch.setattr(investigate, "consider", lambda k, **kw: weighed.append(k) or {"status": "queued"})
-    m = Model(lambda text: {"points": [], "open_questions": []})
+    dry = understanding.understand(key, dry_run=True)
+    assert dry["status"] == "dry_run" and dry["rewrite"] is False and dry["differential_deep"] is True
+    m = Model(lambda text: {"points": [point("Nouvelle évolution récente.", ["K1"])], "open_questions": []})
     r = understanding.understand(key, chat=m, decide=decide("deepen"))
-    assert r["status"] == "to_builder" and r["consider"] == "queued" and weighed == [key]
-    assert not m.seen                                                       # the routine model was never asked
-    assert understanding.understand(key, dry_run=True)["status"] == "to_builder"
+    assert r["status"] == "stored" and r["rewrite"] is False and len(m.seen) == 1
+    assert "P1 [" in m.seen[0]                                              # existing Builder points preserved & shown
+    assert weighed == [key]                                                 # Builder still weighed for major drift
+    with connection() as c:
+        u = understanding.current(c, key)
+    assert u["investigated"]["model"] == "claude-opus-5-5"                  # investigated provenance preserved
 
 
 def test_decision_decides_once_whether_to_investigate_and_queues_it():

@@ -122,12 +122,16 @@ def m(kind, text, minutes_ago):
 
 @pytest.mark.parametrize("msgs,due,reason", [
     ([m("o", "on garde Postgres finalement", 2), m("a", "Noté.", 1)], True, "marker"),
-    ([m("o", "x" * 700, 2), m("a", "Je lis.", 1)], True, "long"),
+    # 15/12/2026: a long message, a request or a few turns wait for the calm of the conversation (20 min)
+    ([m("o", "x" * 700, 2), m("a", "Je lis.", 1)], False, None),
     ([m("o", "et le reste ?", 2), m("a", "Voici.", 1)], False, None),
     ([m("o", "on garde Postgres finalement", 1)], False, None),                       # turn still open
-    ([m("o", "a ?", 4), m("a", "b", 3.5), m("o", "c ?", 3), m("a", "d", 2.5), m("o", "e ?", 2), m("a", "f", 1)], True, "turns"),
-    ([m("o", "et le reste ?", 7), m("a", "Voici.", 6)], True, "quiet"),
-    ([m("o", "tu peux faire un jeton api pour hostinger", 2), m("a", "C'est fait.", 1)], True, "directive"),
+    ([m("o", "a ?", 4), m("a", "b", 3.5), m("o", "c ?", 3), m("a", "d", 2.5), m("o", "e ?", 2), m("a", "f", 1)], False, None),
+    ([m("o", "et le reste ?", 7), m("a", "Voici.", 6)], False, None),
+    ([m("o", "et le reste ?", 26), m("a", "Voici.", 25)], True, "quiet"),
+    ([m("o", "tu peux faire un jeton api pour hostinger", 2), m("a", "C'est fait.", 1)], False, None),
+    ([m("o", "vas-y, regarde les logs", 2), m("a", "Voici.", 1)], False, None),
+    ([m("o", "désormais réponds toujours en français", 2), m("a", "Entendu.", 1)], True, "marker"),
     ([m("o", "pourquoi ça a expiré ?", 2), m("a", "Parce que…", 1)], False, None),
     ([m("o", "retiens que mon vol est le 15", 2), m("a", "Noté.", 1)], True, "remember"),
     ([m("o", "c'est faux, Annie est ma cousine", 2), m("a", "Je corrige.", 1)], True, "remember"),
@@ -146,6 +150,11 @@ def test_a_human_exchange_is_read_at_once_when_he_asks_to_keep_or_triage_found_i
         conn.execute("""insert into triage.decisions (event_id, occurred_at, source, thread_id, action, urgency, shadow)
                         values (%s, now(), 'beeper', 't', 'notify', 'now', true)""", (ev["event_id"],))
     assert extract2._pressing(calm)
+    reply = {**m("a", "Tu passes quand ?", 1), "event_id": uuid.uuid4()}
+    with connection() as conn:   # 15/12/2026: wanting an answer is not urgent for memory
+        conn.execute("""insert into triage.decisions (event_id, occurred_at, source, thread_id, action, urgency, shadow)
+                        values (%s, now(), 'beeper', 't', 'prepare_reply', 'today', true)""", (reply["event_id"],))
+    assert not extract2._pressing([reply])
 
 
 def test_shadow_records_state_and_decision_without_injecting():

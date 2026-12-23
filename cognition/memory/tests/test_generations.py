@@ -82,7 +82,7 @@ def test_extraction_never_sees_pre_v1_knowledge_as_known():
     seen = []
 
     def model(messages, **kw):
-        seen.append(messages[0]["content"])
+        seen.append(messages[-1]["content"])
         return {"content": json.dumps({"summary": "", "items": []}), "cost_usd": 0, "model": "scripted"}
     extract2.process_thread("claude_code", thread, chat=model, force=True)
     known = seen[0].split("Connaissances déjà enregistrées (références K) :", 1)[1].split("Messages à analyser", 1)[0]

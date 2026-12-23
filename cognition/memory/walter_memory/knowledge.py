@@ -68,7 +68,7 @@ LIFECYCLE_KINDS = {"goal", "decision", "commitment"}
 ENRICH_SUPERSEDES = {"goal", "decision", "commitment", "preference", "constraint"}
 PROGRESS_ACTS = {"action", "result", "cancel"}
 SEARCH = True     # the hybrid search finds candidates in other threads (tests turn it off unless they test it)
-DEFAULTS = {"mode": "decision", "candidates": 5, "existing_candidates": 8, "batch": 12, "min_confidence": 0.5, "state_ttl_days": 7}
+DEFAULTS = {"mode": "decision", "candidates": 5, "existing_candidates": 8, "batch": 4, "min_confidence": 0.5, "state_ttl_days": 7}
 
 
 def settings() -> dict:
@@ -106,28 +106,53 @@ def _current(conn, ids: list[str], gens: list[str]) -> list[dict]:
 
 
 def candidates(conn, st: dict, pool: list[dict], gens: list[str], k: int) -> list[dict]:
-    """Up to k current items that may be about the same thing as statement st: the hybrid search first, then this
-    thread's items (pool) by word overlap. Cloud-readable only (they go to a decision model)."""
+    """Up to k current items that may be about the same thing as statement st: fast S1 in-RAM cosine gate (< 10 ms)
+    when g1, plus same-subject named anchors and this thread's items (pool) by word overlap. Cloud-readable only."""
     found: list[str] = []
+    sim_by_id: dict[str, float] = {}
+    s1_used = False
     try:
         if not SEARCH:
             raise LookupError("search off")
         from . import search
-        rows = search.search_lanes(st["text"], lanes=("knowledge",), sources=[PROCESSOR], generations=gens,
-                                   limit=k + 3).get("knowledge", [])
-        found = [r["ref_id"] for r in rows if r.get("ref_id")]
+        if gens == ["g1"]:
+            from . import cognitive_index as CI
+            qv = search.embed([st["text"]])[0]
+            gate_kind, ci_cands = CI.index().reconcile_candidates(
+                st["text"], qv, entity_ids=st.get("about_entities") or None,
+                max_privacy=st.get("cls") or "cloud_allowed", limit=k + 3, conn=conn)
+            s1_used = True
+            for c in ci_cands:
+                if c["id"] != st.get("item_id"):
+                    found.append(c["id"])
+                    sim_by_id[c["id"]] = float(c.get("sim", 0.0))
+        else:
+            rows = search.search_lanes(st["text"], lanes=("knowledge",), sources=[PROCESSOR], generations=gens,
+                                       limit=k + 3).get("knowledge", [])
+            found = [r["ref_id"] for r in rows if r.get("ref_id")]
     except Exception as e:  # noqa: BLE001 — the embedder is an optimisation; the thread's items still compete
         log.debug("candidate search failed: %s", e)
     # the same subject's items — its previous states by name, its nearest in meaning — take turns with the open
     # search's: none fills the k + 2 places alone; a statement already stored is never its own candidate
     named, near = same_subject(conn, st, gens, k)
+    # When S1 in-RAM cosine gate ran across ALL g1 items and found zero candidates >= 0.52 (novel), still keep
+    # exact named-anchor matches (e.g. 'Hermes retiré' vs 'Hermes tourne' where cosine is low) and high-overlap pool.
+    if s1_used and not found:
+        near = []
     found = [x for row in itertools.zip_longest(named, found, near) for x in row if x and x != st.get("item_id")]
     by_id = {r["item_id"]: r for r in _current(conn, list(dict.fromkeys(found)), gens)}
-    out = [by_id[i] for i in dict.fromkeys(found) if i in by_id]
+    out = []
+    for i in dict.fromkeys(found):
+        if i in by_id:
+            rec = dict(by_id[i])
+            if i in sim_by_id:
+                rec["_sim"] = sim_by_id[i]
+            out.append(rec)
+    pool_min = 0.22 if (s1_used and not out) else 0.12
     for r in sorted(pool, key=lambda r: -overlap(st["text"], r["content"])):
         if len(out) >= k + 2:
             break
-        if r["item_id"] not in {o["item_id"] for o in out} and overlap(st["text"], r["content"]) >= 0.12:
+        if r["item_id"] not in {o["item_id"] for o in out} and overlap(st["text"], r["content"]) >= pool_min:
             out.append(r)
     out = [r for r in out if privacy.cloud_readable(r["privacy_class"])]
     return out[:k + 2]
@@ -273,8 +298,9 @@ def deterministic(st: dict, cands: list[dict]) -> tuple[str, str | None, str] | 
         same_author = "?" in (said_by, c.get("epistemic") or "?") or c.get("epistemic") == said_by
         same_words = _norm(c["content"]) == _norm(st["text"])
         near = overlap(c["content"], st["text"]) >= 0.9 and not material_difference(c["content"], st["text"])
-        if c["kind"] == st["kind"] and same_author and (same_words or near):
-            return "confirms", c["item_id"], "same_text"
+        s1_dup = float(c.get("_sim") or 0.0) >= 0.95 and not material_difference(c["content"], st["text"])
+        if c["kind"] == st["kind"] and same_author and (same_words or near or s1_dup):
+            return "confirms", c["item_id"], "same_text" if (same_words or near) else "s1_exact_dup"
     # 06/12/2026 (phase 1, « optimise les opérations déterministes et les lectures redondantes »): the same claim read
     # again from the same message (a second reader over an already extracted slice, a replayed segment) — same kind,
     # one cited message in common, nearly the same words — is that knowledge confirmed, without asking a model.
@@ -334,8 +360,12 @@ def judge(batch: list[tuple[str, dict, list[dict]]], *, privacy_class: str, budg
     mentions: names the statements cite that several entities may bear (entities.cited) → {mention id: (choice, confidence)}.
     Memoised on its exact inputs (processing.decide_once): a replay of the same statements never asks again."""
     from . import llm, processing
+    try:
+        from . import context_slice
+    except Exception:  # noqa: BLE001
+        context_slice = None
     tq, vq, wq = _declared()
-    items, refs, questions, statements = {}, [], {}, {}
+    items, refs, questions, statements, pair_ctx = {}, [], {}, {}, {}
 
     def ref(c: dict) -> str:
         key = next((k for k, v in items.items() if v["id"] == c["item_id"]), None)
@@ -348,26 +378,46 @@ def judge(batch: list[tuple[str, dict, list[dict]]], *, privacy_class: str, budg
                 refs.append(c["item_id"])
         return key
     for sid, st, cands in batch:
-        crit = {ref(c): c["content"][:160] for c in cands}
+        crit = {}
+        p_info = []
+        for c in cands:
+            rk = ref(c)
+            # Chronological + epistemic cue directly inside choice criteria (Exp F: 75% -> 91.7%, +37.5 pp contradictions)
+            c_day = str(c.get("at") or "")[:10] or "?"
+            c_who = WHO.get(c.get("epistemic") or "", "?")
+            c_stg = c.get("stage") or "stated"
+            crit[rk] = f"[{c_day} | {c_who} | {c_stg}] {c['content'][:160]}"
+            if context_slice is not None and len(p_info) < 3:
+                try:
+                    rcx = context_slice.for_reconcile(c, st)
+                    p_info.append({"target": rk, "temporal_delta": rcx["temporal_delta"],
+                                   "s0_material_diff": rcx["s0_material_diff"],
+                                   "shared_entities": rcx["shared_entities"]})
+                except Exception:  # noqa: BLE001
+                    pass
         crit["none"] = "none of these items is about the same thing"
         work = [g for g in st.get("open_work") or [] if st["act"] in PROGRESS_ACTS]
         if work:      # lifecycle: is this action / result the work of an open goal, request or decision?
             questions[f"{sid}_work"] = {"type": "choice",
-                                        "criteria": {**{ref(g): g["content"][:160] for g in work},
+                                        "criteria": {**{ref(g): f"[{str(g.get('at') or '')[:10]} | {g.get('stage') or 'open'}] {g['content'][:150]}" for g in work},
                                                      "none": "none: it is not work on any of these"},
                                         "instructions": f"{wq['instructions']} Statement {sid}."}
         statements[sid] = {"type": st["act"], "stage": st["stage"], "said_by": WHO.get(st["epistemic_v"], "?"),
                            "at": str(st["at"])[:16], "text": st["text"][:600]}
+        if p_info:
+            pair_ctx[sid] = p_info
         questions[f"{sid}_target"] = {"type": "choice", "criteria": crit,
                                       "instructions": f"{tq['instructions']} Statement {sid}."}
         questions[f"{sid}_verdict"] = {"type": "choice", "criteria": vq["criteria"],
                                        "instructions": f"{vq['instructions']} Statement {sid}, against the target "
-                                                       f"you chose for {sid}_target."}
+                                                       f"you chose for {sid}_target. Use temporal_delta, said_by and s0_material_diff."}
     for m in mentions:
         questions[m["id"]] = {"type": "choice", "criteria": m["criteria"],
                               "instructions": f"{_signal('entity_cited')['instructions']} Name: « {m['name']} »."}
     state = {"statements": statements, "items": {k: {kk: vv for kk, vv in v.items() if kk != "id"}
                                                  for k, v in items.items()}}
+    if pair_ctx:
+        state["reconcile_context"] = pair_ctx
     if mentions:
         state["names"] = {m["id"]: {"name": m["name"], "said_in": m["said_in"]} for m in mentions}
 

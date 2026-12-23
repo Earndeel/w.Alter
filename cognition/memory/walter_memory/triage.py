@@ -117,13 +117,25 @@ def _thread_context(conn, ev: dict, self_names: list[str]) -> dict:
          "minutes_ago": int((ev["occurred_at"] - r["occurred_at"]).total_seconds() // 60),
          "text": said(r)[:TEXT_CAP], "type": (r["payload"] or {}).get("message_type")}
         for r in reversed(rows) if r["privacy_class"] != "local_only"]
-    return {"source": ev["source"], "network": chat.get("network") or ev["source"],
-            "thread_kind": chat.get("type") or ("email" if ev["source"] == "gmail" else "event"),
-            "monsieur_messages_30d": stats["mine"], "their_messages_30d": stats["theirs"],
-            "monsieur_answered_after": bool(stats["last_mine"] and stats["last_mine"] > ev["occurred_at"]),
-            "monsieur_mentioned": mentioned, "subject": None if local else p.get("subject"),
-            "labels": p.get("labels"), "attachments": len(p.get("attachments") or []),
-            "messages": msgs, "content_withheld": local}
+    ctx = {"source": ev["source"], "network": chat.get("network") or ev["source"],
+           "thread_kind": chat.get("type") or ("email" if ev["source"] == "gmail" else "event"),
+           "monsieur_messages_30d": stats["mine"], "their_messages_30d": stats["theirs"],
+           "monsieur_answered_after": bool(stats["last_mine"] and stats["last_mine"] > ev["occurred_at"]),
+           "monsieur_mentioned": mentioned, "subject": None if local else p.get("subject"),
+           "labels": p.get("labels"), "attachments": len(p.get("attachments") or []),
+           "messages": msgs, "content_withheld": local}
+    if not local:
+        try:
+            from . import context_slice
+            sl = context_slice.for_triage(ev.get("actor_identity_id"), text,
+                                          max_privacy=ev["privacy_class"], conn=conn)
+            if sl.get("sender"):
+                ctx["sender_profile"] = sl["sender"]
+            if sl.get("mentioned_entities"):
+                ctx["mentioned_entities"] = sl["mentioned_entities"]
+        except Exception:  # noqa: BLE001
+            pass
+    return ctx
 
 
 def _without_model(r: dict, ev: dict, ctx: dict) -> tuple[str, str] | None:
@@ -178,7 +190,7 @@ def _self_names() -> list[str]:
 
 
 EVENT_COLUMNS = """e.event_id, e.event_type, e.source, e.source_id, e.object_refs, e.thread_id, e.occurred_at,
-                   e.ingested_at, e.content, e.payload, e.privacy_class"""
+                   e.ingested_at, e.content, e.payload, e.privacy_class, e.actor_identity_id::text as actor_identity_id"""
 
 
 def run(limit: int = 200, dry: bool = False) -> dict:

@@ -52,7 +52,8 @@
     "dsh": "common MCP",
     "codex": "common MCP",
     "claude-code": "common MCP",
-    "voice": "Authenticated canonical gateway through voice-memory HTTP port"
+    "voice": "Authenticated canonical gateway through voice-memory HTTP port",
+    "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
   },
   "limitations": [
     "Canonical reads exclude stale, retracted, private and unprovenanced legacy cognitive rows.",
@@ -67,7 +68,8 @@
     "walter-memory-beeper.timer"
   ],
   "optional": [
-    "llm"
+    "llm",
+    "secrets"
   ],
   "contract": {
     "schema_version": 1,

@@ -436,6 +436,8 @@ def learned_lines(le: dict, now: datetime) -> list[tuple[str, None]]:
         out.append("- extraction en attente : limite réelle du fournisseur de modèles"
                    + (f" depuis {_ago(since, now).replace("il y a ", "")}" if since else "")
                    + (f" ; reprise automatique le {_when(until, False)}" if until else " ; reprise automatique"))
+    elif g.get("state") == "share":           # Memory's own weekly share (owner, 23/12/2026), not a provider refusal
+        out.append(f"- extraction en attente : {g.get('reason') or 'part hebdomadaire de Memory utilisée'}")
     elif g.get("state") == "paused":
         out.append("- extraction en pause (décision de Monsieur)" + (f" depuis {_ago(since, now).replace("il y a ", "")}" if since else ""))
     seen = _dt(g.get("seen"))

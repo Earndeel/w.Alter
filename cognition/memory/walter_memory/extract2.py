@@ -147,6 +147,22 @@ REMEMBER = re.compile(r"(?i)(\bretiens\b|souviens[- ]toi|rappelle[- ]toi|\bnote 
 LONG_MESSAGE = 600
 ADAPT_QUIET = timedelta(minutes=5)
 ADAPT_TURNS = 3
+# 15/12/2026 (Monsieur: « optimiser Walter Memory … sans perdre en qualité ») — the pace of reading, measured on 7 days:
+# an agent turn was read almost at once (median 4 messages a call: « vas-y », « regarde » matched DIRECTIVE/MARKERS), a
+# contact's exchange by 2 messages (20 min of calm, and every message triage wanted answered). What the owner asks to
+# keep, corrects or decides is still read as soon as its turn closes; the rest waits for the calm of the conversation.
+# Context's working state does not wait for it: it reads the owner's messages themselves. Replayed on 7 days: Claude
+# Code 226 → 85 calls, Codex 61 → 17, engine 48 → 21, Beeper 285 → 202. Tunables: organic.toml [extraction_pace].
+DECIDES = re.compile(r"(?i)(je valide|on garde|on part sur|je (ne )?veux (pas|plus)?|\bne (jamais|plus)\b|\bjamais\b|"
+                     r"d[ée]sormais|dor[ée]navant|à partir de maintenant|interdit|arr[eê]te|annule|renonce)")
+
+
+def _pace() -> dict:
+    from . import organic
+    p = organic.settings().get("extraction_pace") or {}
+    return {"agent_quiet": timedelta(seconds=float(p.get("agent_quiet_s", 1200))),
+            "contact_idle": timedelta(seconds=float(p.get("contact_idle_s", 3600))),
+            "contact_max_wait": timedelta(seconds=float(p.get("contact_max_wait_s", 4 * 3600)))}
 # Text the runtime appends to an owner message (not his words): removed before reading and quoting.
 RUNTIME_NOTES = re.compile(r"\[Your active task list was preserved across context compression\].*$", re.S)
 
@@ -242,13 +258,14 @@ Rends un JSON :
               "confidence": 0.0}}]}}
 
 Types (un énoncé = un seul acte) :
-- fait : une information déclarée par celui qui parle (où il vit, son travail, un voyage prévu…) ; ce que dit {contact} est déclaré par {contact}, jamais vérifié ;
-- etat : une situation passagère (malade, en déplacement, occupé jusqu'à…) ;
+- fait : une information déclarée par celui qui parle (où il vit, son travail, un voyage prévu, une vulnérabilité, un événement vécu, une limite posée ou une dynamique relationnelle explicite) ; ce que dit {contact} est déclaré par {contact}, jamais vérifié ;
+- etat : une situation passagère matérielle ou émotionnelle (malade, en déplacement, occupé jusqu'à…, stressé, débordé, blessé, soulagé…) ;
 - proposition : une option proposée par l'un des deux (un rendez-vous, un café, une aide) : rien n'est tranché tant que l'autre ne l'a pas acceptée dans les messages ;
 - action : ce que quelqu'un s'engage à faire (annoncee : « je te confirmerai », « je t'envoie ça demain »), fait en ce moment (en_cours) ou dit avoir fait (terminee) ;
 - decision : seulement ce que Monsieur décide ou accepte lui-même ;
 - objectif / preference / contrainte / correction / annulation : ceux de Monsieur seulement ; un souhait du contact est un fait déclaré par lui ;
 - hypothese : une supposition, non vérifiée ; resultat : ce qui a été constaté.
+Signaux humains, émotionnels et relationnels (sans surinterprétation) : au-delà de la logistique, extrais aussi en énoncés sourcés ce que les messages montrent explicitement sur l'humain et la relation — états émotionnels ou vulnérabilités exprimés, valeurs et motivations profondes, manières de décider ou de réagir au risque/au stress, préférences ou sensibilités de communication (« parle-moi avec douceur », « je préfère les vocaux », « mets-moi en mute »), limites ou attentes relationnelles posées, frictions/malentendus/réconciliations, marques d'entraide ou de défiance. Reste strictement factuel sur ce qui est dit ou manifesté dans la citation exacte : jamais de diagnostic psychologique ou d'étiquette clinique non écrite dans les messages.
 Règles : uniquement ce qui est dit dans les messages numérotés ; une proposition sans réponse de Monsieur reste une proposition (jamais un rendez-vous accepté) ; une promesse de confirmer plus tard est une action annoncée de celui qui la fait ; un changement (« j'ai quitté Lyon, je vis à Paris ») s'écrit comme la nouvelle version complète, avec about = la connaissance K qu'il remplace ; les salutations, remerciements et banalités ne sont pas des énoncés ; listes vides si rien ; chaque énoncé cite ses numéros et une citation exacte ; entities : les personnes (hors Monsieur et W.Alter), projets, composants (partie d'un projet), organisations, outils et lieux que les messages nomment et dont un énoncé parle — un vrai nom, jamais un rôle seul (« un client »), un fichier, une commande ou une date ; sujet = un thème que Monsieur suit ou vit dans la durée et qui n'est aucune de ces autres choses (« sommeil », « veille des abonnements IA ») : 1 à 4 mots des messages, au plus un par extrait, jamais une tâche, un test ou une question isolée ; un sujet suivi connu garde son nom ; names d'un énoncé : ceux de ces noms dont il parle ; links : seulement un lien que les messages disent (« A client_de B » = A est le client de B ; « A travaille_sur P » ; « X fait_partie_de P »), jamais déduit du fait que deux noms sont cités ensemble ; sans lien dit, liste vide."""
 PROMPT_CONTACT_HASH = hashlib.sha256(PROMPT_CONTACT.encode()).hexdigest()[:16]
 
@@ -316,6 +333,25 @@ def _prompts_v4() -> tuple[str | None, str | None]:
 PROMPT_V4, PROMPT_CONTACT_V4 = _prompts_v4()
 PROMPT_V4_HASH = hashlib.sha256(PROMPT_V4.encode()).hexdigest()[:16] if PROMPT_V4 else None
 PROMPT_CONTACT_V4_HASH = hashlib.sha256(PROMPT_CONTACT_V4.encode()).hexdigest()[:16] if PROMPT_CONTACT_V4 else None
+
+
+CACHE_LAYOUT = "split1"
+RULES_AT = "Rends un JSON"
+RULES_INTRO = ("Tu extrais la mémoire d'extraits de conversation de Monsieur (le propriétaire) : des énoncés typés, pas un "
+               "résumé. Le message suivant donne l'extrait, ce qui le précède et les connaissances déjà enregistrées.\n\n")
+
+
+def _cacheable(tpl: str, **fields) -> tuple[str, str]:
+    """(system, user) for one reading. 15/12/2026: the rules and the JSON form (≈ 1 300–2 000 tokens, the same on every
+    call of a kind) came after the conversation, so no call reused any of them from the provider cache (0 % cached on
+    1 200 Codex calls a week, against 71 % for the engine). They now open the request, identical from call to call; the
+    data, which changes every time, follows. Same text, same rules: only the order changed (prompt_hash + CACHE_LAYOUT).
+    The contact is named in the data; in the rules he is « le contact »."""
+    at = tpl.index(RULES_AT)
+    head, rules = tpl[:at], tpl[at:]
+    rules = rules.replace("({contact}, Monsieur…)", "(le contact par son prénom ou son nom, Monsieur…)")
+    rules = rules.format(**{**fields, "contact": "le contact"}) if "{contact}" in rules else rules.format(**fields)
+    return RULES_INTRO + rules, head.format(**fields).rstrip() + "\n\nRends le JSON décrit dans les consignes."
 
 
 def prompt_for(chan: str) -> tuple[str, str]:
@@ -457,6 +493,15 @@ def replies_needed(msgs: list[dict], reply_chars: int = 800) -> tuple[list[dict]
     return kept, aside
 
 
+_WALTER_BOT_ALERT = re.compile(
+    r"(?:^[🛠🔓🔒⚠️📊✅❌]\s*Walter\s+(?:Router|Guardian|Memory|Skills)|"
+    r"Changé automatiquement\s*\(cadenas|"
+    r"Walter Router\s*[—–-]\s*réparé tout seul)",
+    re.I,
+)
+_OA_PROMO_SENDERS = frozenset({"line man notice", "line pay", "line man"})
+
+
 def _noise(m: dict) -> str | None:
     from .views import INJECTED, NOISE, is_test_session
     text = RUNTIME_NOTES.sub("", INJECTED.sub("", m["content"] or "")).strip()
@@ -471,6 +516,15 @@ def _noise(m: dict) -> str | None:
     if m.get("source") in MAIL_SOURCES and m["event_type"] == "message.received" and \
             any(x in (m.get("labels") or []) for x in PROMOTION):
         return "promotion"
+    if m.get("source") == "beeper" and m["event_type"] == "message.received":
+        sender_l = str(m.get("sender_name") or "").strip().lower()
+        title_l = str(m.get("chat_title") or "").strip().lower()
+        if (sender_l == "w.alter" or title_l == "w.alter") and _WALTER_BOT_ALERT.search(text):
+            return "walter_bot_notification"
+        if sender_l in _OA_PROMO_SENDERS or title_l in _OA_PROMO_SENDERS:
+            return "automated_notice"
+        if text.startswith("LINE rich message.") and ("Order [LMF-" in text or "LINE Pay" in text or "promotion" in text.lower()):
+            return "automated_notice"
     return None
 
 
@@ -568,9 +622,13 @@ def _context(conn, source: str, thread_id: str, before) -> list[dict]:
     return [r for r in rows if not _noise(r)][:CONTEXT_MSGS][::-1]
 
 
-def _known(conn, source: str, thread_id: str, text: str, generations: tuple = ("g1",)) -> list[dict]:
-    """Current v2 knowledge the model may restate, supersede or contradict: this thread's latest items and the most
-    similar ones anywhere (local embeddings, no model call). A staged backfill also sees its own staging generation."""
+def _known(conn, source: str, thread_id: str, text: str, generations: tuple = ("g1",),
+           *, as_of: datetime | None = None, max_privacy: str = "cloud_allowed", backfill: bool = False) -> list[dict]:
+    """Current v2 knowledge the model may restate, supersede or contradict: this thread's latest durable items and the
+    most similar ones anywhere (via in-RAM S1 vector matrix when g1, ~9 ms!). Same-thread current items are always
+    visible during backfills so replayed older messages reconcile as superseded rather than contesting newer state;
+    cross-thread semantic context remains strictly past (`valid_from < as_of`) during live extraction."""
+    from . import cognitive_index as CI
     gens = list(generations)
     rows = conn.execute("""select item_id::text, kind, content, coalesce(stage, attributes->>'state') as state,
                                   created_at, lineage_id::text, coalesce(valid_from, created_at) as at, generation,
@@ -580,20 +638,39 @@ def _known(conn, source: str, thread_id: str, text: str, generations: tuple = ("
                              and generation = any(%s) and kind <> 'summary'
                              and ((source_refs->>'thread' = %s and source_refs->>'source' = %s)
                                   or coalesce(attributes->'threads', '[]'::jsonb) ? %s)
-                           order by created_at desc limit %s""",
+                           order by coalesce(valid_from, created_at) desc limit %s""",
                         (PROCESSOR, gens, thread_id, source, f"{source}/{thread_id}", KNOWN_THREAD)).fetchall()
+    # Keep durable items ahead of ephemeral agent worklog chatter
+    rows = sorted(rows, key=lambda r: (CI.is_ephemeral_item(r.get("epistemic"), (r.get("attributes") or {}).get("act") or r.get("kind"),
+                                                            (r.get("attributes") or {}).get("reach") or r.get("scope"), r.get("content") or ""),))
     try:
         from . import search
-        v = search.vec(search.embed([text[:4000]])[0])
-        rows += conn.execute("""select d.item_id::text, d.kind, d.content, coalesce(d.stage, d.attributes->>'state') as state,
-                                       d.created_at, d.lineage_id::text, coalesce(d.valid_from, d.created_at) as at,
-                                       d.generation, d.stage, d.epistemic, d.privacy_class, d.status, d.scope, d.attributes
-                                from search.chunks c join core.derived_items d on d.item_id = c.ref_id
-                                where c.kind = 'derived' and c.embedding is not null and d.derived_by = %s
-                                  and d.generation = any(%s) and d.status in ('derived','verified') and d.kind <> 'summary'
-                                  and (d.valid_to is null or d.valid_to > now())
-                                order by c.embedding <=> %s::vector limit %s""",
-                             (PROCESSOR, gens, v, KNOWN_SIMILAR)).fetchall()
+        qv = search.embed([text[:4000]])[0]
+        if gens == ["g1"]:
+            as_of_ts = as_of.timestamp() if (isinstance(as_of, datetime) and not backfill) else None
+            hits = CI.index().search_vec(qv, top_k=KNOWN_SIMILAR, max_privacy=max_privacy, as_of_ts=as_of_ts,
+                                         exclude_ephemeral=True, conn=conn)
+            hit_ids = [h["id"] for h in hits if h["sim"] >= 0.50]
+            if hit_ids:
+                rows += conn.execute("""select item_id::text, kind, content, coalesce(stage, attributes->>'state') as state,
+                                               created_at, lineage_id::text, coalesce(valid_from, created_at) as at,
+                                               generation, stage, epistemic, privacy_class, status, scope, attributes
+                                        from core.derived_items
+                                        where item_id = any(%s::uuid[]) and status in ('derived','verified')
+                                          and (valid_to is null or valid_to > now())
+                                        order by array_position(%s::uuid[], item_id)""",
+                                     (hit_ids, hit_ids)).fetchall()
+        else:
+            v = search.vec(qv)
+            rows += conn.execute("""select d.item_id::text, d.kind, d.content, coalesce(d.stage, d.attributes->>'state') as state,
+                                           d.created_at, d.lineage_id::text, coalesce(d.valid_from, d.created_at) as at,
+                                           d.generation, d.stage, d.epistemic, d.privacy_class, d.status, d.scope, d.attributes
+                                    from search.chunks c join core.derived_items d on d.item_id = c.ref_id
+                                    where c.kind = 'derived' and c.embedding is not null and d.derived_by = %s
+                                      and d.generation = any(%s) and d.status in ('derived','verified') and d.kind <> 'summary'
+                                      and (d.valid_to is null or d.valid_to > now())
+                                    order by c.embedding <=> %s::vector limit %s""",
+                                 (PROCESSOR, gens, v, KNOWN_SIMILAR)).fetchall()
     except Exception as e:  # the embedder is an optimisation: the thread's own items are enough to go on
         log.warning("known items: similarity lookup failed: %s", e)
     seen, out = set(), []
@@ -608,7 +685,8 @@ def _size(m: dict) -> int:
     return min(len(m["content"] or ""), MSG_CHARS)
 
 
-def due_segments(msgs: list[dict], now: datetime | None = None) -> tuple[list[list[dict]], list[dict]]:
+def due_segments(msgs: list[dict], now: datetime | None = None, idle: timedelta = IDLE,
+                 max_wait: timedelta = MAX_WAIT) -> tuple[list[list[dict]], list[dict]]:
     """Split pending messages into segments ready now and a tail that keeps waiting. Ready = full segments
     (SEGMENT_CHARS), and the rest once the conversation is quiet (no message for IDLE) or its oldest pending message
     has waited MAX_WAIT since ingestion."""
@@ -619,8 +697,8 @@ def due_segments(msgs: list[dict], now: datetime | None = None) -> tuple[list[li
             segs.append(cur); cur, size = [], 0
         cur.append(m); size += _size(m)
     if cur:
-        quiet = now - max(m["occurred_at"] for m in cur) >= IDLE           # the conversation has paused
-        waited = now - min(m["ingested_at"] for m in cur) >= MAX_WAIT      # or its oldest message waited long enough
+        quiet = now - max(m["occurred_at"] for m in cur) >= idle           # the conversation has paused
+        waited = now - min(m["ingested_at"] for m in cur) >= max_wait      # or its oldest message waited long enough
         if quiet or waited:
             segs.append(cur); cur = []
     return segs, cur
@@ -630,7 +708,9 @@ def _pressing(msgs: list[dict]) -> bool:
     """A human exchange that cannot wait for its calm (08/12/2026, Monsieur: « les nouvelles informations importantes, les
     corrections explicites, les demandes de mémorisation et les changements significatifs doivent être traités
     rapidement »): one of his messages asks to keep or corrects something, or triage (Walter Decision, already run on
-    each incoming message) judged one of them worth telling him or answering. No new decision: triage's is reused."""
+    each incoming message) judged one of them worth telling him. No new decision: triage's is reused. 15/12/2026: a
+    message triage only wants answered (prepare_reply) no longer cuts the exchange — answering is not remembering, and it
+    cut 97 of 250 Beeper readings short."""
     if any(m["event_type"] == "message.sent" and REMEMBER.search(m.get("content") or "") for m in msgs):
         return True
     ids = [str(m["event_id"]) for m in msgs if m["event_type"] != "message.sent"]
@@ -638,13 +718,14 @@ def _pressing(msgs: list[dict]) -> bool:
         return False
     with connection() as conn:
         return bool(conn.execute("""select 1 from triage.decisions where event_id = any(%s::uuid[])
-                                    and (action in ('notify', 'prepare_reply') or urgency = 'now') limit 1""", (ids,)).fetchone())
+                                    and (action = 'notify' or urgency = 'now') limit 1""", (ids,)).fetchone())
 
 
 def adaptive_due(msgs: list[dict], now: datetime | None = None) -> tuple[list[list[dict]], list[dict], str | None]:
-    """Adaptive policy (P1.1): segments ready now, the waiting tail, and why. The tail is interpreted at once when its
-    turn is closed (the assistant answered) and an owner message in it is long or sets something (MARKERS); otherwise
-    when ADAPT_TURNS owner turns accumulate, after ADAPT_QUIET of calm, or after MAX_WAIT. Full segments as before."""
+    """Adaptive policy (P1.1, paced 15/12/2026): segments ready now, the waiting tail, and why. The tail is interpreted at
+    once when its turn is closed (the assistant answered) and an owner message in it asks to keep or correct something
+    (REMEMBER) or decides (DECIDES); otherwise after [extraction_pace] agent_quiet of calm, or after MAX_WAIT. Full
+    segments as before. A request (« regarde », « vas-y ») or a long message no longer cuts the conversation."""
     now = now or datetime.now(timezone.utc)
     segs, cur, size = [], [], 0
     for m in msgs:
@@ -657,18 +738,12 @@ def adaptive_due(msgs: list[dict], now: datetime | None = None) -> tuple[list[li
     closed = cur[-1]["event_type"] == "message.received"
     clean = [RUNTIME_NOTES.sub("", m["content"] or "") for m in owners]
     reason = None
-    if now - max(m["occurred_at"] for m in cur) >= ADAPT_QUIET:
+    if now - max(m["occurred_at"] for m in cur) >= _pace()["agent_quiet"]:
         reason = "quiet"
-    elif closed and any(len(t) >= LONG_MESSAGE for t in clean):
-        reason = "long"
     elif closed and any(REMEMBER.search(t) for t in clean):
         reason = "remember"
-    elif closed and any(MARKERS.search(t) for t in clean):
+    elif closed and any(DECIDES.search(t) for t in clean):
         reason = "marker"
-    elif closed and any(DIRECTIVE.search(t) for t in clean):
-        reason = "directive"
-    elif closed and len(owners) >= ADAPT_TURNS:
-        reason = "turns"
     elif now - min(m["ingested_at"] for m in cur) >= MAX_WAIT:
         reason = "max_wait"
     if reason:
@@ -940,23 +1015,39 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
     generation: a staging generation (STAGING, never readable) writes a pilot apart from served knowledge: new items go
     there; changes it would make to served items are recorded `staged` in core.derived_changes, never applied."""
     from . import knowledge
+    custom_chat = chat is not None
     chat = chat or llm.chat
     chan = channel(source)
     staged = generation != "g1"
     gens = ["g1", generation] if staged else ["g1"]
     rc = knowledge.settings()
+    seg_class = privacy.strictest(*(m["privacy_class"] for m in seg))
+    seg_text = "\n".join((m["content"] or "")[:500] for m in seg)
+    as_of = seg[0]["occurred_at"] if seg else None
+    slice_text = ""
     with connection() as conn:
         context = _context(conn, source, thread_id, seg[0]["occurred_at"])
-        known_rows = _known(conn, source, thread_id, "\n".join((m["content"] or "")[:500] for m in seg), tuple(gens))
+        known_rows = _known(conn, source, thread_id, seg_text, tuple(gens), as_of=as_of,
+                            max_privacy=seg_class, backfill=bool(backfill))
         projects = _projects(conn, gens)
         subjects = [r["n"] for r in conn.execute("""select canonical_name n from core.entities where entity_type = 'topic' and status <> 'merged'
                       and attributes->>'origin' = 'entities.cited@1' order by (status = 'active') desc, updated_at desc limit 20""")]
+        try:
+            from . import context_slice
+            sl = context_slice.for_extract(source=source, thread_id=thread_id, transcript=seg_text,
+                                           as_of=as_of, max_privacy=seg_class, max_tokens=350,
+                                           exclude_ids={r["item_id"] for r in known_rows[:8]}, conn=conn)
+            slice_text = sl.get("text") or ""
+        except Exception as e:  # noqa: BLE001 — ContextSlice is an enrichment, never blocks extraction
+            log.debug("context_slice.for_extract skipped: %s", e)
     known = {f"K{i + 1}": r for i, r in enumerate(known_rows)}
-    seg_class = privacy.strictest(*(m["privacy_class"] for m in seg))
+    # Cap pre-transcript K-list to top 8 concise durable items (avoiding 1,774-tok pre-transcript dilution);
+    # full referential ContextSlice (entities + 1-hop PPR + dated anchors) goes AFTER raw transcript (Evidence-First!).
+    prompt_known = list(known.items())[:8]
     fields = dict(
         context="\n".join(_line(i + 1, m, "C") for i, m in enumerate(context)) or "(début de conversation)",
-        known="\n".join(f"{k}. [{r['kind']}{'/' + r['state'] if r['state'] and r['state'] != 'stated' else ''}] {r['content']}"
-                        for k, r in known.items()) or "(aucune)",
+        known="\n".join(f"{k}. [{r['kind']}{'/' + r['state'] if r['state'] and r['state'] != 'stated' else ''}] {r['content'][:160]}"
+                        for k, r in prompt_known) or "(aucune)",
         transcript="\n".join(_line(i + 1, m) for i, m in enumerate(seg)))
     group = chan == "contact" and any(m.get("chat_type") == "group" for m in seg)
     if group:
@@ -991,7 +1082,7 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
         if source in MAIL_SOURCES:
             tpl = tpl.replace("{context}", MAIL_NOTE + "\n\n{context}", 1)
             prompt_hash = f"{prompt_hash}+{source}"
-        prompt = tpl.format(contact=name, **fields)
+        system, prompt = _cacheable(tpl, contact=name, **fields)
     else:
         tpl, prompt_hash = prompt_for("agent")
         if source in EXTERNAL_ASSISTANTS:      # the same reading, the assistant named (prompt_hash says which rules)
@@ -999,12 +1090,25 @@ def extract_segment(source: str, thread_id: str, seg: list[dict], *, chat=None, 
             tpl = tpl.replace("{context}", EXTERNAL_NOTE.format(name=name) + "\n\n{context}", 1).replace("W.Alter", name) \
                      .replace("walter seulement si", "walter seulement si (jamais ici)")
             prompt_hash = f"{prompt_hash}+{source}"
-        prompt = tpl.format(projects=(", ".join(projects) or "(aucun encore)") + (f" ; sujets suivis : {', '.join(subjects)}" if subjects else ""),
-                            **fields)
+        system, prompt = _cacheable(tpl, projects=(", ".join(projects) or "(aucun encore)") + (f" ; sujets suivis : {', '.join(subjects)}" if subjects else ""),
+                                    **fields)
+    prompt_hash = f"{prompt_hash}+{CACHE_LAYOUT}"
+    if slice_text:
+        # Evidence-First: raw transcript stays before the S0/S1 referential anchor slice; system stays 100% cache-static
+        prompt = prompt.replace("\n\nRends le JSON décrit dans les consignes.",
+                                f"\n\n{slice_text}\n\nRends le JSON décrit dans les consignes.", 1)
     t0 = time.perf_counter()
-    res = chat([{"role": "user", "content": prompt}], poste=POSTE, processor=PROCESSOR, processor_version=VERSION,
-               privacy_class=seg_class, budget=budget, purpose=f"{source} {thread_id} {len(seg)} msgs",
-               response_format={"type": "json_object"}, max_tokens=7000, timeout=300)
+    if not custom_chat:
+        res = llm.chat([{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                       poste=POSTE, priority="background", access_policy="subscription_only",
+                       cache_key=f"extract2:{chan}:{prompt_hash}",
+                       processor=PROCESSOR, processor_version=VERSION,
+                       privacy_class=seg_class, budget=budget, purpose=f"{source} {thread_id} {len(seg)} msgs",
+                       response_format={"type": "json_object"}, max_tokens=7000, timeout=300)
+    else:
+        res = chat([{"role": "system", "content": system}, {"role": "user", "content": prompt}], poste=POSTE, processor=PROCESSOR, processor_version=VERSION,
+                   privacy_class=seg_class, budget=budget, purpose=f"{source} {thread_id} {len(seg)} msgs",
+                   response_format={"type": "json_object"}, max_tokens=7000, timeout=300)
     latency = int((time.perf_counter() - t0) * 1000)
     c = res["content"] or ""
     data = json.loads(c[c.find("{"):c.rfind("}") + 1])
@@ -1200,8 +1304,9 @@ def consolidate(source: str, thread_id: str, seg: list[dict], data: dict, res: d
         out["named"] = named if not staged else None
         return out
     try:   # the index follows what changed (a later segment, another thread or the pilot finds it)
-        from . import search
+        from . import search, cognitive_index
         search.reindex_derived(sorted(set(gate.changed)))
+        cognitive_index.index().invalidate()
     except Exception as e:  # noqa: BLE001
         log.debug("reindex after extraction failed (index_pending catches up): %s", e)
     if staged:
@@ -1271,7 +1376,8 @@ def process_thread(source: str, thread_id: str, *, chat=None, budget: str = "rec
         out["filtered"] += len(noise)
     usable = [m for m in cloud if not _noise(m)]
     if contact:     # a human exchange is read whole: grouped until IDLE of calm (at most MAX_WAIT), so a question and
-        segs, tail = due_segments(usable, now)          # its answer reach the model together (20/11 Beeper lot: 7 days
+        pace = _pace()                                   # its answer reach the model together (20/11 Beeper lot: 7 days
+        segs, tail = due_segments(usable, now, pace["contact_idle"], pace["contact_max_wait"])   # 15/12: 1 h / 4 h
                                                         # of 1:1 traffic = 311 calls instead of 441 at 5 min of calm).
                                                         # No message is skipped as trivial: a lone « oui » or 👍 may
                                                         # accept a proposal made earlier.
@@ -1400,8 +1506,15 @@ def tick(limit: int = 8, workers: int = 4, chat=None, budget: str = "recurring")
     if not q["ok"]:                      # a real provider limit holds the poste: nothing claimed until it lifts
         note_gate("provider_limit", q)
         return {**total, "quota": q}
+    q = quota.share_gate(POSTE, "background")
+    if not q["ok"]:                      # Memory's share of the week is used: nothing claimed, the threads stay dirty
+        note_gate("share", q)
+        return {**total, "quota": q}
     note_gate("open", q)
     claimed = claim(limit)
+    # Prefix-grouped ordering: process identical channel/prompt families back-to-back (human together, agent together)
+    # so their 3.2k-token system prompt stays warm in Anthropic/Codex prompt cache across the tick.
+    claimed.sort(key=lambda t: (0 if t["source"] in HUMAN_SOURCES else 1, t["source"]))
 
     def one(t):
         try:
@@ -1422,8 +1535,9 @@ def tick(limit: int = 8, workers: int = 4, chat=None, budget: str = "recurring")
             else:
                 _release(t["source"], t["thread_id"], error=f"{type(e).__name__}: {e}", attempts=t["attempts"])
             return None
-    with cf.ThreadPoolExecutor(max(1, workers)) as ex:
-        for r in ex.map(one, claimed):
+
+    def _accum(results):
+        for r in results:
             total["threads"] += 1
             if r is None:
                 total["errors"] += 1
@@ -1433,6 +1547,20 @@ def tick(limit: int = 8, workers: int = 4, chat=None, budget: str = "recurring")
                 for k in total:
                     if k in r and k not in ("threads", "errors"):
                         total[k] += r[k]
+
+    # Run per prefix family: warm the provider cache with the first thread before fanning out siblings in parallel
+    # (prevents N simultaneous cold cache writes at 1.25x and turns threads 2..N into 99% cache reads!).
+    groups: dict[int, list[dict]] = {}
+    for t in claimed:
+        groups.setdefault(0 if t["source"] in HUMAN_SOURCES else 1, []).append(t)
+    for grp in groups.values():
+        if len(grp) == 1 or workers <= 1:
+            _accum([one(t) for t in grp])
+        else:
+            _accum([one(grp[0])])
+            if "stopped" not in total and len(grp) > 1:
+                with cf.ThreadPoolExecutor(max(1, min(workers, len(grp) - 1))) as ex:
+                    _accum(ex.map(one, grp[1:]))
     return total
 
 
@@ -2010,8 +2138,11 @@ def stats(hours: int = 24) -> dict:
                                   from core.events e where e.source = any(%s) and e.event_type = any(%s)
                                     and e.ingested_at >= coalesce(%s, now())
                                     and not exists (select 1 from extraction.covered c where c.processor = %s
-                                                    and c.event_id = e.event_id)""",
+                                                    and c.event_id = e.event_id)
+                                    and not exists (select 1 from core.events r where r.event_type = 'event.retracted'
+                                                    and r.payload->>'target_event_id' = e.event_id::text)""",
                                (list(RUNTIMES), list(MESSAGE_TYPES), start, PROCESSOR)).fetchone()
+        # a retracted message is never read (pending_events), so it is not waiting either (2026-12-10)
         reasons = conn.execute("""select r->>'reason' reason, count(*) n from extraction.segments s,
                                          jsonb_array_elements(s.rejected) r
                                   where s.processor = %s and s.status = 'extracted'

@@ -61,7 +61,7 @@ def _strict_privacy_by_default(request, monkeypatch):
     # the course trigger (06/12/2026) is a production switch too: the routine mechanisms are tested without it, the
     # trigger's own tests turn it on
     monkeypatch.setattr(organic, "settings", lambda: {**cur, "privacy": mode, "extraction": {"mode": "active"},
-                                                     "stages": {}, "investigation": {**(cur.get("investigation") or {}),
+                                                     "stages": {}, "quota_share": {}, "investigation": {**(cur.get("investigation") or {}),
                                                                                     "course": "observation"}})
 
 

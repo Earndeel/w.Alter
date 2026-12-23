@@ -88,6 +88,8 @@ class Consumer:
 
     def _failed(self, events: list[dict], err: Exception) -> None:
         msg = f"{type(err).__name__}: {err}"[:1000]
+        schedule = list(BACKOFF_S)
+        n_sched = len(schedule)
         with connection() as c:
             for ev in events:
                 c.execute("""insert into bus.dead (consumer, event_id, error, attempts, status, next_at)
@@ -96,8 +98,8 @@ class Consumer:
                              on conflict (consumer, event_id) do update set
                                error = excluded.error, at = now(), attempts = bus.dead.attempts + 1,
                                status = case when bus.dead.attempts + 1 >= %s then 'dead' else 'retrying' end,
-                               next_at = now() + make_interval(secs => %s)""",
-                          (self.name, ev["id"], msg, self.max_attempts, backoff(1), self.max_attempts, backoff(2)))
+                               next_at = now() + make_interval(secs => (%s::int[])[least(greatest(bus.dead.attempts + 1, 1), %s)])""",
+                          (self.name, ev["id"], msg, self.max_attempts, backoff(1), self.max_attempts, schedule, n_sched))
 
     def retry_due(self, handler: Callable, batch: bool = False) -> dict:
         """Re-run failed events whose next attempt is due. Success → resolved; failure → next backoff, or dead."""

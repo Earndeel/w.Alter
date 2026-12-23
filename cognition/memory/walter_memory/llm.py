@@ -74,13 +74,35 @@ def account_balance() -> float | None:
     return value
 
 
+# Routes paid by a flat subscription (Claude Pro, ChatGPT Plus, Google AI Pro): the gateway may report their API value
+# as an `estimated` cost, kept in the ledger for information, but no money is spent per call. 22/12/2026: 26.08 $ of
+# such Claude-subscription estimates pushed the recurring budget to 30.02/30 and its hard stop refused every call
+# (l3.extract, understanding, rerank) while the real paid spend of the month was 3.94 $.
+SUBSCRIPTION_PROVIDERS = ("claude-pro", "codex", "antigravity")
+
+
 def budget_status(budget: str) -> dict:
+    """A budget's monthly limit and real spend: calls billed per call only, never a subscription route."""
     with connection() as conn:
         return conn.execute(
             """select b.budget, b.monthly_limit_usd as limit_usd, b.hard_stop,
-                      coalesce(sum(c.cost_usd) filter (where c.at >= date_trunc('month', now())), 0) as spent_usd
+                      coalesce(sum(c.cost_usd) filter (where c.at >= date_trunc('month', now())
+                                                         and split_part(c.provider, ':', 1) <> all(%s)), 0) as spent_usd
                from system.budgets b left join system.model_calls c on c.budget = b.budget
-               where b.budget = %s group by b.budget, b.monthly_limit_usd, b.hard_stop""", (budget,)).fetchone()
+               where b.budget = %s group by b.budget, b.monthly_limit_usd, b.hard_stop""",
+            (list(SUBSCRIPTION_PROVIDERS), budget)).fetchone()
+
+
+# Memory's own background work (owner, 23/12/2026): the only calls its weekly share of a subscription holds back
+# (quota.require_share). What answers the owner is never in it: search, decisions, voice notes, reflection on request.
+BACKGROUND_PROCESSORS = frozenset((
+    "l3.extract", "l3.conversation_summary", "memory.understanding", "memory.investigation", "memory.cluster_synthesis",
+    "memory.dimensions", "memory.retype", "registry.hypotheses", "episodic.plans", "episodes",
+    "consolidate.reconsolidate_universal"))
+
+
+def share_applies(processor: str, priority: str | None = None) -> bool:
+    return priority == "background" or processor in BACKGROUND_PROCESSORS
 
 
 def _log(**row) -> None:
@@ -117,13 +139,16 @@ def _gateway_token() -> str:
 
 def chat(messages: list[dict], *, model: str | None = None, poste: str | None = None, processor: str,
          privacy_class: str, budget: str = "recurring", names: list[str] | None = None,
-         processor_version: str | None = None, purpose: str | None = None, timeout: float = 180, **params) -> dict:
+         processor_version: str | None = None, purpose: str | None = None, timeout: float = 180,
+         cache_key: str | None = None, priority: str | None = None, access_policy: str | None = None,
+         **params) -> dict:
     """OpenAI-style chat call through the walter-llm gateway. Returns {"content", "usage", "cost_usd", "model", "provider"}.
     poste: a Walter Router task (summarization, memory_extraction…) — the router chooses the model, the gateway runs
     its routes (preferred: Monsieur's rule, no hardcoded model). model: a model named by the caller (benches), sent as
     the gateway's `exact:<model>` task: the Router validates it and runs exactly that model, never another; the
     budget's paid-balance floor travels with it (X-Walter-Paid-Floor-USD).
-    privacy_class: the strictest class of the data in messages. names: people names to pseudonymise."""
+    privacy_class: the strictest class of the data in messages. names: people names to pseudonymise.
+    cache_key: stable prefix-cache routing key (X-Walter-Session-Id) for recurring background families."""
     if bool(model) == bool(poste):
         raise ValueError("chat(): give exactly one of model= or poste=")
     base = {"processor": processor, "processor_version": processor_version, "model": model or f"router:{poste}",
@@ -139,6 +164,9 @@ def chat(messages: list[dict], *, model: str | None = None, poste: str | None = 
     from . import quota
     hold_key = poste or f"exact:{model}"
     quota.require(hold_key)      # a real provider limit holds this poste: no call until it lifts (Waiting)
+    if share_applies(processor, priority):
+        priority = "background"      # said to the Router too: it places the call where the week has room
+        quota.require_share(poste, priority)     # background work keeps to Memory's share of the week (Waiting)
     mapping: dict[str, str] = {}
     # 05/12/2026: no credential ever reaches a model, whatever the caller built (extraction, understanding, Builder checks)
     messages = [{**m, "content": privacy.mask_tree(m["content"])} if m.get("content") else m for m in messages]
@@ -153,6 +181,12 @@ def chat(messages: list[dict], *, model: str | None = None, poste: str | None = 
     try:
         headers = {"Authorization": f"Bearer {_gateway_token()}", **_channel_headers(),
                    "X-Walter-Budget": budget}   # a label for the Router's spend kinds (backfill = historical work)
+        if priority in ("background", "interactive"):
+            headers["X-Walter-Priority"] = priority
+        if access_policy in ("subscription_only", "any"):
+            headers["X-Walter-Access-Policy"] = access_policy
+        if "X-Walter-Session-Id" not in headers:
+            headers["X-Walter-Session-Id"] = cache_key or f"cog:{processor}:{processor_version or 'v1'}"
         if poste:   # the router decides the reasoning level of the route
             params.pop("reasoning", None)
         else:       # a named model: exactly that one (Router-validated), the paid floor of this budget applies

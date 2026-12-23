@@ -24,9 +24,12 @@ cloud_allowed evidence; the state's class is the strictest of what it contains.
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from . import privacy
 from .db import connection
@@ -335,19 +338,47 @@ class Scope:
                                  scope_sim=self.sim(item.get("reach_on")))
 
 
-def stopped_project(on: str | None, cat: dict | None = None) -> tuple[dict | None, dict | None]:
+_STOPPED_CACHE: dict[str, tuple[float, dict | None]] = {}
+_STOPPED_TTL_S = 120.0
+_RULES_CACHE: dict[tuple, tuple[float, list[dict], Any]] = {}
+_RULES_TTL_S = 60.0
+_RULES_LOCK = threading.Lock()
+
+
+def invalidate_rules() -> None:
+    with _RULES_LOCK:
+        _RULES_CACHE.clear()
+
+
+def stopped_project(on: str | None, cat: dict | None = None, *, conn=None) -> tuple[dict | None, dict | None]:
     """(lifecycle, catalogue) of the project a limited statement belongs to when memory says it is stopped
-    (projection.lifecycle), else (None, catalogue)."""
+    (projection.lifecycle), else (None, catalogue). Memoised per key (TTL 120 s) so 400+ rules sharing a handful
+    of projects never trigger 400+ redundant SQL queries per turn."""
     if not on:
         return None, cat
+    key = on.strip().lower()
+    now = time.monotonic()
+    hit = _STOPPED_CACHE.get(key)
+    if hit is not None and now - hit[0] < _STOPPED_TTL_S:
+        return hit[1], cat
     try:
         from .projection import catalog, lifecycle
-        with connection() as c:
-            cat = cat if cat is not None else catalog(c)
-            life = lifecycle(on, conn=c, cat=cat)
+        if conn is not None:
+            cat = cat if cat is not None else catalog(conn)
+            life = lifecycle(on, conn=conn, cat=cat)
+        else:
+            with connection() as c:
+                cat = cat if cat is not None else catalog(c)
+                life = lifecycle(on, conn=c, cat=cat)
     except Exception:  # noqa: BLE001 — no lifecycle known: the statement keeps applying
         return None, cat
-    return (life if life and life["status"] == "arrêté" else None), cat
+    res = life if life and life["status"] == "arrêté" else None
+    _STOPPED_CACHE[key] = (now, res)
+    if len(_STOPPED_CACHE) > 1000:
+        cutoff = now - _STOPPED_TTL_S
+        for k in [k for k, (t, _) in _STOPPED_CACHE.items() if t < cutoff]:
+            _STOPPED_CACHE.pop(k, None)
+    return res, cat
 
 
 def out_of_scope(ids: list[str], query: str, conversation: list[str] | tuple = ()) -> dict[str, str]:
@@ -693,46 +724,112 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
     a portée is recognised from them too — « et pour lui ? » after a message naming the person (Scope)."""
     from . import nature
     from .search import embed, vec
+    import numpy as np
     allowed = privacy.allowed_classes("local_only" if audience == "owner_local" else "cloud_allowed")
+    q_arr = None
     qv = None
     if query.strip():
         try:
-            qv = vec(embed([query[:2000]])[0])
+            q_arr = np.asarray(embed([query[:2000]])[0], dtype=np.float32)
+            q_arr = q_arr / max(float(np.linalg.norm(q_arr)), 1e-9)
         except Exception:
-            qv = None
+            q_arr = None
     with connection() as conn:
-        rows = conn.execute("""
-            select d.item_id::text as id, d.kind, d.content, d.created_at, coalesce(d.valid_from, d.created_at) as at,
-                   d.privacy_class, d.stage, d.scope, d.epistemic, d.attributes->'replacement_proposed'->>'by' as replaced,
-                   d.attributes->>'act' as act, d.attributes->>'reach' as reach, d.attributes->>'reach_on' as reach_on,
-                   d.attributes->>'domain' as domain, d.attributes->>'project' as project,
-                   case when %s::text is null then null else 1 - (c.embedding <=> %s::vector) end as sim
-            from core.derived_items d
-            left join lateral (select embedding from search.chunks c where c.kind = 'derived' and c.ref_id = d.item_id
-                               and c.embedding is not null limit 1) c on true
-            where d.derived_by = 'l3.extract' and d.generation = 'g1'
-              and (d.kind = any(%s) or d.attributes->>'act' = any(%s))
-              and d.status in ('derived', 'verified') and d.privacy_class = any(%s)
-              and coalesce(d.epistemic, 'stated_owner') = 'stated_owner' and coalesce(d.scope, 'durable') <> 'task'
-              and coalesce(d.attributes->>'domain', 'personal') not in ('task', 'test')
-              and coalesce(d.attributes->>'reach', '') <> 'task'
-              and (d.valid_to is null or d.valid_to > now())
-            order by d.created_at desc limit 800""",
-                            (qv, qv, list(RULE_KINDS), ["instruction", "preference"], allowed)).fetchall()
+        info = getattr(conn, "info", None)
+        is_prod = (not os.environ.get("PYTEST_CURRENT_TEST")
+                   and getattr(info, "dbname", "") == "walter" and getattr(info, "port", 5433) == 5433)
+        cache_key = tuple(allowed)
+        cached = None
+        if is_prod:
+            now_m = time.monotonic()
+            with _RULES_LOCK:
+                hit = _RULES_CACHE.get(cache_key)
+                if hit is not None and now_m - hit[0] < _RULES_TTL_S:
+                    cached = hit
+        if cached is not None:
+            base_rows, emb_mat = cached[1], cached[2]
+            if q_arr is not None and emb_mat is not None and len(base_rows):
+                sims = (emb_mat @ q_arr).tolist()
+                rows = [{**r, "sim": (s if r["_has_emb"] else None)} for r, s in zip(base_rows, sims)]
+            else:
+                rows = [{**r, "sim": None} for r in base_rows]
+        elif is_prod:
+            raw = conn.execute("""
+                select d.item_id::text as id, d.kind, d.content, d.created_at, coalesce(d.valid_from, d.created_at) as at,
+                       d.privacy_class, d.stage, d.scope, d.epistemic, d.attributes->'replacement_proposed'->>'by' as replaced,
+                       d.attributes->>'act' as act, d.attributes->>'reach' as reach, d.attributes->>'reach_on' as reach_on,
+                       d.attributes->>'domain' as domain, d.attributes->>'project' as project,
+                       c.embedding::text as emb
+                from core.derived_items d
+                left join lateral (select embedding from search.chunks c where c.kind = 'derived' and c.ref_id = d.item_id
+                                   and c.embedding is not null limit 1) c on true
+                where d.derived_by = 'l3.extract' and d.generation = 'g1'
+                  and (d.kind = any(%s) or d.attributes->>'act' = any(%s))
+                  and d.status in ('derived', 'verified') and d.privacy_class = any(%s)
+                  and coalesce(d.epistemic, 'stated_owner') = 'stated_owner' and coalesce(d.scope, 'durable') <> 'task'
+                  and coalesce(d.attributes->>'domain', 'personal') not in ('task', 'test')
+                  and coalesce(d.attributes->>'reach', '') <> 'task'
+                  and (d.valid_to is null or d.valid_to > now())
+                order by d.created_at desc limit 800""",
+                               (list(RULE_KINDS), ["instruction", "preference"], allowed)).fetchall()
+            base_rows, vec_list = [], []
+            for r in raw:
+                emb_txt = r.get("emb")
+                rec = {k: v for k, v in r.items() if k != "emb"}
+                if emb_txt:
+                    v = np.fromstring(str(emb_txt).strip("[]"), sep=",", dtype=np.float32)
+                    nrm = float(np.linalg.norm(v))
+                    vec_list.append(v / max(nrm, 1e-9))
+                    rec["_has_emb"] = True
+                else:
+                    vec_list.append(np.zeros(256, dtype=np.float32))
+                    rec["_has_emb"] = False
+                base_rows.append(rec)
+            emb_mat = np.vstack(vec_list).astype(np.float32) if vec_list else None
+            with _RULES_LOCK:
+                _RULES_CACHE[cache_key] = (time.monotonic(), base_rows, emb_mat)
+            if q_arr is not None and emb_mat is not None and len(base_rows):
+                sims = (emb_mat @ q_arr).tolist()
+                rows = [{**r, "sim": (s if r["_has_emb"] else None)} for r, s in zip(base_rows, sims)]
+            else:
+                rows = [{**r, "sim": None} for r in base_rows]
+        else:
+            qv = vec(q_arr) if q_arr is not None else None
+            rows = conn.execute("""
+                select d.item_id::text as id, d.kind, d.content, d.created_at, coalesce(d.valid_from, d.created_at) as at,
+                       d.privacy_class, d.stage, d.scope, d.epistemic, d.attributes->'replacement_proposed'->>'by' as replaced,
+                       d.attributes->>'act' as act, d.attributes->>'reach' as reach, d.attributes->>'reach_on' as reach_on,
+                       d.attributes->>'domain' as domain, d.attributes->>'project' as project,
+                       case when %s::text is null then null else 1 - (c.embedding <=> %s::vector) end as sim
+                from core.derived_items d
+                left join lateral (select embedding from search.chunks c where c.kind = 'derived' and c.ref_id = d.item_id
+                                   and c.embedding is not null limit 1) c on true
+                where d.derived_by = 'l3.extract' and d.generation = 'g1'
+                  and (d.kind = any(%s) or d.attributes->>'act' = any(%s))
+                  and d.status in ('derived', 'verified') and d.privacy_class = any(%s)
+                  and coalesce(d.epistemic, 'stated_owner') = 'stated_owner' and coalesce(d.scope, 'durable') <> 'task'
+                  and coalesce(d.attributes->>'domain', 'personal') not in ('task', 'test')
+                  and coalesce(d.attributes->>'reach', '') <> 'task'
+                  and (d.valid_to is null or d.valid_to > now())
+                order by d.created_at desc limit 800""",
+                                (qv, qv, list(RULE_KINDS), ["instruction", "preference"], allowed)).fetchall()
         scope = Scope(query, conversation, conn=conn)
-    # what the message is about, by each limited portée's own words (domain, person, situation): their local cosine with
-    # the message or its conversation (28/11, Monsieur: resemblance of the rule's wording is not enough — the scope
-    # itself must match)
-    if qv is not None or scope.conversation:
+    if q_arr is not None or scope.conversation:
         scope.measure(r["reach_on"] for r in rows if r["reach"] in ("domain", "situation"))
     cat = None
+    stopped_local: dict[str, dict | None] = {}
 
     def stopped(on: str | None) -> dict | None:
         """The project a limited rule belongs to, when memory says it is stopped (projection.lifecycle): the rule is
-        then suspended — not applied, still knowledge. Read for applicable rules only."""
+        then suspended — not applied, still knowledge. Read once per distinct `on` per turn (plus process TTL)."""
         nonlocal cat
-        life, cat = stopped_project(on, cat)
-        return life
+        if not on:
+            return None
+        k = on.strip().lower()
+        if k not in stopped_local:
+            life, cat = stopped_project(on, cat)
+            stopped_local[k] = life
+        return stopped_local[k]
 
     consignes, related, elsewhere, suspended = [], [], [], []
     for r in rows:
@@ -761,7 +858,7 @@ def _applicable_rules(query: str, *, audience: str, budget: int, exclude: set[st
                 consignes.append(item)
             else:
                 related.append(item)        # the same portée rule as a consigne; shown apart: it orients
-        elif act is None and (qv is not None or scope.conversation) and nature.mentions(on, scope.text, partial=True):
+        elif act is None and (q_arr is not None or scope.conversation) and nature.mentions(on, scope.text, partial=True):
             related.append({**r, "reach_on": on})          # « à typer »: only when the message names its scope
     # the universal consignes first (they hold for every message), in the stable layer's order (closest to the message
     # when clearly related, then the newest); then the ones limited to a project, domain, person or situation the

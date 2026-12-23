@@ -218,6 +218,43 @@ REQUESTED_KEYS = ("task", "level", "require", "fast_path", "answer", "message_sh
                   "work", "resume")
 
 
+def find(*, run_id: str | None = None, session: str | None = None, open_only: bool = False) -> dict:
+    """Resolve a run by explicit run_id or latest harness session (shared by CLI and HTTP gateway :8890)."""
+    from . import db as _db
+    fields = ("run_id, status, privacy_class, origin->>'channel' as channel, routing->'requested' as requested"
+              if open_only else "run_id")
+    opened = "and status = 'open'" if open_only else ""
+    by_id = open_only and bool(run_id)
+    identity = "run_id" if by_id else "origin->>'session_id'"
+    reference = run_id if by_id else session
+    limit = 2 if open_only and not by_id else 1
+    with _db.connect() as conn:
+        try:
+            rows = conn.execute(f"""select {fields} from runs.runs where {identity} = %s {opened}
+                                    order by started_at desc limit {limit}""", (reference,)).fetchall()
+        except Exception:  # noqa: BLE001 — malformed UUID on run_id lookup -> not found
+            rows = []
+        ambiguous = len(rows) > 1
+        row = rows[0] if rows and not ambiguous else None
+        door = conn.execute("""
+            with recursive up as (
+                select run_id, parent_run_id, origin, 0 depth from runs.runs where run_id = %s
+                union all
+                select r.run_id, r.parent_run_id, r.origin, up.depth + 1
+                from runs.runs r join up on r.run_id = up.parent_run_id where up.depth < 12)
+            select origin->>'engine_session' engine_session from up
+            where origin->>'engine_session' is not null order by depth desc limit 1""",
+                            (row["run_id"],)).fetchone() if row and open_only else None
+    res: dict = {"run_id": str(row["run_id"]) if row else None}
+    if open_only:
+        res.update({key: row[key] if row else None for key in ("status", "privacy_class", "channel", "requested")})
+        if door and door["engine_session"]:
+            res["engine_session"] = door["engine_session"]
+        if ambiguous:
+            res["error"] = "ambiguous_open_runs"
+    return res
+
+
 def update(run_id: str, *, thread_id: str | None = None, level: str | None = None, act: str | None = None,
            requested: dict | None = None, thread_choice: dict | None = None) -> dict:
     """What is learned after the start (preflight). act correct/continue links the run to the run it follows: the

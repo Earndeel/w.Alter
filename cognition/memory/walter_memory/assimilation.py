@@ -397,18 +397,27 @@ def _understand_round(rows: list[dict], t0: float, tp: float, max_seconds: float
         return
     budget = (max_seconds - (tp - t0)) * SHARE
     todo, busy, running, clean = list(rows), set(), {}, True
+    warmed_prefix: set[str] = set()
     with ThreadPoolExecutor(max_workers=p["width"], thread_name_prefix="understand") as ex:
         while todo or running:
             open_ = time.monotonic() - tp < budget and time.monotonic() - t0 < max_seconds
+            # Cache-warm guard: if starting a brand-new prefix family with multiple keys queued, warm the first call
+            # alone so keys 2..N hit the provider's 5m prompt cache (~98% read) instead of racing N cold 1.25x writes.
             while open_ and todo and len(running) < p["width"]:
                 pick = next((r for r in todo if not (understanding.lanes(r["key"]) & busy)), None)
                 if pick is None:
                     break
+                p_fam = pick["key"].partition(":")[0]
+                if p["width"] > 1 and p_fam not in warmed_prefix and running:
+                    break
                 todo.remove(pick)
                 ln = understanding.lanes(pick["key"])
                 busy |= ln
+                warmed_prefix.add(p_fam)
                 running[ex.submit(_settle, "memory.understanding", pick,
                                   lambda r=pick: _run_one("memory.understanding", r), o)] = ln
+                if p["width"] > 1 and len(warmed_prefix) == 1 and len(running) == 1 and len(todo) >= 1:
+                    break
             if not running:
                 break
             finished, _ = wait(list(running), return_when=FIRST_COMPLETED)

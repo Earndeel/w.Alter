@@ -55,13 +55,20 @@ def _fp(values) -> list[str]:
     return [hashlib.sha256(str(v).encode()).hexdigest() for v in values]
 
 
+_INSTANCE_ROOT_CACHE: dict[str, Path | None] = {}
+
+
 def _instance(*parts: str) -> Path | None:
-    try:
-        p = subprocess.run(["walter", "instance", "path", *parts], capture_output=True, text=True,
-                           timeout=10).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        p = ""
-    return Path(p) if p else None
+    env_key = os.environ.get("WALTER_INSTANCE", "")
+    if env_key not in _INSTANCE_ROOT_CACHE:
+        try:
+            p = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True,
+                               timeout=10).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            p = ""
+        _INSTANCE_ROOT_CACHE[env_key] = Path(p) if p else None
+    root = _INSTANCE_ROOT_CACHE[env_key]
+    return root.joinpath(*parts) if root is not None else None
 
 
 # ── ledger ────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -40,8 +40,8 @@ def say(source, thread_id, who, text, at):
 def model(rule):
     """Scripted extraction: rule(numbered lines) → items (typed v3 format)."""
     def chat(messages, **kw):
-        prompt = messages[0]["content"]
-        part = prompt.split("Messages à analyser (numérotés, seuls citables) :", 1)[1].split("\n\nRends un JSON", 1)[0]
+        prompt = "\n\n".join(m["content"] for m in messages[::-1])
+        part = prompt.split("Messages à analyser (numérotés, seuls citables) :", 1)[1].split("\n\nRends", 1)[0]
         lines = [l for l in part.strip().splitlines() if re.match(r"^\d+\. \[", l)]
         return {"content": json.dumps({"summary": "", "items": rule(lines)}), "cost_usd": 0, "model": "scripted"}
     return chat

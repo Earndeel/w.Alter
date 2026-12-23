@@ -59,16 +59,20 @@ def test_a_refresh_goes_to_the_routine_model_without_a_second_decision(active):
     assert r["status"] == "stored" and len(d.asked) == 1 and len(m.seen) == 1      # one Decision (the course), no _worth
 
 
-def test_an_opus_reading_is_never_refreshed_by_the_routine_model(active):
+def test_an_opus_reading_refreshes_differentially_preserving_investigated_badge(active):
     e = thing("person")
     key = understood(e)
     with connection() as c:
         c.execute("update views.version set source_refs = source_refs || %s::jsonb where view_key = %s",
-                  (json.dumps({"investigated": {"at": "2026-12-05"}}), key))
+                  (json.dumps({"investigated": {"at": "2026-12-05", "model": "claude-opus-5-5"}}), key))
     x = item([e], "Elle a changé de ville")
     changed(x, "supersede", "replaces")
-    r = understanding.understand(key, chat=forbidden, decide=course("refresh"))
-    assert r["status"] in ("awaits_deep_reading", "waiting")
+    m = Model(lambda text: {"points": [point("Elle a récemment changé de ville.", ["K1"])], "open_questions": []})
+    r = understanding.understand(key, chat=m, decide=course("refresh"))
+    assert r["status"] == "stored" and r["rewrite"] is False and len(m.seen) == 1
+    with connection() as c:
+        u = understanding.current(c, key)
+    assert u["investigated"]["model"] == "claude-opus-5-5"                  # Builder provenance stays intact!
 
 
 def test_investigate_queues_one_deep_reading_of_the_element_and_the_owner_waits_for_his_history(active, monkeypatch):
@@ -154,20 +158,19 @@ def test_the_queue_follows_monsieurs_order():
 
 
 def test_the_routine_model_is_its_subscription_route_only_and_paced(monkeypatch):
-    class R:
-        stdout = json.dumps({"model_id": "sol-x", "execution": [{"provider": "kie", "access": "paid", "reasoning": "low"},
-                                                                {"provider": "codex", "access": "subscription", "reasoning": "low"}]})
-    import subprocess
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: R())
-    understanding._ROUTE.clear()
-    monkeypatch.setattr(quota, "background", lambda cfg, **k: {"ok": True})
-    assert understanding.routine_route() == {"model": "sol-x@codex", "reasoning_effort": "low"}   # never kie
-    monkeypatch.setattr(quota, "background", lambda cfg, **k: {"ok": False, "reason": "rythme"})
+    # Centralized Router contract (17/12/2026): understanding expresses its cognitive poste (`memory_understanding`),
+    # priority (`background`), and `subscription_only` policy; Router centrally selects model & account.
+    r = understanding.routine_route()
+    assert r == {"poste": "memory_understanding", "priority": "background", "access_policy": "subscription_only"}
+    # And quota.select_background_route delegates to Router's /v1/allocation, raising Waiting on saturation
+    monkeypatch.setattr(quota, "router_allocation", lambda *a, **k: {
+        "selected": {"provider": "claude-pro", "account": "anthropic-pro", "model": "claude-sonnet-5-5", "reasoning": "high"},
+        "cadence_factor": 1.5, "total_surplus_usd_h": 2.5, "retry_until": None,
+    })
+    sel = quota.select_background_route("routine")
+    assert sel["provider"] == "claude-pro" and sel["account"] == "anthropic-pro" and sel["access_policy"] == "subscription_only"
+    monkeypatch.setattr(quota, "router_allocation", lambda *a, **k: {
+        "selected": None, "cadence_factor": 0.0, "retry_until": "2026-12-17T09:00:00+00:00",
+    })
     with pytest.raises(quota.Waiting):
-        understanding.routine_route()
-    R.stdout = json.dumps({"model_id": "sol-x", "execution": [{"provider": "kie", "access": "paid"}]})
-    understanding._ROUTE.clear()
-    monkeypatch.setattr(quota, "background", lambda cfg, **k: {"ok": True})
-    with pytest.raises(quota.Waiting):                                    # no subscription route: wait, never pay
-        understanding.routine_route()
-    understanding._ROUTE.clear()
+        quota.select_background_route("routine")

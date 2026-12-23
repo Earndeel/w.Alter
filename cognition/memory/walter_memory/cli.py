@@ -139,7 +139,8 @@ def main(argv=None) -> None:
                         "from), run <key> (one now, read-only, Opus on the owner's subscription), consider <key>, due (run the "
                         "most important queued one if capacity allows), status, course [key] (OBSERVATION 06/12: wait | refresh | investigate for "
                         "one key, or the queue + candidates; --dry = code only, no Decision call; nothing applied)")
-    iv.add_argument("action", choices=["brief", "run", "verify", "consider", "candidates", "due", "status", "course"]); iv.add_argument("key", nargs="?")
+    iv.add_argument("action", choices=["brief", "run", "verify", "consider", "candidates", "due", "status", "course", "clusters"]); iv.add_argument("key", nargs="?")
+    iv.add_argument("--top", type=int, default=3, help="clusters: top S1 cognitive clusters to synthesize")
     iv.add_argument("--max-calls", type=int, default=300, help="course: Decision calls at most in this run")
     iv.add_argument("--answer-file", help="verify: a saved investigation (run --out) to verify against its proofs and store")
     iv.add_argument("--base-version", type=int, help="verify: the understanding version that investigation started from")
@@ -531,6 +532,8 @@ def main(argv=None) -> None:
                    else investigate.observe_course(max_calls=a.max_calls, ask=not a.dry))
         elif a.action == "due":
             _print(investigate.run_due(dry=a.dry))
+        elif a.action == "clusters":
+            _print(investigate.run_clusters(top_k=a.top, dry=a.dry))
         else:
             _print(investigate.status())
     elif a.cmd == "generations":
@@ -649,37 +652,7 @@ def main(argv=None) -> None:
                                              act=spec.get("act"), requested=spec.get("requested"),
                                              thread_choice=spec.get("thread_choice"))}
         elif a.action == "find":            # the latest run of a harness session (a runner that only knows the session)
-            from .db import connect
-            fields = ("run_id, status, privacy_class, origin->>'channel' as channel, routing->'requested' as requested"
-                      if a.open_only else "run_id")
-            opened = "and status = 'open'" if a.open_only else ""
-            by_id = a.open_only and bool(a.run_id)
-            identity = "run_id" if by_id else "origin->>'session_id'"
-            reference = a.run_id if by_id else a.session
-            limit = 2 if a.open_only and not by_id else 1
-            with connect() as conn:
-                rows = conn.execute(f"""select {fields} from runs.runs where {identity} = %s {opened}
-                                        order by started_at desc limit {limit}""", (reference,)).fetchall()
-                ambiguous = len(rows) > 1
-                row = rows[0] if rows and not ambiguous else None
-                # the door conversation the run answers — its own, or that of the run it works for (a sub-agent):
-                # metadata only, by which the model gateway tells a test account's run (its test budget)
-                door = conn.execute("""
-                    with recursive up as (
-                        select run_id, parent_run_id, origin, 0 depth from runs.runs where run_id = %s
-                        union all
-                        select r.run_id, r.parent_run_id, r.origin, up.depth + 1
-                        from runs.runs r join up on r.run_id = up.parent_run_id where up.depth < 12)
-                    select origin->>'engine_session' engine_session from up
-                    where origin->>'engine_session' is not null order by depth desc limit 1""",
-                                    (row["run_id"],)).fetchone() if row and a.open_only else None
-            res = {"run_id": str(row["run_id"]) if row else None}
-            if a.open_only:
-                res.update({key: row[key] if row else None for key in ("status", "privacy_class", "channel", "requested")})
-                if door and door["engine_session"]:
-                    res["engine_session"] = door["engine_session"]
-                if ambiguous:
-                    res["error"] = "ambiguous_open_runs"
+            res = runs.find(run_id=a.run_id, session=a.session, open_only=bool(a.open_only))
         elif a.action == "routing":         # observed route only; caller content never enters the decision
             if not a.run_id:
                 p.error("runs routing requires an explicit run_id")

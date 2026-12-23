@@ -155,7 +155,7 @@ def test_a_replayed_older_message_never_replaces_newer_knowledge():
 
     def scripted(items):
         def chat(messages, **kw):
-            known = dict(__import__("re").findall(r"^(K\d+)\. \[[^\]]+\] (.*)$", messages[0]["content"], __import__("re").M))
+            known = dict(__import__("re").findall(r"^(K\d+)\. \[[^\]]+\] (.*)$", messages[-1]["content"], __import__("re").M))
             out = []
             for it in items:
                 it = dict(it)

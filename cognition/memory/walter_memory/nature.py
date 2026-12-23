@@ -285,6 +285,7 @@ def pending(conn, limit: int, *, only: list[str] | None = None, rules_only: bool
         select item_id::text, kind, content, privacy_class, epistemic, attributes
         from core.derived_items
         where derived_by = 'l3.extract' and generation = 'g1' and status in ('derived', 'verified')
+          and kind <> 'summary'
           and (valid_to is null or valid_to > now())
           and (coalesce(attributes->>'act', '') in ('', 'rule', 'correction') or not attributes ? 'reach')
           and coalesce(attributes->'typing'->>'version', '') <> %s

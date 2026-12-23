@@ -31,7 +31,7 @@ class Model:
         self.answer, self.calls = answer, []
 
     def __call__(self, messages, **kw):
-        prompt = messages[0]["content"]
+        prompt = "\n\n".join(m["content"] for m in messages[::-1])   # data, then the rules (15/12/2026)
         self.calls.append({"prompt": prompt, **kw})
         part = prompt.split("Messages à analyser (numérotés, seuls citables) :", 1)[1].split("\n\nRends un JSON", 1)[0]
         lines = [l for l in part.strip().splitlines() if re.match(r"^\d+\. \[", l)]
@@ -611,3 +611,18 @@ def test_the_history_catch_up_takes_the_oldest_backlog_first_in_slices_under_its
                     conn.execute("update extraction.state set value = %s where key = %s", (json.dumps(v["value"]), k))
                 else:
                     conn.execute("delete from extraction.state where key = %s", (k,))
+
+
+def test_a_retracted_message_is_not_counted_as_extraction_backlog():
+    """2026-12-10: a retracted test prompt (06/12) was skipped by the reader, as it should be, but `stats` still
+    counted it: « extraction backlog, oldest waiting 111 h » in the health score for good."""
+    thread = f"!t-{uuid.uuid4().hex[:8]}"
+    before = extract2.stats(24)["backlog"]["n"]
+    ids = events.record_events([{"event_type": "message.received", "source": "claude_code", "source_account": "pytest",
+                                 "source_id": uuid.uuid4().hex, "thread_id": thread, "occurred_at": datetime.now(timezone.utc),
+                                 "content": "prompt pytest", "privacy_class": "cloud_allowed", "payload": {}}])["event_ids"]
+    assert extract2.stats(24)["backlog"]["n"] == before + 1
+    events.record_events([{"event_type": "event.retracted", "source": "walter", "source_id": f"retract:{ids[0]}",
+                           "occurred_at": datetime.now(timezone.utc), "payload": {"target_event_id": str(ids[0])},
+                           "privacy_class": "cloud_allowed"}])
+    assert extract2.stats(24)["backlog"]["n"] == before

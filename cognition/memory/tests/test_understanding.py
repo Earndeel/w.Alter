@@ -365,3 +365,22 @@ def test_a_point_without_its_provenance_gets_it_from_its_original_messages():
         understanding.point_meta(c, pts)
     assert pts[0]["provenance"] == ["déclaration directe"] and pts[0]["meta_from"] == "messages d'origine"
     assert pts[0]["text"] == "Il part à Lyon." and pts[0]["kind"] == "fait"
+
+
+def test_a_kept_point_is_given_by_reference_and_gains_its_new_proofs():
+    """15/12/2026: the routine model no longer copies a point it keeps — « from » + its new refs, no text — and an
+    earlier point it does not cite stays as it was (cost: the points it rewrote word for word, ~half its output)."""
+    from datetime import datetime, timezone
+    at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    old = {"text": "Portal est l'interface web de Walter.", "detail": "depuis novembre", "kind": "fait", "aspect": "rôle",
+           "items": ["i-old"], "events": [], "latest": "2026-11-20", "since": "2026-11-20"}
+    other = {**old, "text": "Portal a un panneau Modèles.", "items": ["i-other"]}
+    refs = {"P1": {"point": old}, "P2": {"point": other},
+            "K1": {"ref": "derived", "id": "i-new", "events": ["e1"], "at": at, "clue": False}}
+    points, given_up, dropped = understanding._checked(understanding.USES["entity"], {"points": [{"from": "P1", "refs": ["K1"]}]},
+                                                       refs, {"points": [old, other]})
+    assert dropped == 0 and not given_up
+    kept = {p["text"]: p for p in points}
+    assert kept[old["text"]]["items"] == ["i-new", "i-old"] and kept[old["text"]]["change"] == "kept"
+    assert kept[old["text"]]["detail"] == "depuis novembre" and kept[old["text"]]["since"] == "2026-11-20"
+    assert kept[other["text"]]["items"] == ["i-other"]           # not cited: unchanged

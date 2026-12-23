@@ -3,9 +3,21 @@ person card (§24). Who is who (accounts → entities, merges) is Memory's: enti
 """
 from __future__ import annotations
 
+import os
+import threading
+import time
+
 from .db import connection
 
-VERSION = "social-1"
+VERSION = "social-3"
+_CARD_CACHE: dict[tuple, tuple[float, dict]] = {}
+_CARD_TTL_S = 60.0
+_CARD_LOCK = threading.Lock()
+
+
+def invalidate_cards() -> None:
+    with _CARD_LOCK:
+        _CARD_CACHE.clear()
 
 
 def sync_groups() -> dict:
@@ -49,6 +61,11 @@ single as (   -- single chats and their counterpart entity
     and l.entity_id not in (select entity_id from self_ent)
     and pe.canonical_name !~ '^@[a-z0-9_]*bot:beeper\\.local$'   -- bridge bots (e.g. @whatsappbot) are not the counterpart
   group by e.thread_id having count(distinct l.entity_id) = 1),
+first_seen as ( -- earliest exchange per counterpart so new contacts are not diluted while bursts use full calendar window
+  select s.other, min(e.occurred_at) first_ever
+  from core.events e join single s on s.thread_id = e.thread_id
+  where e.source = 'beeper' and e.event_type in ('message.sent','message.received')
+  group by s.other),
 msgs as (    -- one message once: the same chat bridged through two accounts (two Instagram logins) is not two messages
   select other, source_account, occurred_at, me, len,
          lag(occurred_at) over w as prev_at, lag(me) over w as prev_me
@@ -62,19 +79,20 @@ msgs as (    -- one message once: the same chat bridged through two accounts (tw
         order by coalesce(e.payload->'chat'->>'id', e.thread_id), e.occurred_at, e.event_type,
                  md5(coalesce(e.content, '')), e.source_account) d
   window w as (partition by chat order by occurred_at))
-select other as entity_id, array_agg(distinct source_account) channels, count(*) messages,
-       count(*) filter (where me) from_me, count(*) filter (where not me) from_them,
-       count(*)::real / greatest(1, extract(epoch from (least(now(), max(occurred_at)) - greatest(min(occurred_at), now() - %(win)s::interval))) / 86400) msgs_per_day,
-       count(distinct occurred_at::date) active_days,
-       (count(*) filter (where me and (prev_at is null or occurred_at - prev_at > interval '6 hours')))::real
-         / nullif(count(*) filter (where prev_at is null or occurred_at - prev_at > interval '6 hours'), 0) initiation_ratio_me,
-       percentile_cont(0.5) within group (order by extract(epoch from occurred_at - prev_at))
-         filter (where me and prev_me = false and occurred_at - prev_at < interval '24 hours') median_reply_me_s,
-       percentile_cont(0.5) within group (order by extract(epoch from occurred_at - prev_at))
-         filter (where not me and prev_me and occurred_at - prev_at < interval '24 hours') median_reply_them_s,
-       avg(len) filter (where me) avg_len_me, avg(len) filter (where not me) avg_len_them,
-       min(occurred_at) first_contact, max(occurred_at) last_contact
-from msgs group by other"""
+select m.other as entity_id, array_agg(distinct m.source_account) channels, count(*) messages,
+       count(*) filter (where m.me) from_me, count(*) filter (where not m.me) from_them,
+       count(*)::real / greatest(1.0, least(extract(epoch from %(win)s::interval) / 86400.0,
+                                            extract(epoch from (now() - min(f.first_ever))) / 86400.0)) msgs_per_day,
+       count(distinct m.occurred_at::date) active_days,
+       (count(*) filter (where m.me and (m.prev_at is null or m.occurred_at - m.prev_at > interval '6 hours')))::real
+         / nullif(count(*) filter (where m.prev_at is null or m.occurred_at - m.prev_at > interval '6 hours'), 0) initiation_ratio_me,
+       percentile_cont(0.5) within group (order by extract(epoch from m.occurred_at - m.prev_at))
+         filter (where m.me and m.prev_me = false and m.occurred_at - m.prev_at < interval '24 hours') median_reply_me_s,
+       percentile_cont(0.5) within group (order by extract(epoch from m.occurred_at - m.prev_at))
+         filter (where not m.me and m.prev_me and m.occurred_at - m.prev_at < interval '24 hours') median_reply_them_s,
+       avg(m.len) filter (where m.me) avg_len_me, avg(m.len) filter (where not m.me) avg_len_them,
+       min(m.occurred_at) first_contact, max(m.occurred_at) last_contact
+from msgs m join first_seen f on f.other = m.other group by m.other"""
 
 WINDOWS = {"7d": "7 days", "14d": "14 days", "30d": "30 days", "90d": "90 days", "365d": "365 days", "all": "100 years"}
 
@@ -101,16 +119,20 @@ SUPERSEDED = "superseded:dedupe-2026-12-06"   # deviations measured on doubled B
 
 
 def detect_deviations(min_baseline_msgs: int = 30) -> int:
-    """Compare the last 14 days with the 90-day baseline; record measurable changes only (no cause)."""
-    checks = [  # metric, baseline column, threshold test, wording
-        ("msgs_per_day", lambda b, c: c < 0.3 * b or c > 3 * b, "volume de messages par jour"),
-        ("median_reply_them_s", lambda b, c: c > 4 * b and c > 600, "délai de réponse de la personne"),
-        ("initiation_ratio_me", lambda b, c: abs(c - b) > 0.3, "part des conversations lancées par Monsieur"),
-        ("avg_len_them", lambda b, c: c < 0.4 * b, "longueur moyenne de ses messages"),
+    """Compare the last 14 days with the 90-day baseline; record high-signal measurable changes only (no speculative cause).
+    17/12/2026: requires meaningful 14d sample size (>=6 msgs for ratio/latency/length; >=1 msg/day baseline for full
+    silence), computes calibrated confidence (high/medium/low), and writes factual contextual observations."""
+    checks = [  # metric, min_14d_msgs, threshold test, wording
+        ("msgs_per_day", 0, lambda b, c: (c == 0 and b >= 1.0) or (b >= 0.5 and (c < 0.3 * b or c > 3.0 * b)),
+         "volume de messages par jour"),
+        ("median_reply_them_s", 6, lambda b, c: c > 4.0 * b and c > 600, "délai médian de réponse de la personne (s)"),
+        ("initiation_ratio_me", 6, lambda b, c: abs(c - b) > 0.3, "part des conversations lancées par Monsieur"),
+        ("avg_len_them", 6, lambda b, c: c < 0.4 * b and b >= 15, "longueur moyenne de ses messages (car.)"),
     ]
     n = 0
     with connection() as conn:
-        rows = conn.execute("""select b.entity_id, b.messages bm, c.messages cm, e.canonical_name,
+        rows = conn.execute("""select b.entity_id, b.messages bm, coalesce(c.messages, 0) cm, e.canonical_name,
+                                      b.last_contact b_last,
                                       b.msgs_per_day b_msgs_per_day, c.msgs_per_day c_msgs_per_day,
                                       b.median_reply_them_s b_median_reply_them_s, c.median_reply_them_s c_median_reply_them_s,
                                       b.initiation_ratio_me b_initiation_ratio_me, c.initiation_ratio_me c_initiation_ratio_me,
@@ -120,24 +142,44 @@ def detect_deviations(min_baseline_msgs: int = 30) -> int:
                                left join kardex.relationship_baselines c on c.entity_id = b.entity_id and c.window_name = '14d'
                                where b.window_name = '90d' and b.messages >= %s""", (min_baseline_msgs,)).fetchall()
         for r in rows:
-            for metric, test, label in checks:
+            cm = int(r["cm"] or 0)
+            bm = int(r["bm"] or 0)
+            for metric, min_cm, test, label in checks:
+                if cm < min_cm:
+                    continue
                 base = r[f"b_{metric}"]
-                cur = r[f"c_{metric}"] if r["cm"] else (0.0 if metric == "msgs_per_day" else None)
+                cur = r[f"c_{metric}"] if cm > 0 else (0.0 if metric == "msgs_per_day" else None)
                 if base is None or cur is None or base == 0:
                     continue
                 if test(base, cur):
                     # a change is recorded when it appears, not again every day while it lasts
                     if conn.execute("""select 1 from kardex.communication_deviations where entity_id = %s and metric = %s
                                          and detected_on >= current_date - 14
-                                         and processor_version is distinct from %s""",
-                                    (r["entity_id"], metric, SUPERSEDED)).fetchone():
+                                         and processor_version = %s""",
+                                    (r["entity_id"], metric, VERSION)).fetchone():
                         continue
+                    ratio = cur / base if base else None
+                    if bm >= 100 and (cm >= 15 or (metric == "msgs_per_day" and cur == 0 and base >= 2.0)):
+                        conf = "high"
+                    elif bm >= 50 and (cm >= 8 or (metric == "msgs_per_day" and cur == 0)):
+                        conf = "medium"
+                    else:
+                        conf = "low"
+                    last_s = f", dernier échange le {r['b_last']:%d/%m/%Y}" if r.get("b_last") else ""
+                    if metric == "msgs_per_day" and cur == 0:
+                        obs = (f"Silence mesuré avec {r['canonical_name']} : 0 message sur 14 j "
+                               f"(contre {base:.1f}/j sur 90 j, {bm} msgs{last_s}).")
+                    elif ratio is not None and ratio >= 1.0:
+                        obs = (f"Hausse mesurée avec {r['canonical_name']} : {label} {base:.2f} → {cur:.2f} "
+                               f"(×{ratio:.1f}, {cm} msgs sur 14 j vs {bm} sur 90 j).")
+                    else:
+                        drop = round(100 * (1.0 - (ratio or 0.0)))
+                        obs = (f"Baisse mesurée avec {r['canonical_name']} : {label} {base:.2f} → {cur:.2f} "
+                               f"(-{drop} %, {cm} msgs sur 14 j vs {bm} sur 90 j{last_s}).")
                     n += conn.execute("""insert into kardex.communication_deviations (entity_id, metric, baseline, current, ratio,
-                                             baseline_window, current_window, sample_size, observation, processor_version)
-                                         values (%s,%s,%s,%s,%s,'90d','14d',%s,%s,%s) on conflict do nothing""",
-                                      (r["entity_id"], metric, base, cur, cur / base if base else None, r["bm"],
-                                       f"Écart mesuré avec {r['canonical_name']} : {label} {base:.2f} → {cur:.2f} "
-                                       f"(14 j vs 90 j). Cause inconnue.", VERSION)).rowcount
+                                             baseline_window, current_window, sample_size, confidence, observation, processor_version)
+                                         values (%s,%s,%s,%s,%s,'90d','14d',%s,%s,%s,%s) on conflict do nothing""",
+                                      (r["entity_id"], metric, base, cur, ratio, cm if cm > 0 else bm, conf, obs, VERSION)).rowcount
     return n
 
 
@@ -194,7 +236,17 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
     audience = audience or read_policy.audience_for(max_privacy)
     shown_as = "owner_local" if audience == "cloud_model" and read_policy._reasoning_full() else audience
     allowed = privacy.allowed_classes("local_only" if audience == "owner_local" else "cloud_allowed")
+    cache_key = (str(entity_id), max_privacy, audience, shown_as)
     with connection() as conn:
+        info = getattr(conn, "info", None)
+        is_prod = (not os.environ.get("PYTEST_CURRENT_TEST")
+                   and getattr(info, "dbname", "") == "walter" and getattr(info, "port", 5433) == 5433)
+        if is_prod:
+            now_m = time.monotonic()
+            with _CARD_LOCK:
+                hit = _CARD_CACHE.get(cache_key)
+                if hit is not None and now_m - hit[0] < _CARD_TTL_S:
+                    return hit[1]
         en = conn.execute("select * from core.entities where entity_id = %s", (entity_id,)).fetchone()
         accounts = conn.execute("""select si.source, si.account, si.display_name, si.handles, si.phones, l.method
                                    from core.identity_links l join core.source_identities si on si.identity_id = l.identity_id
@@ -206,8 +258,12 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
                                                          "first_contact", "last_contact", "channels")}
                    for r in conn.execute("select * from kardex.relationship_baselines where entity_id = %s", (entity_id,)).fetchall()}
         deviations = conn.execute("""select metric, observation, detected_on from kardex.communication_deviations
-                                     where entity_id = %s and acknowledged_at is null order by detected_on desc limit 5""",
-                                  (entity_id,)).fetchall()
+                                     where entity_id = %s and acknowledged_at is null
+                                       and processor_version is distinct from %s
+                                       and confidence in ('high', 'medium')
+                                       and detected_on >= current_date - 21
+                                     order by detected_on desc limit 3""",
+                                  (entity_id, SUPERSEDED)).fetchall()
         # what Walter Memory knows about the person (E2E 20/11: one truth): the canonical knowledge whose subject is
         # this entity — current statements and plans, then what they replaced — read exactly as the relation state
         # (P3, relation._items) reads it, never a second copy
@@ -261,10 +317,16 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
             me = conn.execute("""select entity_id::text id from core.entities where entity_type = 'person' and status <> 'merged'
                                  and (attributes->>'is_self')::boolean limit 1""").fetchone()
             kin = [f for f in entities.family(conn, me["id"]) if f["id"] == str(entity_id)] if me else []
-    return {"entity": {k: en[k] for k in ("entity_id", "entity_type", "canonical_name", "aliases", "kardex_contact_id")},
-            "kin_to_owner": kin,
-            "accounts": accounts, "relationship": metrics, "deviations": deviations, "knowledge": knowledge,
-            "kardex": kardex, "properties": props,
-            "shared_groups": groups, "conversations": threads, "recent_interactions": recent,
-            "media": {m["kind"]: m["n"] for m in media},
-            "audience": audience}
+    res = {"entity": {k: en[k] for k in ("entity_id", "entity_type", "canonical_name", "aliases", "kardex_contact_id")},
+           "kin_to_owner": kin,
+           "accounts": accounts, "relationship": metrics, "deviations": deviations, "knowledge": knowledge,
+           "kardex": kardex, "properties": props,
+           "shared_groups": groups, "conversations": threads, "recent_interactions": recent,
+           "media": {m["kind"]: m["n"] for m in media},
+           "audience": audience}
+    if is_prod:
+        with _CARD_LOCK:
+            if len(_CARD_CACHE) > 200:
+                _CARD_CACHE.clear()
+            _CARD_CACHE[cache_key] = (time.monotonic(), res)
+    return res

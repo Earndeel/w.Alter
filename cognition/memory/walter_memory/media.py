@@ -85,18 +85,9 @@ class Refused(Exception):
 # ───────────────────────────── settings ─────────────────────────────
 @lru_cache(maxsize=1)
 def settings() -> dict:
-    """organic.toml [media] (instance override first, like organic.settings), safe defaults."""
-    path = None
-    try:
-        path = subprocess.run(["walter", "instance", "config", "memory", "organic.toml"], capture_output=True,
-                              text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    p = Path(path) if path else Path(__file__).resolve().parent.parent / "config" / "organic.toml"
-    try:
-        data = tomllib.loads(p.read_text()).get("media") or {}
-    except (OSError, tomllib.TOMLDecodeError):
-        data = {}
+    """organic.toml [media] (merged via organic.settings — zero extra subprocess), safe defaults."""
+    from . import organic
+    data = organic.settings().get("media") or {}
     return {**DEFAULTS, **data}
 
 

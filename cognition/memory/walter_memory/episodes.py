@@ -552,9 +552,14 @@ def experience(thread_id: str | None = None, query: str | None = None, limit: in
             items.append(_exp_shape(r)); seen.add(r["run_id"])
     if query and query.strip() and len(items) < limit:
         try:
-            from . import search
-            hits = search.search(query, limit=limit * 2, labels=["experience"], lanes=("knowledge",),
-                                 max_privacy=max_privacy)
+            from . import search, cognitive_index as CI
+            ci = CI.index()
+            if ci.is_prod_db():
+                qv = search.embed([query[:1500]])[0]
+                hits = ci.search_experience_fast(qv, limit=limit * 2, max_privacy=max_privacy)
+            else:
+                hits = search.search(query, limit=limit * 2, labels=["experience"], lanes=("knowledge",),
+                                     max_privacy=max_privacy)
         except Exception:  # noqa: BLE001 — search is a bonus here
             hits = []
         ids = [str(h["ref_id"]) for h in hits]

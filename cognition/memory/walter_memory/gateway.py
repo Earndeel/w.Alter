@@ -257,13 +257,24 @@ def _run_session(run_id: str) -> str | None:
 
 
 def _episode_later(run_id: str) -> None:
-    """The run's episode once its transcript is journaled (detached, as the hook does; `episodes pending` repairs)."""
+    """Build the run's episode once its transcript is journaled (non-shell timer thread; `episodes pending` repairs)."""
     import shutil
     import subprocess
+    import threading
     if os.environ.get("WALTER_EPISODES", "on") == "off" or not shutil.which("walter-memory"):
         return
-    subprocess.Popen(["sh", "-c", f"sleep 30; exec walter-memory episodes build {run_id}"], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    rid = str(run_id)
+
+    def _fire() -> None:
+        try:
+            subprocess.Popen(["walter-memory", "episodes", "build", rid], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass
+
+    t = threading.Timer(30.0, _fire)
+    t.daemon = True
+    t.start()
 
 
 @app.post("/v1/runs/start", dependencies=[Depends(auth)])
@@ -409,3 +420,72 @@ def post_privacy_classify(body: dict):
     from . import privacy
     found = sorted({cat for cat, _ in privacy.detect(str(body.get("text") or "")[:20000])})
     return {"privacy_class": "local_only" if "secret" in found else "cloud_allowed", "categories": found}
+
+
+# ── Warm read/run endpoints (eliminating subprocess cold-start on gateway, preflight and MCP) ────────────────────
+
+@app.get("/v1/runs/find", dependencies=[Depends(auth)])
+def get_runs_find(run_id: str | None = None, session: str | None = None, open_only: bool = False):
+    from . import runs
+    return runs.find(run_id=run_id, session=session, open_only=open_only)
+
+
+@app.get("/v1/runs/{run_id}", dependencies=[Depends(auth)])
+def get_run_show(run_id: str):
+    from . import runs
+    return runs.show(run_id) or {"error": "unknown run"}
+
+
+class RunUpdateIn(BaseModel):
+    run_id: str
+    thread_id: str | None = None
+    level: str | None = None
+    act: str | None = None
+    requested: dict | None = None
+    thread_choice: dict | None = None
+
+
+@app.post("/v1/runs/update", dependencies=[Depends(auth)])
+def post_runs_update(body: RunUpdateIn):
+    from . import runs
+    return {"ok": True, **runs.update(body.run_id, thread_id=body.thread_id, level=body.level, act=body.act,
+                                      requested=body.requested, thread_choice=body.thread_choice)}
+
+
+class SearchIn(BaseModel):
+    query: str
+    limit: int = 10
+    sources: list[str] | None = None
+    labels: list[str] | None = None
+    since: str | None = None
+    until: str | None = None
+    include_derived: bool = True
+    rerank: bool = True
+    history: bool = False
+    cloud_safe: bool = True
+
+
+@app.post("/v1/search", dependencies=[Depends(auth)])
+def post_search(body: SearchIn):
+    """Warm unified search reusing the gateway's in-process embedding model + DB pool."""
+    from . import search
+    res = search.search(
+        body.query,
+        limit=max(1, min(int(body.limit), 50)),
+        sources=body.sources,
+        labels=body.labels,
+        since=body.since,
+        until=body.until,
+        include_derived=body.include_derived,
+        rerank=body.rerank,
+        history=body.history,
+        max_privacy="cloud_allowed" if body.cloud_safe else "local_only",
+    )
+    return [
+        {
+            **{k: (r[k][:300] if k == "text" and isinstance(r.get(k), str) else r.get(k))
+               for k in ("occurred_at", "source", "label", "actor", "text", "kind", "ref_id", "generation", "latency_ms")},
+            **({"typed_ref": f"{r['kind']}:{r['ref_id']}"} if r.get("kind") in ("event", "derived", "object") else {}),
+        }
+        for r in res
+    ]
