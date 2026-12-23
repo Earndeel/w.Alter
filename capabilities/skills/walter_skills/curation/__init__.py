@@ -18,8 +18,11 @@ from .operators import OPERATORS
 REPORTS = store.ROOT / "reports"
 
 
-def run(apply: bool | None = None, use_models: bool = True, only: set[str] | None = None) -> dict:
+def run(apply: bool | None = None, use_models: bool = True, only: set[str] | None = None,
+        quick: bool | None = None) -> dict:
     cfg = config.get("curation")
+    always_active = set(cfg.get("always_active") or ("secrets", "drafts"))
+    is_quick = quick if quick is not None else bool(only and set(only) <= always_active)
     day = signals.now().strftime("%Y-%m-%d")
     mode = base.mode_today(cfg, day, apply)
     root = store.ROOT if mode == "active" else base.worktree(day)
@@ -49,14 +52,15 @@ def run(apply: bool | None = None, use_models: bool = True, only: set[str] | Non
     if mode == "active":
         from .. import domains
         domains.build()  # publish final active metadata; shadow work never changes the live index
-    _report(day, mode, root, proposed, done, summary)
+    _report(day, mode, root, proposed, done, summary, quick=is_quick)
     registry.ledger("curator" if mode == "active" else "curator.shadow", "run", None, None, summary)
     return {"summary": summary, "branch": None if mode == "active" else f"curator/{day}"}
 
 
-def _report(day: str, mode: str, root, proposed: dict, done: dict, summary: dict) -> None:
+def _report(day: str, mode: str, root, proposed: dict, done: dict, summary: dict, *, quick: bool = False) -> None:
     REPORTS.mkdir(exist_ok=True)
-    lines = [f"# walter-skills curation — {day} ({mode})", "",
+    kind = " (quick)" if quick else ""
+    lines = [f"# walter-skills curation{kind} — {day} ({mode})", "",
              f"Changes on git branch `curator/{day}` (master untouched)." if mode == "shadow"
              else "Changes committed on master (skills.ledger has the evidence).", "", "| | proposed | |", "|---|---|---|"]
     for k, v in summary["proposed"].items():
@@ -65,7 +69,8 @@ def _report(day: str, mode: str, root, proposed: dict, done: dict, summary: dict
     for k, items in list(done.items()) + [(f"proposed {k}", v) for k, v in proposed.items()]:
         lines += ["", f"## {k} ({len(items)})", ""]
         lines += [f"- {json.dumps(x, ensure_ascii=False, default=str)[:500]}" for x in items[:60]] or ["- none"]
-    (REPORTS / f"curation-{day}.md").write_text("\n".join(lines) + "\n")
+    filename = f"curation-quick-{day}.md" if quick else f"curation-{day}.md"
+    (REPORTS / filename).write_text("\n".join(lines) + "\n")
 
 
 def digest(days: int = 7) -> str:

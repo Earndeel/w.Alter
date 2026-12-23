@@ -35,17 +35,30 @@ def _cases_by_qid(since: str | None = None) -> dict[str, dict]:
 
 # 1 ── the model as judge ─────────────────────────────────────────────────────────────────────────────
 
-def implicit(session_ids: list[str] | None = None) -> dict:
-    """Read the journal of exposures back against what the agents then opened (walter_logs).
+def _implicit_weight(base_weight: float, max_weight: float, outcome: dict | None) -> float:
+    """Modulate implicit label weight using turn outcome (boost on error reduction, dampen on unresolved failure)."""
+    if not outcome:
+        return base_weight
+    if outcome.get("error_reduced"):
+        return min(max_weight, round(base_weight * 1.5, 3))
+    if outcome.get("errors_after", 0) > 0 and not outcome.get("completed"):
+        return round(base_weight * 0.5, 3)
+    return base_weight
 
-    session_ids given (bus: turn.ended / session.ended) → just those sessions, up to now; otherwise the nightly sweep
-    from the watermark. Labels are upserts and only ever add what was opened, so a later pass is harmless."""
+
+def implicit(session_ids: list[str] | None = None) -> dict:
+    """Read the journal of exposures back against what the agents then opened (walter_logs + skills.reads).
+
+    Supports both legacy shortlist (`mode = 'inject'`, plus `'error'`) and `on_demand` discovery (`mode = 'on_demand'`
+    retrievals and native MCP `on_demand` turns in walter_logs), correlating skill reads with turn/run outcomes and
+    error reduction. session_ids given (bus: turn.ended / session.ended) → just those sessions, up to now; otherwise
+    the nightly sweep from the watermark. Labels are upserts, so a later pass is harmless."""
     cfg = config.get("learning")
     mark = registry.get_state("implicit_watermark", "2026-10-10T00:00:00+00:00")
     al = aliases()
-    window = """select id, at, session_id, runtime, query_sha, injected,
+    window = """select id, at, session_id, runtime, mode, query_sha, injected,
                        lead(at) over (partition by session_id order by at) as next_at
-                from skills.retrievals where mode = 'inject' and session_id is not null"""
+                from skills.retrievals where mode in ('inject', 'on_demand', 'error') and session_id is not null"""
     with registry.db() as c:
         if session_ids:
             rows = c.execute(window + " and session_id = any(%s) order by at", (list(session_ids),)).fetchall()
@@ -54,18 +67,56 @@ def implicit(session_ids: list[str] | None = None) -> dict:
                              (mark,)).fetchall()
     stats = Counter()
     last = mark
+    last_dt = datetime.fromisoformat(mark)
     now = datetime.now(timezone.utc)
+    covered: set[tuple[str, str]] = set()
     for r in rows:
         until = r["next_at"] or min(r["at"] + timedelta(minutes=30), now)
         opened, searched = history.reads_after(r["session_id"], r["at"], until, al)
-        shown = set(r["injected"] or [])
-        ev = {"retrieval": r["id"], "runtime": r["runtime"]}
-        hit = {n: 2 for n in opened if n in shown}
-        miss = {n: 2 for n in opened if n not in shown} if searched else {}
-        stats["implicit"] += registry.put_labels(r["query_sha"], hit, "implicit", cfg["implicit_weight"], r["runtime"], ev)
-        stats["miss"] += registry.put_labels(r["query_sha"], miss, "miss", cfg["miss_weight"], r["runtime"], ev)
+        outcome = history.turn_outcome(r["session_id"], r["at"], until) if opened else {}
+        covered.add((r["session_id"], r["query_sha"]))
+        mode = r.get("mode") or "inject"
+        w = _implicit_weight(cfg["implicit_weight"], cfg["miss_weight"], outcome)
+        if mode == "on_demand":
+            ev = {"retrieval": r["id"], "mode": "on_demand", "runtime": r["runtime"],
+                  "searched": bool(searched), "outcome": outcome}
+            picked = {n: 2 for n in opened}
+            added = registry.put_labels(r["query_sha"], picked, "implicit", w, r["runtime"], ev)
+            stats["implicit"] += added
+            stats["on_demand"] += added
+        else:
+            shown = set(r["injected"] or [])
+            ev = {"retrieval": r["id"], "mode": mode, "runtime": r["runtime"], "outcome": outcome}
+            hit = {n: 2 for n in opened if n in shown}
+            miss = {n: 2 for n in opened if n not in shown} if searched else {}
+            stats["implicit"] += registry.put_labels(r["query_sha"], hit, "implicit", w, r["runtime"], ev)
+            stats["miss"] += registry.put_labels(r["query_sha"], miss, "miss", cfg["miss_weight"], r["runtime"], ev)
+        if opened and outcome.get("error_reduced"):
+            stats["error_reduced"] += 1
         stats["exposures"] += 1
-        last = r["at"].isoformat()
+        if r["at"] > last_dt:
+            last_dt = r["at"]
+            last = r["at"].isoformat()
+    # Also harvest native MCP on_demand turns from walter_logs not already covered by /v1/expose rows.
+    for turn in history.on_demand_turns(al, since=None if session_ids else mark, session_ids=session_ids):
+        key = (turn["session_id"], turn["query_sha"])
+        if key in covered or not turn.get("opened"):
+            continue
+        covered.add(key)
+        outcome = turn.get("outcome") or {}
+        w = _implicit_weight(cfg["implicit_weight"], cfg["miss_weight"], outcome)
+        ev = {"mode": "on_demand", "source": "walter_logs", "session_id": turn["session_id"],
+              "runtime": turn["runtime"], "searched": bool(turn.get("searched")), "outcome": outcome}
+        added = registry.put_labels(turn["query_sha"], {n: 2 for n in turn["opened"]}, "implicit", w,
+                                    turn["runtime"], ev)
+        stats["implicit"] += added
+        stats["on_demand"] += added
+        stats["exposures"] += 1
+        if outcome.get("error_reduced"):
+            stats["error_reduced"] += 1
+        if turn["at"] > last_dt:
+            last_dt = turn["at"]
+            last = turn["at"].isoformat()
     if not session_ids:
         registry.set_state("implicit_watermark", last)
     return dict(stats)
@@ -87,9 +138,9 @@ def judge(max_cases: int | None = None, days: int = 3) -> dict:
         top = [r["name"] for r in e.rank(c["query"], c["ctx"], c.get("session_skills"), k=15)]
         cand = [n for n in dict.fromkeys(c["gold"] + top) if n in e.corpus.summary]
         lines = "\n".join(f"- {n}: {e.corpus.summary[n][:200]}" for n in sorted(cand))
-        obj, route = postes.ask_json("judge", f"{JUDGE_RUBRIC}\n\n[previous turn]\n{c['ctx'][-800:]}\n\n[current user "
+        obj, route = postes.ask_json("judge", f"[previous turn]\n{c['ctx'][-800:]}\n\n[current user "
                                               f"message]\n{c['query'][:1500]}\n\n[candidate skills, alphabetical]\n{lines}",
-                                     require="labels", timeout=120, processor="skills.judge.auto")
+                                     system=JUDGE_RUBRIC, require="labels", timeout=120, processor="skills.judge.auto")
         labels = {n: int(v) for n, v in ((obj or {}).get("labels") or {}).items() if n in cand and str(v) in ("0", "1", "2")}
         return registry.put_labels(c["qid"], labels, "judge", 1.0, c["id"].split("/")[0], {"route": route}) if labels else 0
 
@@ -172,7 +223,7 @@ def drafts_from_sessions(max_sessions: int | None = None, hours: int = 48, sessi
     """Busy recent sessions (≥ 12 tool calls, ≤ 1 skill read, cloud_allowed) → the editor proposes a new skill, a
     patch, or nothing → the write door (→ skill.proposed → judged within a minute).
     session_ids given (bus: session.ended) → only those; otherwise the nightly pass over the last `hours`."""
-    from . import door, store
+    from . import domains, door, store
     from .retrieval import engine
     max_sessions = max_sessions or config.get("curation")["learner_sessions_per_night"]
     seen = set(registry.get_state("learner", {}).get("seen", []))
@@ -192,6 +243,7 @@ def drafts_from_sessions(max_sessions: int | None = None, hours: int = 48, sessi
     if not cands or not postes.available("editor"):
         return out
     e = engine()
+    allowed_domains = ", ".join(domains.canonical())
     for x in cands:
         dig = _digest(x["session_id"])
         first = next((line[7:] for line in dig.splitlines() if line.startswith("[USER] ")), x["title"] or "")
@@ -199,11 +251,14 @@ def drafts_from_sessions(max_sessions: int | None = None, hours: int = 48, sessi
         obj, _ = postes.ask_json("editor", (
             "You are the learner of W.Alter's skill library (procedures an AI agent loads before acting, on Monsieur's "
             "VM). Did this session teach a REUSABLE procedure the library lacks (several steps, exact commands, paths, "
-            f"checks, pitfalls found the hard way)? Existing related skills:\n{related}\n\nAnswer JSON only, one of:\n"
+            f"checks, pitfalls found the hard way)? Existing related skills:\n{related}\n\n"
+            f"Canonical domains (choose ONLY from this list, never invent a new domain): {allowed_domains}\n\n"
+            "Answer JSON only, one of:\n"
             '{"action": "skip", "reason": "..."}\n'
             '{"action": "patch", "target": "<existing skill>", "section": "<## section to append: imperative rules, '
             'exact commands>", "reason": "<what it adds + evidence>"}\n'
-            '{"action": "new", "name": "<kebab-case>", "domain": "<domain>", "skill_md": "<full SKILL.md, frontmatter '
+            f'{{"action": "new", "name": "<kebab-case>", "domain": "<one of: {allowed_domains}>", '
+            '"skill_md": "<full SKILL.md, frontmatter '
             'name + description starting with Use when>", "reason": "<recurring task + evidence>"}\n'
             "Prefer skip over a weak skill and patch over a near-duplicate. No secret values (passwords, tokens, keys) "
             "and no data about third parties; facts about Monsieur's own setup (devices, models, LAN addresses, "

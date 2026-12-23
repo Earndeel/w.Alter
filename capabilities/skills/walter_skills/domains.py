@@ -7,11 +7,73 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-from . import registry, store
+from . import config, registry, store
+
+DEFAULT_CANONICAL = (
+    "3d", "audio", "cloudflare", "code", "computer-use", "design", "devops", "ecommerce", "gpu", "home",
+    "images", "memory", "messaging", "models", "productivity", "research", "scena", "secrets", "shopping",
+    "video", "walter", "web",
+)
+
+
+def canonical() -> tuple[str, ...]:
+    """Canonical top-level domains configured in config/walter-skills.toml."""
+    vals = config.get("domains").get("canonical")
+    return tuple(str(v).strip().lower() for v in vals if str(v).strip()) if vals else DEFAULT_CANONICAL
+
+
+def fallback_domain() -> str:
+    return str(config.get("domains").get("fallback") or "misc").strip().lower() or "misc"
+
+
+def max_domains() -> int:
+    return int(config.get("domains").get("max_domains") or len(canonical()) + 2)
+
+
+def max_singleton_domains() -> int:
+    return int(config.get("domains").get("max_singleton_domains") or 3)
+
+
+def domain_aliases() -> dict[str, str]:
+    raw = config.get("domains").get("aliases") or {}
+    return {str(k).strip().lower(): str(v).strip().lower() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+
+
+def normalize_domain(raw: str) -> str:
+    """Hyphenate and validate a proposed domain against the canonical taxonomy (aliases -> canonical, else fallback)."""
+    canon = set(canonical())
+    aliases = domain_aliases()
+    fallback = fallback_domain()
+    slug = re.sub(r"[^a-z0-9/]+", "-", (raw or "").strip().lower()).strip("-/")
+    if not slug:
+        return fallback
+    parts = [re.sub(r"-+", "-", p).strip("-") for p in slug.split("/") if p.strip("-")]
+    if not parts:
+        return fallback
+    joined = "/".join(parts)
+    collapsed = joined.replace("/", "-").replace("-", "")
+    # 1. Exact canonical match (full path or top-level segment)
+    for cand in (joined, parts[0]):
+        if cand in canon:
+            return cand
+    # 2. Exact alias match (full path, hyphenated, collapsed, first or last segment)
+    for cand in (joined, "-".join(parts), collapsed, parts[0], parts[0].replace("-", ""), parts[-1]):
+        mapped = aliases.get(cand)
+        if mapped in canon:
+            return mapped
+    # 3. Token-level closest match (prefer more specific domains over broad 'walter')
+    tokens = [t for p in parts for t in p.split("-") if t]
+    for prefer_non_broad in (True, False):
+        for tok in tokens:
+            mapped = tok if tok in canon else aliases.get(tok)
+            if mapped in canon and (not prefer_non_broad or mapped != "walter"):
+                return mapped
+    return fallback
 
 
 def _order(e: dict) -> tuple:

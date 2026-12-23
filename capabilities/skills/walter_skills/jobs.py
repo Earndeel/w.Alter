@@ -30,13 +30,13 @@ def curation_always_active() -> dict:
     """Operators that are safe to apply on master even during the shadow period (drafts: judged one by one)."""
     from . import config
     ops = set(config.get("curation").get("always_active", []))
-    return curation.run(apply=True, only=ops)["summary"] if ops else {}
+    return curation.run(apply=True, only=ops, quick=True)["summary"] if ops else {}
 
 
 def curation_rest() -> dict:
     from . import config
     ops = {op.name for op in curation.OPERATORS} - set(config.get("curation").get("always_active", []))
-    return curation.run(only=ops)["summary"]
+    return curation.run(only=ops, quick=False)["summary"]
 
 
 QUICK = [  # every 15 minutes: what agents just changed goes live within minutes, judged

@@ -42,6 +42,8 @@ def available() -> bool:
 
 
 def has_vault_value(text: str) -> bool:
+    if _ignored:
+        return _mask_rest(text) != text
     fp, _ = _secrets()
     return fp.scrub(text) != text
 
@@ -137,16 +139,23 @@ def text_files(root: Path):
 
 
 def scan(roots: list[Path]) -> list[Path]:
-    """Files that contain a vault value (value-free check)."""
-    out = []
+    """Files that contain an actionable vault value (applies the same _is_config / _ignored exclusions as fix())."""
+    candidates: list[tuple[Path, str]] = []
     for root in roots:
         for p in text_files(root) if root.exists() else []:
             try:
-                if has_vault_value(p.read_text()):
-                    out.append(p)
+                text = p.read_text()
             except UnicodeDecodeError:
                 continue
-    return out
+            if has_vault_value(text):
+                candidates.append((p, text))
+    if not candidates:
+        return []
+    try:
+        ph = placeholders()
+    except Exception:
+        return [p for p, text in candidates if _mask_rest(text) != text]
+    return [p for p, text in candidates if rewrite(text, ph)[0] != text]
 
 
 def fix(paths: list[Path], ph: dict[str, str] | None = None) -> dict:

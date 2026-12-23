@@ -10,7 +10,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .. import postes, registry, secret_refs, store
+from .. import domains, postes, registry, secret_refs, store
 from . import base, signals
 
 RETIRED = {
@@ -235,7 +235,7 @@ class Workflow:
         # No model judge (2026-10-26, Monsieur): every step named, workflow type, free name.
         if missing or "type: workflow" not in obj["skill_md"] or not name or name in sk or store.find(name):
             return {"status": "rejected", "name": name, "missing_steps": missing}
-        dst = ctx.root / "skills" / (steps[0].domain or "workflows") / name  # lives in the domain of its first step
+        dst = ctx.root / "skills" / domains.normalize_domain(steps[0].domain) / name  # lives in the domain of its first step
         dst.mkdir(parents=True, exist_ok=True)
         (dst / "SKILL.md").write_text(obj["skill_md"].rstrip() + "\n")
         store.write_sidecar(dst, {"origin": "walter-curator", "owner": "walter", "kind": "workflow",
@@ -265,6 +265,8 @@ class Secrets:
 
     def apply(self, ctx: base.Context, p: dict) -> dict:
         r = secret_refs.fix([Path(f) for f in p["files"]])
+        if not r["files"]:
+            return {"status": "skipped", "commit": None, **r}
         c = ctx.commit(f"curator: secrets -> Bitwarden placeholders ({r['placeholders']} placeholders, "
                        f"{r['generic_masks']} generic masks, {r['files']} files)", "secrets", None, r)
         return {"status": "done", "commit": c, **r}
@@ -295,7 +297,7 @@ class Drafts:
             verdict = {"ok": False, "issues": [f"{target} is not an active skill"]}
         if verdict and verdict.get("ok"):
             if kind == "new":
-                dst = ctx.root / "skills" / (p.get("domain") or "learned") / target
+                dst = ctx.root / "skills" / domains.normalize_domain(p.get("domain") or "") / target
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(d), str(dst))
                 side = {"origin": "agent-proposal", "owner": "walter", "proposed_by": p.get("runtime"),
@@ -322,30 +324,49 @@ class Organize:
 
     def propose(self, ctx: base.Context) -> list[dict]:
         sk = ctx.skills()
-        sizes = {}
+        canon_list = domains.canonical()
+        canon = set(canon_list)
+        fallback = domains.fallback_domain()
+        max_doms = domains.max_domains()
+        max_singletons = domains.max_singleton_domains()
+        sizes: dict[str, int] = {}
         for s in sk.values():
-            d = (s.domain or "misc").split("/")[0]
+            d = s.domain or fallback
             sizes[d] = sizes.get(d, 0) + 1
-        if max(sizes.values(), default=0) <= ctx.cfg["max_domain_size"] and "misc" not in sizes:
+        oversized = max(sizes.values(), default=0) > ctx.cfg.get("max_domain_size", 30)
+        too_many = len(sizes) > max_doms
+        has_fallback = fallback in sizes or "misc" in sizes
+        non_canonical = [d for d in sizes if d not in canon]
+        singletons = [d for d, n in sizes.items() if n == 1]
+        if not (oversized or too_many or has_fallback or non_canonical or len(singletons) > max_singletons):
             return []
-        lines = "\n".join(f"{s.name} [{(s.domain or 'misc').split('/')[0]}]: {(ctx.cards.get(s.name) or {}).get('summary') or s.description}"[:220]
-                          for s in sorted(sk.values(), key=lambda x: x.name))
-        obj, _ = postes.ask_json("editor", (
-            "Organise W.Alter's skill library into 15–25 domains that an agent would recognise at a glance (by "
-            "service/activity, e.g. 'video-production', 'web-browsing-auth', 'messaging', "
-            f"'model-routing'…), each with at most {ctx.cfg['max_domain_size']} skills; no 'misc'. Keep a skill's "
-            "current domain when it already fits. Return JSON only: {\"domains\": {\"<domain>\": \"one-line scope\"}, "
-            "\"assign\": {\"<skill name>\": \"<domain>\"}}\n\nSkills [current domain]: summary\n" + lines),
-            require="assign", timeout=1200)
-        if not obj:
-            return []
-        out = []
-        for name, dom in (obj.get("assign") or {}).items():
-            dom = re.sub(r"[^a-z0-9-]", "-", str(dom).lower()).strip("-")
-            s = sk.get(name)
-            if s and dom and s.meta.get("owner") != "upstream" and (s.domain or "misc").split("/")[0] != dom:
-                out.append({"skill": name, "from": s.domain or "misc", "to": dom,
-                            "scope": (obj.get("domains") or {}).get(dom, "")})
+        out: list[dict] = []
+        seen: set[str] = set()
+        if ctx.use_models:
+            allowed = ", ".join(canon_list)
+            lines = "\n".join(f"{s.name} [{s.domain or fallback}]: {(ctx.cards.get(s.name) or {}).get('summary') or s.description}"[:220]
+                              for s in sorted(sk.values(), key=lambda x: x.name))
+            obj, _ = postes.ask_json("editor", (
+                f"Organise W.Alter's skill library using ONLY these canonical domains: {allowed}. "
+                f"Each domain holds at most {ctx.cfg.get('max_domain_size', 30)} skills; never invent new domains and "
+                "never use 'misc'. Keep a skill's current domain when it is already canonical and fits. Return JSON "
+                'only: {"domains": {"<domain>": "one-line scope"}, "assign": {"<skill name>": "<domain>"}}\n\n'
+                "Skills [current domain]: summary\n" + lines),
+                require="assign", timeout=1200)
+            if obj:
+                for name, dom in (obj.get("assign") or {}).items():
+                    dom = domains.normalize_domain(str(dom))
+                    s = sk.get(name)
+                    if s and dom in canon and s.meta.get("owner") != "upstream" and s.domain != dom:
+                        out.append({"skill": name, "from": s.domain or fallback, "to": dom,
+                                    "scope": (obj.get("domains") or {}).get(dom, "")})
+                        seen.add(name)
+        for name, s in sorted(sk.items()):
+            if name in seen or s.meta.get("owner") == "upstream" or s.domain in canon:
+                continue
+            dom = domains.normalize_domain(s.domain)
+            if dom in canon and dom != s.domain:
+                out.append({"skill": name, "from": s.domain or fallback, "to": dom, "scope": "canonical-alias"})
         return out
 
     def apply(self, ctx: base.Context, p: dict) -> dict:
@@ -355,8 +376,17 @@ class Organize:
         dst = ctx.root / "skills" / p["to"] / s.name
         if dst.exists():
             return {"status": "skipped", "reason": "target exists"}
+        old_parent = s.path.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(s.path), str(dst))
+        skills_root = (ctx.root / "skills").resolve()
+        cur = old_parent.resolve()
+        while cur != skills_root and str(cur).startswith(str(skills_root) + "/"):
+            try:
+                cur.rmdir()
+            except OSError:
+                break
+            cur = cur.parent
         c = ctx.commit(f"curator: organise {s.name}: {p['from']} → {p['to']}", "organize", s.name, p)
         return {"status": "done", "commit": c}
 

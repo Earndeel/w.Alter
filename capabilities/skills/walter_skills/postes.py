@@ -34,20 +34,36 @@ def _routes(poste: str) -> list[dict]:
     return out
 
 
-def _gateway(prompt: str, poste: str, budget: str, processor: str, timeout: int) -> str | None:
+def _gateway(prompt: str, poste: str, budget: str, processor: str, timeout: int, *,
+             system: str | None = None, priority: str | None = None,
+             access_policy: str | None = None) -> str | None:
     try:
-        r = llm.chat([{"role": "user", "content": prompt}], poste=poste, processor=processor,
-                     privacy_class="cloud_allowed", budget=budget, timeout=timeout, purpose=processor)
+        msgs = ([{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+                if system else [{"role": "user", "content": prompt}])
+        kw = {"poste": poste, "processor": processor, "privacy_class": "cloud_allowed", "budget": budget,
+              "timeout": timeout, "purpose": processor}
+        if priority:
+            kw["priority"] = priority
+        if access_policy:
+            kw["access_policy"] = access_policy
+        r = llm.chat(msgs, **kw)
         return r["content"]
     except Exception:  # noqa: BLE001 — recorded in system.model_calls by llm.chat; the next route is tried
         return None
 
 
-def ask(poste: str, prompt: str, *, timeout: int = 900, processor: str | None = None) -> tuple[str | None, str | None]:
-    """(answer, route used) — the first route of the poste that answers; (None, None) if none did."""
+def ask(poste: str, prompt: str, *, timeout: int = 900, processor: str | None = None,
+        system: str | None = None) -> tuple[str | None, str | None]:
+    """(answer, route used) — pure Router postes; background postes (judge, indexer) express background priority
+    and subscription_only access policy so Router dynamically allocates surplus subscription capacity."""
     prompt = mask(prompt)
+    sys_msg = mask(system) if system else None
+    proc = processor or f"skills.{poste}"
+    is_bg = poste in ("judge", "indexer")
     for route in _routes(poste):
-        text = _gateway(prompt, route["poste"], route["budget"], processor or f"skills.{poste}", min(timeout, 300))
+        text = _gateway(prompt, route["poste"], route["budget"], proc, min(timeout, 300), system=sys_msg,
+                        priority="background" if is_bg else None,
+                        access_policy="subscription_only" if is_bg else None)
         if text:
             return text, f"router:{route['poste']}"
     return None, None

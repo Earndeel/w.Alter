@@ -91,7 +91,11 @@ def expose(kind: str, message: str, *, context: str = "", session_id: str | None
         out.reason = "on-demand discovery"
         if first_turn and p["domain_map"] and not layered:
             out.text, out.mode = _safe(lambda: domains.render(search_tool), ""), "map"
-        return _done(out, t0, runtime, session_id, msg, journal=False)
+        else:
+            out.mode = "on_demand"
+        can_journal = len(msg.split()) >= p["min_words"] and not msg.startswith("/")
+        return _done(out, t0, runtime, session_id, msg, journal=can_journal,
+                     journal_mode="on_demand", model="on_demand")
 
     e = engine()
     if kind == "error":
@@ -152,12 +156,15 @@ def expose(kind: str, message: str, *, context: str = "", session_id: str | None
     return _done(out, t0, runtime, session_id, msg)
 
 
-def _done(out: Exposure, t0: float, runtime: str, session_id: str | None, msg: str, journal: bool = True) -> Exposure:
+def _done(out: Exposure, t0: float, runtime: str, session_id: str | None, msg: str, journal: bool = True,
+          *, journal_mode: str | None = None, model: str | None = None) -> Exposure:
     out.latency_ms = round(1000 * (time.perf_counter() - t0))
     if journal:
         try:
-            registry.journal_retrieval(runtime, session_id, "inject" if out.mode.endswith("inject") else out.mode,
-                                       msg, out.results, out.shown, out.latency_ms, engine().version)
+            mode = journal_mode or ("inject" if out.mode.endswith("inject") else out.mode)
+            registry.journal_retrieval(runtime, session_id, mode,
+                                       msg, out.results, out.shown, out.latency_ms,
+                                       model if model is not None else engine().version)
         except Exception:
             pass  # journaling never blocks an exposure
     return out

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from walter_memory import privacy
 
-from . import store
+from . import domains, store
 
 NAME_RX = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 MAX_SKILL = 60000
@@ -114,7 +114,7 @@ def propose(name: str, skill_md: str, reason: str, files: dict | None = None, do
     for rel, content in extra.items():
         (d / rel).parent.mkdir(parents=True, exist_ok=True)
         (d / rel).write_text(content)
-    store.write_sidecar(d, {"kind": "new", "target": name, "domain": re.sub(r"[^a-z0-9/-]", "", domain.lower()),
+    store.write_sidecar(d, {"kind": "new", "target": name, "domain": domains.normalize_domain(domain),
                             "reason": reason.strip()[:2000], "runtime": runtime, "session_id": session_id,
                             "description": fm.get("description"), "created_at": datetime.now(timezone.utc).isoformat()})
     c = store.commit(f"draft (new) {name} from {runtime or 'agent'}: {reason.strip()[:120]}", paths=["drafts"],

@@ -33,7 +33,8 @@
   "bindings": {
     "dsh": "common MCP",
     "codex": "common MCP",
-    "claude-code": "common MCP"
+    "claude-code": "common MCP",
+    "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
   },
   "limitations": [],
   "services": [
@@ -41,7 +42,9 @@
     "walter-skills-bus"
   ],
   "optional": [
-    "llm"
+    "llm",
+    "memory",
+    "secrets"
   ],
   "contract": {
     "schema_version": 1,

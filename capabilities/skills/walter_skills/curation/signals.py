@@ -9,7 +9,7 @@ import numpy as np
 
 from .. import registry, store
 
-READ_TOOLS = ("skill_view", "mcp__walter__skill_read", "walter_skill_read", "Skill")
+READ_TOOLS = ("skill_view", "mcp__walter__skill_read", "walter_skill_read", "skill_read", "skills_read", "Skill")
 
 
 def now() -> datetime:

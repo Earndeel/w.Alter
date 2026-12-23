@@ -74,12 +74,26 @@ class Engine:
             self.calibration = ((row or {}).get("metrics") or {}).get("candidate", {})
             self.degraded = False
             snap.parent.mkdir(parents=True, exist_ok=True)
+            blob = pickle.dumps({"cards": cards, "ranker": ranker, "version": self.version,
+                                 "calibration": self.calibration})
+            import hashlib as _hl
+            digest = _hl.sha256(blob).hexdigest()
             tmp = snap.with_suffix(".tmp")
-            tmp.write_bytes(pickle.dumps({"cards": cards, "ranker": ranker, "version": self.version,
-                                          "calibration": self.calibration}))
+            tmp.write_bytes(blob)
             tmp.replace(snap)
+            sha_file = snap.with_suffix(".pkl.sha256")
+            sha_tmp = snap.with_suffix(".sha256.tmp")
+            sha_tmp.write_text(digest + "\n", encoding="utf-8")
+            sha_tmp.replace(sha_file)
         except Exception:
-            data = pickle.loads(snap.read_bytes())  # registry down: last good snapshot
+            import hashlib as _hl
+            raw = snap.read_bytes()
+            sha_file = snap.with_suffix(".pkl.sha256")
+            if sha_file.is_file():
+                expected = sha_file.read_text(encoding="utf-8").strip()
+                if not expected or _hl.sha256(raw).hexdigest() != expected:
+                    raise RuntimeError("skills snapshot checksum mismatch; refusing unverified pickle")
+            data = pickle.loads(raw)  # registry down: last verified snapshot
             cards, ranker, self.version, self.degraded = data["cards"], data["ranker"], data["version"], True
             self.calibration = data.get("calibration", {})
         self.ranker = ranker
