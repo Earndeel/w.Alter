@@ -214,12 +214,24 @@ def allow(host: str) -> bool:
     return True
 
 
+async def ipv4_of(host: str) -> str:
+    """The host's IPv4 address, or the name itself when it has none. Given a name, the Mac's sshd tries its IPv6 first
+    and waits for it: on a network whose IPv6 is broken every dual-stack site hung (2026-12-23, page.goto timeouts).
+    The exit IP checked by decide() is an IPv4 one too, so traffic now leaves by the address that was checked."""
+    try:
+        found = await asyncio.get_running_loop().getaddrinfo(host, None, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        return found[0][4][0]
+    except (OSError, UnicodeError):
+        return host
+
+
 async def upstream(host: str, port: int):
     """A tunnel to host:port through the Mac's SOCKS, only while open and within the host's budget."""
     if state["route"] != "open":
         raise ConnectionError(state["why"])
     if not allow(host.lower()):
         raise ConnectionError("over budget")
+    host = await ipv4_of(host)
     r, w = await asyncio.open_connection(cfg["up"].hostname, cfg["up"].port)
     w.write(b"\x05\x01\x00"); await w.drain()
     if await r.readexactly(2) != b"\x05\x00":

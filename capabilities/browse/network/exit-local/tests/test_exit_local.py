@@ -140,3 +140,17 @@ def test_an_instance_that_forbids_the_tunnel_still_closes(monkeypatch):
 def test_never_the_servers_own_ip(monkeypatch):
     route, why = _decide_with(monkeypatch, forbidden=False, on_vpn=False, mac_ip="192.0.2.1")
     assert route == "closed" and "server" in why
+
+
+def test_a_name_goes_upstream_as_its_ipv4_address(monkeypatch):
+    """2026-12-23: the Mac's sshd tried the IPv6 of dual-stack sites first, broken on that network: every page timed out."""
+    async def scenario(host, answer):
+        async def fake(name, port, *, family=0, **kw):
+            assert family == X.socket.AF_INET
+            if isinstance(answer, Exception):
+                raise answer
+            return [(family, 1, 6, "", (answer, 0))]
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake)
+        return await X.ipv4_of(host)
+    assert asyncio.run(scenario("dual.example", "203.0.113.9")) == "203.0.113.9"
+    assert asyncio.run(scenario("v6only.example", X.socket.gaierror())) == "v6only.example"   # left to the Mac

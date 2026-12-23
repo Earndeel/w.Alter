@@ -99,7 +99,9 @@ Aucune sortie Browse par l'IP nue du serveur. Trois sorties, chacune fermée par
 
 Le facade pose le proxy dans l'environnement du sous-processus de lecture (`_router_env`) et Scrapling le reçoit
 explicitement (`WALTER_BROWSE_PROXY`, fixé à la création de sa session). Le repli Webtop (qui sort par le serveur)
-est désactivé sauf `WALTER_BROWSE_WEBTOP=on`. Contrôle : `walter-exit-local probe` (JSON, code 1 en cas d'écart) ;
+est désactivé sauf `WALTER_BROWSE_WEBTOP=on`. Le nom du site est résolu en IPv4 avant de passer par la machine du
+propriétaire (2026-12-23 : son `sshd` essayait d'abord l'IPv6, en panne sur son réseau, et les pages expiraient). Contrôle :
+`walter-exit-local probe` (JSON, code 1 en cas d'écart) ;
 état : `walter-exit-local status`, journal `/var/log/walter-exit-local.log`. Fichiers : `network/exit-local/`,
 `ops/walter-exit-local.service`, `ops/camoufox-max-local-exit.conf`, `/etc/walter/browse-identity-camoufox.env`.
 
