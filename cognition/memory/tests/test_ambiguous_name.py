@@ -104,3 +104,22 @@ def test_kinship_counts(monkeypatch):
     monkeypatch.setattr(resolve, "_kin", lambda: {})
     assert resolve.leader([a, b]) is None
     assert resolve.leader([{"id": "me", "is_owner": True, "messages": 0}, {**b, "messages": 9000}]) is None
+
+
+def test_my_sister_is_the_one_of_the_family_tree(on, monkeypatch):
+    sis, other = someone("Ysaline Roux", 30), someone("Solveig Morel", 5000, "Solveig est la sœur de Monsieur Untel, une sœur très proche")
+    monkeypatch.setattr(resolve, "_family", lambda: [{"id": sis, "kin": "sœur"}, {"id": other, "kin": "sœur d'un arrière-grand-père"}])
+    resolve.expire()
+    r = resolve.resolve("c'est quand l'anniversaire de ma sœur ?")[0]
+    assert r["status"] == "certain" and [c["entity_id"] for c in r["candidates"]] == [sis]
+    assert context.people_in("c'est quand l'anniversaire de ma sœur ?") == [sis]
+    r = resolve.resolve("le père de la mariée est arrivé")          # not his own
+    assert all(x["status"] != "certain" for x in r)
+
+
+def test_two_sisters_are_both_named(on, monkeypatch):
+    a, b = someone("Ysaline Roux", 30), someone("Bertille Roux", 30)
+    monkeypatch.setattr(resolve, "_family", lambda: [{"id": a, "kin": "sœur"}, {"id": b, "kin": "sœur"}])
+    resolve.expire()
+    r = resolve.resolve("où habite ma sœur ?")[0]
+    assert r["status"] == "ambiguous" and {c["entity_id"] for c in r["candidates"]} == {a, b}

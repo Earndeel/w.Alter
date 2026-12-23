@@ -154,7 +154,7 @@ def _index() -> dict:
     _CACHE.update(at=time.time(), rows=kept, by_id={r["id"]: r for r in kept}, by_fold=by_fold, by_first=by_first,
                   by_phon=by_phon, latent=latent, by_key=by_key, owner=owner, owner_names=owner_names,
                   owner_first_names=owner_first_names)
-    for k in ("talkers", "ambiguous_talkers", "project_names", "lower_rx", "kin"):
+    for k in ("talkers", "ambiguous_talkers", "project_names", "lower_rx", "family"):
         _CACHE.pop(k, None)
     return _CACHE
 
@@ -264,15 +264,42 @@ def ambiguous_talkers() -> dict[str, list[dict]]:
 LEAD = 0.2                       # on _activity's scale: five times more messages, or kin
 
 
-def _kin() -> dict[str, int]:
-    """{entity_id: kinship rank} of the owner's close kin, as his family tree declares it."""
+def _family() -> list[dict]:
+    """The owner's kin as his family tree declares them: [{id, kin}], kept with the index."""
     idx = _index()
-    if "kin" not in idx:
+    if "family" not in idx:
         from . import entities
         with connection() as conn:
             fam = entities.family(conn, idx["owner"], limit=1000) if idx.get("owner") else []
-        idx["kin"] = {f["id"]: k for f in fam if (k := entities.kin_rank(f["kin"])) < 45}
-    return idx["kin"]
+        idx["family"] = [{"id": f["id"], "kin": f["kin"] or ""} for f in fam]
+    return idx["family"]
+
+
+def _kin() -> dict[str, int]:
+    """{entity_id: kinship rank} of the close ones."""
+    from .entities import kin_rank
+    return {f["id"]: k for f in _family() if (k := kin_rank(f["kin"])) < 45}
+
+
+def _own_kin(ref: dict) -> dict[str, tuple[float, str]]:
+    """« ma sœur », « mon père »: who the family tree says, when it says it ([kardex] drawers = "on")."""
+    from . import persona
+    rx = ROLES.get(ref["role"])
+    if not rx or not re.match(r"(?i)(mon|ma|mes|notre|nos)\b", ref["text"]) or not persona.enabled():
+        return {}
+    known = _index()["by_id"]
+    return {f["id"]: (1.0, f"{f['kin']} dans l'arbre familial") for f in _family()
+            if f["id"] in known and re.fullmatch(rf"(?i)(?:{rx})(?: germaine?)?", f["kin"])}
+
+
+def kin_named(text: str) -> list[str]:
+    """The entity ids « ma sœur », « mon père »… designate in a message, when the family tree has exactly one."""
+    out = []
+    for m in ROLE_REF.finditer(text):
+        role = next((k for k, rx in ROLES.items() if re.fullmatch(rx, m.group("role"), re.I)), "")
+        who = _own_kin({"role": role, "text": m.group(0).strip()})
+        out += [i for i in who if len(who) == 1 and i not in out]
+    return out
 
 
 def leader(cands: list[dict], now: datetime | None = None) -> dict | None:
@@ -546,8 +573,9 @@ def resolve(message: str, *, previous: str | None = None, conn=None, now: dateti
                     out.append({**ref, "status": "certain", "candidates": [{"entity_id": me, "type": "person", "name": "Monsieur",
                                 "score": 1.0, "name_score": 1.0, "basis": "il parle de lui-même", "messages": 0, "line": "Monsieur lui-même"}]})
                 continue
-            raw = _name_candidates(ref["text"]) if ref["kind"] == "name" else _role_candidates(conn, ref["role"],
-                                                                                                ref.get("qualifier"))
+            kin = _own_kin(ref) if ref["kind"] == "role" else {}
+            raw = kin or (_name_candidates(ref["text"]) if ref["kind"] == "name" else
+                          _role_candidates(conn, ref["role"], ref.get("qualifier")))
             scored = []
             for eid, (s, basis) in raw.items():
                 r = idx["by_id"].get(eid)
@@ -571,7 +599,7 @@ def resolve(message: str, *, previous: str | None = None, conn=None, now: dateti
             scored = lead + [c for c in scored if c not in lead]
             if not scored and ref["kind"] == "name" and not ASKED.search(message):
                 continue                          # a capitalised word that names nobody (« Dit », « les Ads »)
-            status = _status(ref, lead)
+            status = "certain" if len(kin) == 1 else _status(ref, lead)
             if status == "ambiguous" and ref["kind"] == "name" and (best := _closest(ref, lead, now)):
                 status, scored = "probable", [best, *(c for c in scored if c is not best)]
             for c in scored[:describe_top]:

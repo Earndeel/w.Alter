@@ -194,10 +194,12 @@ def people_in(query: str) -> list[str]:
         _PEOPLE_RX_CACHE[ck] = (rx, by_low)
     else:
         rx, by_low = cached
-    if rx is None:
-        return []
-    out, seen = [], set()
-    for m in rx.finditer(q):
+    try:
+        out = resolve.kin_named(query)[:2]                # « ma sœur »: the family tree's one, else nothing
+    except Exception:  # noqa: BLE001
+        out = []
+    seen = set(out)
+    for m in rx.finditer(q) if rx and len(out) < 2 else ():
         eid = by_low.get(m.group(0).lower())
         if eid and eid not in seen:
             seen.add(eid)
