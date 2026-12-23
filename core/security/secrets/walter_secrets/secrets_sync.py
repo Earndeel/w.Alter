@@ -48,24 +48,11 @@ POLL, FULL_EVERY, BACKUP_SETTLE, RENEW_EVERY = 30, 6 * 3600, 120, 300
 def log(msg: str) -> None:
     line = f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {msg}"
     print(line, flush=True)
-    old = os.umask(0o077)
-    try:
-        with LOG.open("a") as f:
-            f.write(line + "\n")
-    finally:
-        os.umask(old)
+    settings.append_private(LOG, line + "\n")
 
 
 def write_private(path: Path, data: str | bytes) -> None:
-    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
-    old = os.umask(0o077)
-    try:
-        (tmp.write_bytes if isinstance(data, bytes) else tmp.write_text)(data)
-    finally:
-        os.umask(old)
-    if path.exists():
-        shutil.copymode(path, tmp)
-    os.replace(tmp, path)
+    settings.write_private(path, data, preserve_mode=True)
 
 
 def fp(v: str) -> str:
@@ -90,7 +77,7 @@ def bw(*args: str) -> str:
                            env=settings.bw_env(BW_SESSION=sess, BW_NOINTERACTION="true"))
         if not r.returncode:
             return r.stdout
-        if attempt == 1 and "locked" in (r.stderr + r.stdout).lower():   # dead cached session: renew once
+        if attempt == 1 and settings.bw_refused(r.stderr + r.stdout):   # dead cached session or logged-out CLI: renew once
             from .unlock import fingerprint
             sess = session(stale=fingerprint(sess))
             continue
@@ -143,12 +130,14 @@ def revision_date() -> str | None:
 
 # ── local targets ──────────────────────────────────────────────────────────────
 def read_vault() -> dict:
-    return json.loads(subprocess.run(["age", "-d", "-i", str(VAULT_KEY), str(VAULT_ENC)], capture_output=True, check=True).stdout)
+    return json.loads(subprocess.run(["age", "-d", "-i", str(VAULT_KEY), str(VAULT_ENC)],
+                                     capture_output=True, check=True, timeout=30).stdout)
 
 
 def write_vault(v: dict) -> None:
     pub = next(l.split(":", 1)[1].strip() for l in VAULT_KEY.read_text().splitlines() if l.startswith("# public key:"))
-    enc = subprocess.run(["age", "-r", pub], input=json.dumps(v, indent=2).encode(), capture_output=True, check=True).stdout
+    enc = subprocess.run(["age", "-r", pub], input=json.dumps(v, indent=2).encode(),
+                         capture_output=True, check=True, timeout=30).stdout
     write_private(VAULT_ENC, enc)
 
 

@@ -66,23 +66,31 @@ FOLDER_HINTS = {           # what each thematic folder holds, for the decision m
 def log(msg: str) -> None:
     line = f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} vault_react {msg}"
     print(line, flush=True)
-    old = os.umask(0o077)
-    try:
-        with LOG.open("a") as f:
-            f.write(line + "\n")
-    finally:
-        os.umask(old)
+    settings.append_private(LOG, line + "\n")
 
 
-def _env() -> dict:
-    return settings.bw_env(BW_SESSION=SESSION.read_text().strip(), BW_NOINTERACTION="true")
+def _session(stale: str | None = None) -> str:
+    from . import secrets_sync
+    return secrets_sync.session(stale=stale)
+
+
+def _env(sess: str | None = None) -> dict:
+    return settings.bw_env(BW_SESSION=sess if sess is not None else SESSION.read_text().strip(), BW_NOINTERACTION="true")
 
 
 def bw(*args: str, stdin: str | None = None, timeout: int = 120) -> str:
-    r = subprocess.run(["bw", *args], input=stdin, capture_output=True, text=True, env=_env(), timeout=timeout)
-    if r.returncode:
-        raise RuntimeError(f"bw {args[0]} failed (diagnostic suppressed)")
-    return r.stdout
+    sess = _session()
+    for attempt in (1, 2):
+        r = subprocess.run(["bw", *args, "--nointeraction"], input=stdin, capture_output=True, text=True,
+                           env=_env(sess), timeout=timeout)
+        if not r.returncode:
+            return r.stdout
+        if attempt == 1 and settings.bw_refused(r.stderr + r.stdout):
+            from .unlock import fingerprint
+            sess = _session(stale=fingerprint(sess))
+            continue
+        break
+    raise RuntimeError(f"bw {args[0]} failed (diagnostic suppressed)")
 
 
 def base_domain(host: str) -> str:
@@ -116,11 +124,7 @@ def _decisions() -> dict:
 def _remember(key: str, value: dict) -> None:
     d = _decisions()
     d[key] = value
-    DECISIONS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = DECISIONS.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, ensure_ascii=False))
-    os.chmod(tmp, 0o600)
-    tmp.replace(DECISIONS)
+    settings.write_private(DECISIONS, json.dumps(d, ensure_ascii=False))
 
 
 def _decide(item: dict, dom: str | None, thematic: dict[str, str]) -> tuple[str | None, float]:
@@ -211,18 +215,25 @@ def file_new(dry: bool = False) -> dict:
 # ── backup ─────────────────────────────────────────────────────────────────────
 def export(dest: Path) -> int:
     bw("sync")
-    raw = subprocess.run(["bw", "export", "--format", "json", "--raw"], capture_output=True, env=_env(), timeout=300)
-    if raw.returncode:
+    sess = _session()
+    raw = None
+    for attempt in (1, 2):
+        raw = subprocess.run(["bw", "export", "--format", "json", "--raw", "--nointeraction"],
+                             capture_output=True, env=_env(sess), timeout=300)
+        if not raw.returncode:
+            break
+        if attempt == 1 and settings.bw_refused((raw.stderr + raw.stdout).decode("utf-8", errors="ignore")):
+            from .unlock import fingerprint
+            sess = _session(stale=fingerprint(sess))
+            continue
+        break
+    if raw is None or raw.returncode:
         raise RuntimeError("bw export failed (diagnostic suppressed)")
     n = len(json.loads(raw.stdout).get("items", []))
     if n < MIN_ITEMS:
         raise RuntimeError(f"bw export suspicious: {n} items")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    old = os.umask(0o077)
-    try:
-        subprocess.run(["age", "-R", str(REC), "-o", str(dest)], input=raw.stdout, check=True)
-    finally:
-        os.umask(old)
+    enc = subprocess.run(["age", "-R", str(REC)], input=raw.stdout, capture_output=True, check=True, timeout=30).stdout
+    settings.write_private(dest, enc)
     return n
 
 

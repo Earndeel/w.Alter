@@ -270,3 +270,80 @@ def test_refused_renewal_is_reported_and_not_hammered(home):
         assert grants.renew_due()["g"] == "refused earlier, owner login needed"
         assert post.call_count == 1
     assert "new owner login needed" in grants.check("g")["grants"][0]["problems"][0]
+def test_codex_renewal_reuses_valid_token_after_failed_attempt(tmp_path, monkeypatch):
+    from walter_secrets import grants
+
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"tokens":{"access_token":"current"}}')
+    card = {"id": "codex", "secret": {"token": f"file:{auth}#tokens.access_token"}, "renewer": "vendor:codex"}
+    monkeypatch.setattr(grants, "_jwt_exp", lambda token: grants.time.time() + 60)
+    attempts = []
+    monkeypatch.setattr(grants, "_refresh_codex", lambda home: attempts.append(home) or False)
+
+    assert grants._subscription_access(card) == "current"
+    assert grants._subscription_access(card) == "current"
+    assert attempts == [tmp_path]
+
+
+def test_codex_renewal_reads_the_token_written_by_the_cli(tmp_path, monkeypatch):
+    from walter_secrets import grants
+
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"tokens":{"access_token":"old"}}')
+    card = {"id": "codex", "secret": {"token": f"file:{auth}#tokens.access_token"}, "renewer": "vendor:codex"}
+    monkeypatch.setattr(grants, "_jwt_exp", lambda token: grants.time.time() + (7200 if token == "fresh" else -1))
+
+    def renew(home):
+        assert home == tmp_path
+        auth.write_text('{"tokens":{"access_token":"fresh"}}')
+        return True
+
+    monkeypatch.setattr(grants, "_refresh_codex", renew)
+    assert grants._subscription_access(card) == "fresh"
+
+
+def antigravity_card(home):
+    cli = home / "agy"
+    cli.write_bytes(b"\x00junk GOCSPX-" + b"A" * 28 + b" more GOCSPX-" + b"B" * 28 + b"\x00")
+    card(home, "agy", f'owner = "owner"\nkind = "subscription"\nprovider = "google-antigravity"\n'
+         f'renewer = "vendor:antigravity"\nvendor_cli = "{cli}"\noauth_client_id = "cid.apps.googleusercontent.com"\n'
+         f'[secret]\ntoken = "file:{home}/agy-token"\n')
+    return cli
+
+
+def test_antigravity_session_refreshes_in_memory_and_never_rewrites_the_cli_file(home):
+    antigravity_card(home)
+    grants._antigravity.clear()
+    grants._antigravity_secret.clear()
+    original = json.dumps({"token": {"access_token": "fake-old", "refresh_token": "fake-refresh",
+                                     "expiry": "2020-01-01T00:00:00Z"}, "auth_method": "consumer"})
+    private(home / "agy-token", original)
+    tried = []
+
+    class Response:
+        def __init__(self, ok):
+            self.status_code = 200 if ok else 401
+            self.headers = {"content-type": "application/json"}
+            self._ok = ok
+        def json(self):
+            return {"access_token": "fake-new", "expires_in": 3599} if self._ok else {"error": "invalid_client"}
+
+    def post(url, data, timeout):
+        tried.append(data["client_secret"][-1])
+        assert data["refresh_token"] == "fake-refresh" and data["client_id"] == "cid.apps.googleusercontent.com"
+        return Response(data["client_secret"].endswith("B"))
+
+    with patch("httpx.post", side_effect=post):
+        assert grants.access("agy") == "fake-new"
+        assert grants.access("agy") == "fake-new"       # kept in memory: no second refresh
+    assert tried == ["A", "B"]                          # wrong candidate refused, right one used once
+    assert (home / "agy-token").read_text() == original  # the CLI stays the single writer
+
+
+def test_antigravity_valid_cli_token_is_used_as_is(home):
+    antigravity_card(home)
+    grants._antigravity.clear()
+    private(home / "agy-token", json.dumps({"token": {"access_token": "fake-live", "refresh_token": "r",
+                                                      "expiry": "2999-01-01T00:00:00Z"}}))
+    with patch("httpx.post") as post:
+        assert grants.access("agy") == "fake-live" and not post.called

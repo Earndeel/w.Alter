@@ -26,6 +26,7 @@ import base64
 import fcntl
 import json
 import os
+import select
 import stat
 import subprocess
 import threading
@@ -39,6 +40,7 @@ from . import settings
 KINDS = {"api_key", "bot", "oauth", "subscription", "tunnel", "storage", "cookies"}
 OWNERS = {"walter", "owner"}
 REFRESH_MARGIN = {"oauth": 60, "subscription": 3600}
+CODEX_REFRESH_RETRY_S = 60
 STALE_AFTER_S = 3600   # a token walter-secrets renews but left expired this long is not being renewed: report it
 _lock = threading.Lock()
 
@@ -65,16 +67,13 @@ def _refresh_error_file(path: Path) -> Path:
 def _note_refresh(path: Path, status: int | None) -> None:
     """Remember the last refused refresh beside the token (metadata only), so health reports it; a success clears it."""
     note = _refresh_error_file(path)
-    old = os.umask(0o077)
     try:
         if status is None:
             note.unlink(missing_ok=True)
         else:
-            note.write_text(json.dumps({"at": time.time(), "http_status": status}))
+            settings.write_private(note, json.dumps({"at": time.time(), "http_status": status}))
     except OSError:
         pass       # a health note must never change the refresh outcome
-    finally:
-        os.umask(old)
 
 
 class GrantError(RuntimeError):
@@ -189,36 +188,106 @@ def _oauth_access(c: dict, margin: float = REFRESH_MARGIN["oauth"]) -> str:
         raise GrantError(f"grant {c['id']}: OAuth tokens are kept in a private file")
     path = _file(where)
     with _lock:
-        tok = json.loads(path.read_text())
-        current, expires_at = _oauth_state(tok)
-        if current and expires_at - margin >= time.time():
-            return current
-        if c["renewer"] != "walter-secrets":
-            raise GrantError(f"grant {c['id']}: access token expired and {c['renewer']} renews it")
-        import httpx
-        client = _read(c["secret"]["client"])
-        client = json.loads(client) if isinstance(client, str) else client
-        r = httpx.post(client.get("token_uri", "https://oauth2.googleapis.com/token"), timeout=60, data={
-            "client_id": client["client_id"], "client_secret": client["client_secret"],
-            "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"})
-        if r.status_code >= 400:
-            _note_refresh(path, r.status_code)
-            raise GrantError(f"grant {c['id']}: refresh refused (HTTP {r.status_code})")
-        _note_refresh(path, None)
-        d = r.json()
-        tok.update(access_token=d["access_token"], expires_at=time.time() + d["expires_in"])
-        if "token" in tok or "expiry" in tok:   # google-auth's own fields (Workspace skill): same token, so it never refreshes itself
-            from datetime import datetime, timezone
-            tok.update(token=d["access_token"], expiry=datetime.fromtimestamp(tok["expires_at"], timezone.utc)
-                       .strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
-        tmp = path.with_name(path.name + ".tmp")
-        old = os.umask(0o077)
+        descriptor = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            tmp.write_text(json.dumps(tok))
-        finally:
-            os.umask(old)
-        tmp.replace(path)
-        return tok["access_token"]
+            os.fchmod(descriptor, 0o600)
+            lock_file = os.fdopen(descriptor, "w")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with lock_file as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            tok = json.loads(path.read_text())
+            current, expires_at = _oauth_state(tok)
+            if current and expires_at - margin >= time.time():
+                return current
+            if c["renewer"] != "walter-secrets":
+                raise GrantError(f"grant {c['id']}: access token expired and {c['renewer']} renews it")
+            import httpx
+            client = _read(c["secret"]["client"])
+            client = json.loads(client) if isinstance(client, str) else client
+            r = httpx.post(client.get("token_uri", "https://oauth2.googleapis.com/token"), timeout=60, data={
+                "client_id": client["client_id"], "client_secret": client["client_secret"],
+                "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"})
+            if r.status_code >= 400:
+                _note_refresh(path, r.status_code)
+                raise GrantError(f"grant {c['id']}: refresh refused (HTTP {r.status_code})")
+            _note_refresh(path, None)
+            d = r.json()
+            tok.update(access_token=d["access_token"], expires_at=time.time() + d["expires_in"])
+            if "token" in tok or "expiry" in tok:   # google-auth's own fields (Workspace skill): same token, so it never refreshes itself
+                from datetime import datetime, timezone
+                tok.update(token=d["access_token"], expiry=datetime.fromtimestamp(tok["expires_at"], timezone.utc)
+                           .strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+            settings.write_private(path, json.dumps(tok))
+            return tok["access_token"]
+
+
+def _refresh_codex(codex_home: Path) -> bool:
+    """Ask the CLI to refresh its managed credentials without starting a model turn."""
+    messages = (
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "walter-secrets", "version": "1"}}},
+        {"method": "initialized"},
+        {"id": 2, "method": "account/read", "params": {"refreshToken": True}},
+    )
+    try:
+        with subprocess.Popen(
+            ["codex", "app-server", "--listen", "stdio://"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd=codex_home, env={**os.environ, "CODEX_HOME": str(codex_home)},
+        ) as app:
+            try:
+                for message in messages:
+                    app.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+                app.stdin.flush()
+                deadline = time.monotonic() + 20
+                pending = b""
+                while (left := deadline - time.monotonic()) > 0:
+                    if not select.select([app.stdout], [], [], left)[0]:
+                        return False
+                    chunk = os.read(app.stdout.fileno(), 65536)
+                    if not chunk:
+                        return False
+                    *lines, pending = (pending + chunk).split(b"\n")
+                    for line in lines:
+                        reply = json.loads(line)
+                        if reply.get("id") == 2:
+                            account = (reply.get("result") or {}).get("account") or {}
+                            return account.get("type") == "chatgpt"
+                return False
+            finally:
+                app.stdin.close()
+                try:
+                    app.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+    except (OSError, ValueError):
+        return False
+
+
+def _codex_subscription_access(c: dict, storage: str) -> str:
+    scheme, where, _ = _split(storage)
+    if scheme != "file":
+        raise GrantError("Codex credentials must be managed by the local CLI")
+    path = _file(where)
+    lock_path = path.with_name(path.name + ".walter-renewal")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "rb+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        token = str(_read(storage) or "")
+        now = time.time()
+        if token and _jwt_exp(token) - now > REFRESH_MARGIN["subscription"]:
+            return token
+        state = os.fstat(lock.fileno())
+        if not state.st_size or now - state.st_mtime >= CODEX_REFRESH_RETRY_S:
+            lock.seek(0)
+            lock.write(b"1")
+            lock.flush()
+            if _refresh_codex(path.parent):
+                token = str(_read(storage) or "")
+    if not token or _jwt_exp(token) <= time.time():
+        raise GrantError(f"grant {c['id']}: no valid session (log in again with the vendor CLI)")
+    return token
 
 
 _antigravity: dict[str, tuple[str, float]] = {}       # grant id -> (access token, expiry epoch), this process only
@@ -296,13 +365,8 @@ def _subscription_access(c: dict) -> str:
     tok = str(_read(storage) or "")
     if tok and _jwt_exp(tok) - time.time() > REFRESH_MARGIN["subscription"]:
         return tok
-    with _lock:
-        tok = str(_read(storage) or "")
-        if (not tok or _jwt_exp(tok) - time.time() <= REFRESH_MARGIN["subscription"]) and c["renewer"] == "vendor:codex":
-            subprocess.run(["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
-                            "-c", "model_reasoning_effort=low", "Réponds OK."], capture_output=True, timeout=180,
-                           cwd="/tmp")
-            tok = str(_read(storage) or "")
+    if c["renewer"] == "vendor:codex":
+        return _codex_subscription_access(c, storage)
     if not tok or _jwt_exp(tok) <= time.time():
         raise GrantError(f"grant {c['id']}: no valid session (log in again with the vendor CLI)")
     return tok
@@ -399,7 +463,7 @@ def _allowed(c: dict, consumer: str | None) -> None:
     if allow is None:
         return
     if not consumer or consumer not in allow:
-        raise GrantError(f"grant {c['id']}: {consumer or 'an unnamed reader'} is not allowed (allow = {', '.join(allow)})")
+        raise GrantError(f"grant {c['id']}: {consumer or 'an unnamed reader'} is not allowed")
 
 
 # Static secrets (API keys, attributes) read from Bitwarden are kept in this process only, for CACHE_S: a Bitwarden

@@ -11,9 +11,11 @@ dictionary of weak passwords.
   status()                 counts and age, never a value
   scrub(text)              text with every known vault value replaced by «secret:vault» (fail-open when no index)
 
-Indexed: login password and TOTP seed, every text/hidden custom field, card number and code, identity numbers.
+Indexed: login password and TOTP seed, every hidden custom field, text custom fields whose name says they hold a
+secret (secret_field), card number and code, identity numbers.
 Skipped: values with whitespace, shorter than 8, short single-class values (8–11 chars, letters only or digits
-only), e-mail addresses, URLs, booleans. Notes are not indexed (free text).
+only), e-mail addresses, URLs, dates, booleans; text fields that are metadata (project, domain, host, account id,
+handle, said_on… — 2026-12-10). Notes are not indexed (free text).
 """
 from __future__ import annotations
 
@@ -36,7 +38,18 @@ MASK = "«secret:vault»"
 MIN_LEN = 8
 _TOKEN = re.compile(r"[^\s'\"`<>()\[\]{}|,;\\]+")
 _SPLIT = "=:&?/@#"
+_BOUNDARY = "$.-+"
+_BOUNDARY_RE = re.compile(r"([$.\-+]+)")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
+# A date is ordinary text whatever field holds it: indexed, it masked every mention of that day (2026-12-10).
+_DATE = re.compile(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+                   r"|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}")
+# A text custom field holds a secret only when its name says so (see secret_field).
+_STRONG_SECRET_NAME = re.compile(r"^sk_|secret|passw|pwd|passphrase|token|private|credential|recovery|seed|otp|cookie"
+                                 r"|signature|salt|pin.?code|^pin$", re.I)
+_WEAK_SECRET_NAME = re.compile(r"key|auth(?!or)|session", re.I)
+_PUBLIC_NAME = re.compile(r"public|_name$|^name$|_id$|user.?name|handle|host|domain|dns|endpoint|region|address|shop"
+                          r"|projet|project|entity|memory_item|said_on|source_event|url|e-?mail", re.I)
 _RELOAD_S = 30
 
 
@@ -72,10 +85,25 @@ def worth_indexing(value) -> bool:
     v = value.strip()
     if len(v) < MIN_LEN or any(c.isspace() for c in v) or v.lower() in ("true", "false", "null", "none"):
         return False
-    if _EMAIL.match(v) or re.match(r"^[a-z][a-z0-9+.-]*://", v, re.I):
+    if _EMAIL.match(v) or re.match(r"^[a-z][a-z0-9+.-]*://", v, re.I) or _DATE.fullmatch(v):
         return False
     classes = sum(bool(re.search(rx, v)) for rx in (r"[a-z]", r"[A-Z]", r"[0-9]", r"[^A-Za-z0-9]"))
     return len(v) >= 12 or classes >= 2
+
+
+def secret_field(field: dict) -> bool:
+    """A hidden custom field is a secret by declaration. A text field is metadata (project, domain, host, account id,
+    handle, the date a value was given…) unless its name says it holds a secret: `sk_live_…`, `password`, `bot_token`
+    always; `…key`, `auth…`, `session…` unless the name also says public or label (`peer_public_key`, `aa_key_name`).
+    2026-12-10: text fields « projet » / « domaine » / « said_on » were indexed, so the project's name, its domain and
+    those dates were masked in walter_logs and core.events, and every engine run naming them lost its cloud models."""
+    if field.get("type") == 1:
+        return True
+    if field.get("type") != 0:
+        return False
+    name = (field.get("name") or "").strip()
+    return bool(_STRONG_SECRET_NAME.search(name)
+                or (_WEAK_SECRET_NAME.search(name) and not _PUBLIC_NAME.search(name)))
 
 
 def secret_values(item: dict) -> list[str]:
@@ -83,7 +111,7 @@ def secret_values(item: dict) -> list[str]:
     out = []
     login = item.get("login") or {}
     out += [login.get("password"), login.get("totp")]
-    out += [f.get("value") for f in item.get("fields") or [] if f.get("type") in (0, 1)]
+    out += [f.get("value") for f in item.get("fields") or [] if secret_field(f)]
     card = item.get("card") or {}
     out += [card.get("number"), card.get("code")]
     ident = item.get("identity") or {}
@@ -146,15 +174,45 @@ class _Matcher:
     def _hit(self, tok: str) -> bool:
         return len(tok) in self._lengths and _digest(self._key, tok) in self._digests
 
+    def _strip_boundary(self, tok: str) -> str | None:
+        s = tok.strip(_BOUNDARY)
+        if s and s != tok and self._hit(s):
+            i = tok.find(s)
+            return tok[:i] + MASK + tok[i + len(s):]
+        return None
+
+    def _split_boundary(self, tok: str) -> str | None:
+        for sep in _BOUNDARY:
+            if sep in tok:
+                parts = tok.split(sep)
+                out = [MASK if len(p) >= MIN_LEN and self._hit(p) else p for p in parts]
+                res = sep.join(out)
+                if res != tok:
+                    return res
+        parts = _BOUNDARY_RE.split(tok)
+        if len(parts) > 1:
+            out = [MASK if i % 2 == 0 and len(p) >= MIN_LEN and self._hit(p) else p for i, p in enumerate(parts)]
+            res = "".join(out)
+            if res != tok:
+                return res
+        return None
+
     def _token(self, tok: str) -> str:
         if len(tok) < MIN_LEN:
             return tok
         if self._hit(tok):
             return MASK
+        hit = self._strip_boundary(tok)
+        if hit is not None:
+            return hit
         for sep in _SPLIT:                          # KEY=value, user:pass, ?key=value&…, a/b
             if sep in tok:
-                return sep.join(self._token(part) for part in tok.split(sep))
-        return tok
+                res = sep.join(self._token(part) for part in tok.split(sep))
+                if res != tok:
+                    return res
+                break
+        hit = self._split_boundary(tok)
+        return hit if hit is not None else tok
 
     def scrub(self, text):
         if not text or not isinstance(text, str) or not self._load():

@@ -63,3 +63,49 @@ def test_without_index_text_is_unchanged(tmp_path, monkeypatch):
     fp._matcher.reset()
     assert fp.scrub(f"clé {KEY}") == f"clé {KEY}"
     assert fp.status()["ok"] is False
+
+
+# 2026-12-10: text custom fields are metadata (« projet » = a project's slug, « domaine », « said_on » = a date). They
+# were indexed, so every mention of the project, its domain or those dates was masked in walter_logs and core.events,
+# and an engine run whose goal named them became local_only: the gateway refused all its cloud calls (HTTP 403).
+STRIPE = "sk_live_" + "51Hx" * 6
+
+
+@pytest.fixture
+def metadata_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(fp, "KEY_FILE", tmp_path / "fingerprint.key")
+    monkeypatch.setattr(fp, "INDEX_FILE", tmp_path / "fingerprints.json")
+    monkeypatch.setattr(fp, "_RELOAD_S", 0)
+    text = [("projet", "atelier-nord"), ("domaine", "atelier-nord.com"), ("said_on", "2026-11-21"),
+            ("account_id", "acct-0042-77"), ("peer_public_key", "Q2hlY2tQdWJsaWNLZXlWYWx1ZTEyMw="),
+            ("aa_key_name", "walter-aa-01"), ("bot_username", "walter_bot_02"), ("endpoint", "10.0.0.2:51820")]
+    items = [{"login": {"password": "2026-11-22"}, "fields": (
+                [{"name": n, "type": 0, "value": v} for n, v in text]
+                + [{"name": "sk_live_shop", "type": 0, "value": STRIPE},
+                   {"name": "api_key", "type": 1, "value": KEY},
+                   {"name": "created", "type": 1, "value": "2026-11-23"}])}]
+    monkeypatch.setattr("walter_secrets.secrets_sync.bw",
+                        lambda *a: json.dumps(items) if a[:2] == ("list", "items") else "")
+    fp._matcher.reset()
+    yield fp.build()
+    fp._matcher.reset()
+
+
+def test_text_metadata_fields_and_dates_are_not_secrets(metadata_index):
+    assert metadata_index["values"] == 2                  # the hidden api key and the secret-named text field only
+    text = ("/projects/x/atelier-nord/README.md atelier-nord.com said 2026-11-21 then 2026-11-22 and 2026-11-23 "
+            "acct-0042-77 Q2hlY2tQdWJsaWNLZXlWYWx1ZTEyMw= walter-aa-01 walter_bot_02 10.0.0.2:51820")
+    assert fp.scrub(text) == text
+
+
+def test_secret_named_text_fields_and_hidden_fields_stay_masked(metadata_index):
+    assert fp.scrub(f"STRIPE={STRIPE} k {KEY}") == "STRIPE=«secret:vault» k «secret:vault»"
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("api_key", True), ("sk_live_vaf", True), ("password", True), ("recovery_codes", True), ("bot_token", True),
+    ("public key (recipient)", False), ("aa_key_name", False), ("username", False), ("projet", False),
+    ("said_on", False), ("dns", False), ("host", False)])
+def test_text_field_names(name, expected):
+    assert fp.secret_field({"name": name, "type": 0}) is expected
+    assert fp.secret_field({"name": name, "type": 1}) is True       # hidden = declared secret, whatever its name

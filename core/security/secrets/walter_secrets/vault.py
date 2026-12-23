@@ -55,11 +55,8 @@ class SecretError(RuntimeError):
 # A session bw refuses: superseded by another unlock ("Vault is locked") or a CLI logged out on its own (06/12/2026: after
 # a reboot the CLI dropped its account at the first call, "You are not logged in"; every grant failed until renewed).
 # Both are renewed once through bw-unlock, which logs in again from the bootstrap when the CLI is unauthenticated.
-_REFUSED = ("locked", "not logged in", "unauthenticated")
-
-
-def _refused(text: str) -> bool:
-    return any(w in text.lower() for w in _REFUSED)
+_REFUSED = settings.BW_REFUSED
+_refused = settings.bw_refused
 
 
 class Vault:
@@ -352,15 +349,9 @@ def cleanup_files() -> None:
 
 
 def audit(action: str, item: dict | None = None, field: str | None = None, **extra) -> None:
-    AUDIT.parent.mkdir(parents=True, exist_ok=True)
     rec = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "action": action,
            "item": item["name"] if item else None, "item_id": item["id"] if item else None, "field": field, **extra}
-    old = os.umask(0o077)
-    try:
-        with AUDIT.open("a") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    finally:
-        os.umask(old)
+    settings.append_private(AUDIT, json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 VAULT = Vault()
