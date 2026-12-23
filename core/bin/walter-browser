@@ -5,7 +5,9 @@ Engines (same API, same exit and owner-cookie rules): camoufox = Camoufox Max, F
 chromium = CloakBrowser, stealth Chromium (127.0.0.1:9378) for sites that need Chromium. Choose with -e ENGINE on the
 session's first command (login/exit/new); the session remembers it, later commands follow without -e.
 
-  walter-browser [-s SESSION] login SITE          log the session in with Monsieur's cookies (browser_auth; metadata only)
+  walter-browser [-s SESSION] login SITE [--force] sign the session in as Monsieur (browser_auth; metadata only): kept as it
+                                                  is while the site accepts it, else his Brave cookies are copied
+                                                  (--force: copy them anyway)
   walter-browser [-s SESSION] exit EXIT           route this NEW session through a scoped network exit (walter-wg-exit list),
                                                   before its first `new`/`login`; other sessions stay local.
                                                   nordvpn-<country> (nordvpn-us, nordvpn-jp…) opens on demand; such a
@@ -63,6 +65,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-s", "--session", default=os.environ.get("WALTER_BROWSER_SESSION", "default"))
     ap.add_argument("-e", "--engine", choices=sorted(ENGINES), default=os.environ.get("WALTER_BROWSER_ENGINE"))
+    ap.add_argument("--force", action="store_true", help="login: copy Brave's cookies even over a live session")
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
@@ -79,7 +82,11 @@ def main() -> None:
 
     if cmd == "login":
         import browser_auth
-        print(json.dumps(browser_auth.login(args[0], s, client="walter-browser", engine=engine), ensure_ascii=False, indent=2))
+        try:
+            out = browser_auth.login(args[0], s, client="walter-browser", engine=engine, force=a.force)
+        except Exception as e:
+            sys.exit(f"login {args[0]} failed: {browser_auth.explain(e)}")
+        print(json.dumps(out, ensure_ascii=False, indent=2))
     elif cmd == "exit":
         import subprocess
         # nordvpn-<country> opens on demand (IP and country checked); declared exits must already be up

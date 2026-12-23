@@ -36,6 +36,8 @@ Secrets returns metadata/references only. Use the local `walter-secret exec` und
 
 Browse uses the same request validation, routing and storage as Hermes. Session names cannot escape the module's state root. Browser authentication is a separate explicit integration in `browser_auth.py`.
 
+`browser_session` / `walter-browser login SITE` (2026-12-23): a session the engine still holds and the site still accepts is **kept as it is** (`reused: true`, Brave not read; `--force` copies anyway), because sites such as Google renew their cookies in the browser that uses them. The login is judged on the address read in the page once it is stable, never on the requested one: `authenticated` is `true` (proven), `false` (refused, `action` says to sign in again in Brave) or `null` (not proven, see `reason`). A check page that does not load is an error and changes nothing. A new site in `browser_sites.json` needs at least one of `signed_out_url`, `signed_out_text`, `signed_in_text`, and a check page reserved to signed-in accounts. Limit: sessions live in the browser server's memory (closed after 30 idle minutes or a restart); the next login copies Brave again.
+
 ## Proof and scope
 
 Unit tests cover independent optional modules, secret nondisclosure, per-call authorization, config preservation/idempotence/races, and source boundaries. Protocol tests perform a fresh MCP handshake, list tools and invoke safe read-only operations. Computer Use validation uses synthetic devices, not Monsieur's desktop. A directory, manifest or passing import test alone does not establish a complete live user journey.

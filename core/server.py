@@ -701,8 +701,10 @@ def vault_put(path: str, source: str = "", captured_at: str = "", links: list[st
 def browser_session(site: str, session: str = "", verify: bool = True,
                     engine: _choices("camoufox", "chromium") = "camoufox") -> str:
     """Open (or refresh) a Camoufox browser session logged in as the owner on a site (google, meta, linkedin, x…; see
-    browser_sites), so you can use a web interface on the owner's behalf. Their current Brave cookies are copied from his Mac,
-    decrypted and injected server-side: only metadata comes back (cookie counts, authenticated yes/no), never a value.
+    browser_sites), so you can use a web interface on the owner's behalf. A session the site still accepts is kept as it is
+    (reused=true); otherwise their current Brave cookies are copied from the Mac, decrypted and injected server-side.
+    Only metadata comes back, never a value. authenticated: true = proven, false = refused (follow `action`, do not
+    retry in a loop), null = not proven (`reason`): look at the page before relying on it.
     Then drive the browser with the Camoufox HTTP API on 127.0.0.1:9377 (/tab/new, /tab/navigate, /tab/snapshot,
     /tab/click, /tab/keyboard-type, /tab/fetch-binary, /tab/close) using userId = the returned session name.
     session: [a-z0-9_-] name, default '<site>-me'. Call again whenever the site shows a sign-in page.
@@ -713,7 +715,8 @@ def browser_session(site: str, session: str = "", verify: bool = True,
         return json.dumps(browser_auth.login(site, session, client=CLIENT_TAG, verify=verify, engine=engine),
                           ensure_ascii=False)
     except Exception as e:
-        return f"browser_session failed: {e}"
+        return json.dumps({"ok": False, "error": type(e).__name__, "cause": browser_auth.explain(e), "site": site},
+                          ensure_ascii=False)
 
 
 @mcp.tool()
