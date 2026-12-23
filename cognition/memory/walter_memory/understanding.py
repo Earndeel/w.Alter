@@ -1940,6 +1940,10 @@ def mark(conn, keys: list[str], *, reason: str = "knowledge", settle: float = SE
     for k in dict.fromkeys(keys):
         split(k)
         processing.mark(conn, PROCESSOR, k, reason=reason, settle=settle, max_wait=max_wait, align_s=align_s)
+    from . import refresh
+    if keys and refresh.enabled():      # held by the gate (refresh.gate): something new is weighed at once, not at the end of the wait
+        conn.execute("""update processing.queue set due_at = least(due_at, now() + make_interval(secs => %s))
+                        where processor = %s and key = any(%s) and last_error like 'waiting:%%'""", (settle, PROCESSOR, keys))
     return len(set(keys))
 
 

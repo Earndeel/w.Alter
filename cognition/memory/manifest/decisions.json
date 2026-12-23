@@ -482,6 +482,28 @@
         "memory.investigation"
       ],
       "since": "2026-12-06"
+    },
+    "life_change": {
+      "occasions": [
+        "document"
+      ],
+      "layer": "observation",
+      "when": [
+        "registry_entity"
+      ],
+      "question": {
+        "type": "choice",
+        "criteria": {
+          "changement": "le fait dit ou laisse clairement entendre, même rapporté par quelqu'un d'autre, que la vie d'une personne vient de changer : elle s'est séparée ou mise en couple, fiancée ou mariée ; elle a trouvé, perdu ou quitté un travail ; elle vit désormais ailleurs ; une grossesse, une naissance ; une maladie sérieuse, une opération, un accident ; la mort d'un proche",
+          "rien": "tout le reste : une envie, un projet, un voyage, la vie de tous les jours, un petit souci de santé, un état ancien sans nouveauté, le travail sur un projet, un mot employé pour une chose"
+        },
+        "instructions": "Le fait {f} annonce-t-il un changement dans la vie d'une personne ? Lis seulement facts.{f}. Dans le doute entre les deux, réponds changement."
+      },
+      "use": "refresh.changed: a new fact about a person that states a change of life has her card read again at once (measured 23/12/2026 on 900 facts never seen: 10 clear changes of 10, 37 kept, threshold 0.4 set before)",
+      "consumers": [
+        "memory.understanding"
+      ],
+      "since": "2026-12-23"
     }
   },
   "relations": {

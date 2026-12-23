@@ -45,22 +45,33 @@ def test_a_quiet_person_is_read_on_a_few_facts():
     assert say(f=facts(1, days=35) + facts(4), last=None)["do"] == "read"          # never read, known for a month
 
 
-@pytest.mark.parametrize("text", ["Elle a déménagé à Lyon", "Il s'est séparé de sa femme", "Elle est enceinte de trois mois",
-                                  "Il a été hospitalisé hier", "Elle a démissionné", "Son père est décédé"])
-def test_a_change_of_life_is_read_at_once(text):
-    d = say(f=facts(1, text, minutes=1), last=ago(minutes=30))
+def news(n=1, **kw):
+    return [{**f, "change": True} for f in facts(n, **kw)]
+
+
+def test_someone_well_known_needs_more_news():
+    """Twenty facts change little to a card built on six hundred: a tenth of what is known."""
+    old = facts(600, days=40)
+    assert say(f=old + facts(20), last=ago(days=2))["do"] == "wait"
+    assert say(f=old + facts(70), last=ago(days=2))["do"] == "read"
+    assert say(f=old + news(1, minutes=5), last=ago(days=2))["urgent"]
+
+
+def test_a_change_of_life_is_read_at_once():
+    d = say(f=news(minutes=1), last=ago(minutes=30))
     assert d["do"] == "read" and d["urgent"]
 
 
-@pytest.mark.parametrize("text", ["Il voudrait changer de travail, il cherche un nouveau travail", "Elle envisage de divorcer",
-                                  "Rupture de stock chez le fournisseur", "A fini le diagnostic du site"])
-def test_a_wish_is_not_a_change(text):
-    assert say(f=facts(1, text))["do"] == "wait"
+def test_a_change_about_someone_without_a_card_waits_for_five_facts():
+    """No card, nothing false to serve: the fact itself answers. With five facts, the card is worth opening."""
+    assert say(f=news(1, minutes=5), last=None)["do"] == "wait"
+    assert say(f=news(1, minutes=5) + facts(4), last=None)["do"] == "read"
 
 
-def test_the_same_change_told_again_waits():
-    assert say(f=facts(1, "Elle a déménagé à Lyon", days=4) + facts(2, "Elle a déménagé, elle habite Lyon"))["do"] == "wait"
-    assert say(f=facts(1, "Elle a déménagé à Lyon", days=30) + facts(1, "Elle a déménagé à Nice"))["do"] == "read"
+def test_the_same_news_told_again_is_read_once_a_day():
+    d = say(f=news(hours=5) + news(3, minutes=5), last=ago(hours=4))
+    assert d["do"] == "wait" and d["until"] <= NOW + timedelta(hours=20)
+    assert say(f=news(hours=30) + news(3, minutes=5), last=ago(hours=25))["do"] == "read"
 
 
 def test_monsieur_s_correction_is_read_at_once():
@@ -90,13 +101,47 @@ def left(key):
         return c.execute("select due_at, last_error from processing.queue where processor = %s and key = %s", (understanding.PROCESSOR, key)).fetchone()
 
 
+class Asked:
+    """Walter Decision, scripted: a fact that says « séparés » is a change."""
+    def __init__(self):
+        self.n, self.seen = 0, []
+
+    def __call__(self, state, questions, **kw):
+        self.n += 1
+        self.seen += list(state["facts"].values())
+        return {"model": "scripted", "answers": {k: {"choice": "x", "probabilities": {"changement": 0.45 if "séparés" in t else 0.1}}
+                                                 for k, t in state["facts"].items()}}
+
+
+def test_each_fact_is_asked_once_and_a_change_goes_through(on):
+    e, ask = thing("person"), Asked()
+    for t in ("Aime le thé", "Vit à Lyon", "Joue du piano", "Court le dimanche"):
+        item([e], t)
+    row = queued(f"entity:{e}")
+    assert refresh.gate([row], ask=ask)[0] == [] and ask.n == 1
+    refresh.gate([row], ask=ask)
+    assert ask.n == 1
+    item([e], "Elle et Paul sont séparés")
+    go, _ = refresh.gate([row], ask=ask)
+    assert go and go[0]["urgent"] == "changement de vie" and ask.seen.count("Aime le thé") == 1
+
+
+def test_without_an_answer_the_card_comes_back_soon(on):
+    def down(*a, **k):
+        raise RuntimeError("no route")
+    e = thing("person")
+    item([e], "Elle et Paul sont séparés")
+    assert refresh.gate([queued(f"entity:{e}")], ask=down)[0] == []
+    assert left(f"entity:{e}")["due_at"] < datetime.now(timezone.utc) + timedelta(minutes=35)
+
+
 def test_the_queue_keeps_drops_and_lets_through(on):
     few, tool, corrected = thing("person"), thing("tool"), thing("person")
     for i in range(3):
         item([few], f"Petit fait {i}")
         item([corrected], f"Petit fait {i}")
     rows = [queued(f"entity:{few}"), queued(f"entity:{tool}"), queued(f"entity:{corrected}", "owner correction"), queued("preference:owner")]
-    go, n = refresh.gate(rows)
+    go, n = refresh.gate(rows, ask=Asked())
     assert [r["key"] for r in go] == [f"entity:{corrected}", "preference:owner"] and n == {"wait": 1, "drop": 1}
     assert go[0]["urgent"] and left(f"entity:{tool}") is None
     assert left(f"entity:{few}")["due_at"] > datetime.now(timezone.utc) + timedelta(hours=5)
@@ -146,3 +191,16 @@ def test_a_point_says_its_drawer_and_when_it_is_true(on):
         a, b = understanding.current(c, f"entity:{e}")["points"]
     assert (a["drawer"], a["true_from"], a["true_to"]) == ("histoire_de_vie.lieux_vecus", "2024-03", "2026")
     assert "drawer" not in b and "true_from" not in b
+
+
+def test_a_new_fact_brings_a_waiting_card_back(on):
+    e = thing("person")
+    item([e], "Aime le thé")
+    refresh.gate([queued(f"entity:{e}")], ask=Asked())
+    with connection() as c:
+        understanding.mark(c, [f"entity:{e}"])
+    assert left(f"entity:{e}")["due_at"] <= datetime.now(timezone.utc) + timedelta(seconds=understanding.SETTLE_S + 900)
+    refresh.gate([queued(f"entity:{e}")], ask=Asked())
+    with connection() as c:
+        understanding.mark(c, [f"entity:{e}"], reason="owner correction", settle=0)
+    assert left(f"entity:{e}")["due_at"] <= datetime.now(timezone.utc) + timedelta(minutes=1)
