@@ -11,10 +11,13 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-BASE = {"document": .95, "mesure": .95, "monsieur": .90, "soi": .90, "observe": .85, "carnet": .85,
-        "tiers": .60, "agent": .50, "deduit": .40}
+BASE = {"document": .95, "mesure": .95, "monsieur": .90, "soi": .90, "observe": .85, "carnet": .85, "service": .85,
+        "tiers": .60, "suppose": .60, "agent": .50, "deduit": .40}
 HALF_LIFE_DAYS = {"J": None, "L": 1095, "V": 45}     # how fast the thing itself changes: never, slowly, quickly
 CAP, CAP_DEDUCED, CAP_UNDATED = .98, .70, .84
+UNSURE = ("deduit", "suppose")                       # alone, they never make a fact however many they are
+APART_DAYS = 30                                      # an older statement is an earlier state, not a contradiction
+CHANGED_DAYS = 7                                     # the same voice says otherwise: a change after a week, a doubt before
 HIGH, MEDIUM = .85, .50
 # acquisition.mode → origin; « déclaration directe » is split below between Monsieur and the person herself
 ORIGIN = {"document": "document", "mesure": "mesure", "observation": "observe", "déclaration directe": "soi",
@@ -57,7 +60,7 @@ def _combined(proofs: list[Proof]) -> float:
     left = 1.0
     for p in proofs:
         left *= 1 - BASE.get(p.origin, .40)
-    cap = CAP_DEDUCED if all(p.origin == "deduit" for p in proofs) else CAP
+    cap = CAP_DEDUCED if all(p.origin in UNSURE for p in proofs) else CAP
     return min(1 - left, cap)
 
 
@@ -86,7 +89,10 @@ def score(proofs, *, against=(), speed: str = "J", confirmed: bool = False, now:
 def _why(ps: list[Proof], cs: list[Proof], half, age) -> str:
     bits = []
     if cs:
-        bits.append("il existe une autre version" if len(cs) == 1 else f"{len(cs)} sources disent autre chose")
+        mine, other = [p.at for p in ps if p.at], [p.at for p in cs if p.at]
+        newer = mine and other and (min(other) - max(mine)).days > APART_DAYS
+        bits.append("une source plus récente dit autre chose" if newer else
+                    "il existe une autre version" if len(cs) == 1 else f"{len(cs)} sources disent autre chose")
     if half and age is None:
         bits.append("date inconnue")
     elif half and age > half / 3:
@@ -94,9 +100,11 @@ def _why(ps: list[Proof], cs: list[Proof], half, age) -> str:
     origins = {p.origin for p in ps}
     if origins == {"deduit"}:
         bits.append("déduit, personne ne l'a dit")
-    elif origins <= {"agent", "deduit"}:
+    elif origins <= {"suppose", "deduit"}:
+        bits.append("c'est une supposition, pas une affirmation")
+    elif origins <= {"agent", *UNSURE}:
         bits.append("seulement rapporté par un agent")
-    elif origins <= {"tiers", "agent", "deduit"}:
+    elif origins <= {"tiers", "agent", *UNSURE}:
         bits.append("une seule personne le dit, et ce n'est pas elle-même" if sum(p.origin == "tiers" for p in ps) == 1
                     else "dit par d'autres, pas par la personne")
     return ", ".join(bits) or f"{len(ps)} source(s) sûre(s)"
@@ -121,21 +129,26 @@ def phrase(c) -> str:
 # are its context, and « supports » alone also carries the steps of a goal: neither is a second witness.
 _ITEMS = """
     select d.item_id::text id, d.epistemic, d.derived_by, d.attributes, d.status, d.subject_entity_ids::text[] subjects,
-           coalesce(e.occurred_at, d.valid_from) at, e.source, d.source_object_ids::text[] objects,
-           case when length(e.content) >= 40 then e.content_hash end hash
-    from core.derived_items d left join core.events e on e.event_id = d.source_event_ids[1]
-    where d.item_id = any(%s::uuid[])"""
+           d.source_event_ids[1]::text ev, d.valid_from, d.source_object_ids::text[] objects
+    from core.derived_items d where d.item_id = any(%s::uuid[])"""
 _CONFIRMS = """
-    select c.change_id, c.item_id::text id, e.source, e.occurred_at at, s.is_self, l.entity_id::text who,
-           case when length(e.content) >= 40 then e.content_hash end hash
+    select c.change_id, c.item_id::text id, p.value->>'source' ev
     from core.derived_changes c
     cross join lateral jsonb_array_elements(case when jsonb_typeof(c.provenance) = 'array' then c.provenance else '[]' end) p
-    join core.events e on e.event_id::text = p.value->>'source'
-    left join core.source_identities s on s.identity_id = e.actor_identity_id
-    left join lateral (select entity_id from core.identity_links l where l.identity_id = e.actor_identity_id
-                       and l.status = 'confirmed' order by confidence desc limit 1) l on true
     where c.item_id = any(%s::uuid[]) and c.op = 'evidence' and c.reverted_at is null and not c.staged
       and p.value->>'source_type' = 'event'"""
+_EVENTS = """
+    select e.event_id::text id, e.source, e.occurred_at at, e.payload->>'automated' automated, e.actor_identity_id::text actor,
+           case when length(e.content) >= 40 then e.content_hash end hash
+    from core.events e where e.event_id = any(%s::uuid[])"""
+_WHO = """
+    select s.identity_id::text id, s.is_self, l.entity_id::text who, w.entity_type speaker from core.source_identities s
+    left join lateral (select entity_id from core.identity_links l where l.identity_id = s.identity_id
+                       and l.status = 'confirmed' order by confidence desc limit 1) l on true
+    left join core.entities w on w.entity_id = l.entity_id where s.identity_id = any(%s::uuid[])"""
+# A message never changes (append-only), and finding one crosses every monthly partition: kept once read.
+_SEEN: dict[str, dict] = {}
+SEEN_MAX = 20000
 _AGAINST = """
     select target_id a, source_id b from core.provenance where target_table = 'derived_items' and source_type = 'derived'
       and role = 'contradicts' and (target_id = any(%(i)s) or source_id = any(%(i)s))"""
@@ -151,19 +164,60 @@ def enabled() -> bool:
     return (organic.settings().get("kardex") or {}).get("certainty") == "on"
 
 
+def _voice(r: dict) -> str | None:
+    """An assistant that writes in a messaging app is an agent; an automatic e-mail (invoice, booking…) is the service's
+    own record of what happened with it — neither is « someone who says so »."""
+    if r["speaker"] in ("agent", "bot"):
+        return "agent"
+    return "service" if r["automated"] or r["speaker"] in ("service", "organization") else None
+
+
 def _origin(r: dict) -> str:
     from . import acquisition
     a = r["attributes"] or {}
     m = acquisition.mode(epistemic=r["epistemic"], derived_by=r["derived_by"], attributes=a, subjects=r["subjects"],
                          source=r["source"])
-    if r["epistemic"] == "agent_reported" or m is None:
+    voice = _voice(r)
+    if r["epistemic"] == "agent_reported" or m is None or voice == "agent":
         return "agent"
+    if a.get("act") == "hypothesis":
+        return "suppose"                                 # said as a supposition by whoever speaks
     o = ORIGIN.get(m, "agent")
-    if o in ("soi", "tiers") and r["epistemic"] == "stated_owner":
+    if o not in ("soi", "tiers"):
+        return o
+    if r["epistemic"] == "stated_owner":
         return "monsieur"
-    if o == "soi" and str(a.get("speaker_id") or "") not in (r["subjects"] or []):
-        return "tiers"                                   # « direct » is believed only when the speaker is the subject
-    return o
+    if voice:
+        return voice
+    # « direct » is believed only when the speaker is the one the statement is about
+    return "soi" if str(a.get("speaker_id") or "") in (r["subjects"] or []) and a.get("subject") != "owner" else "tiers"
+
+
+def _about(r: dict, owner: str | None) -> set:
+    if (r["attributes"] or {}).get("subject") == "owner":
+        return {owner, *(r["subjects"] or [])}
+    return {s for s in r["subjects"] or [] if s != owner}
+
+
+def _opposes(mine: dict, other: dict, owner: str | None) -> bool:
+    """Is a recorded contradiction one? Two thirds of a hand-read sample were not (23/12/2026): another person, another
+    day, or simply an earlier state (last month's invoice)."""
+    a, b = mine["row"], other["row"]
+    pa, pb = _about(a, owner), _about(b, owner)
+    if pa and pb and not pa & pb:
+        return False
+    da, db = (str((x["attributes"] or {}).get("on") or "")[:10] for x in (a, b))
+    if da and db and da != db:
+        return False
+    p, q = mine["proofs"][0], other["proofs"][0]
+    if a["at"] and b["at"]:
+        if p.origin == q.origin == "service" and a["at"].date() != b["at"].date():
+            return False                                 # each notice records its own day (one invoice after another)
+        if p.source == q.source and (a["at"] - b["at"]).days >= CHANGED_DAYS:
+            return False                                 # the same voice, later: it brings its own word up to date
+        if (a["at"] - b["at"]).days > APART_DAYS:
+            return BASE[q.origin] > BASE[p.origin]
+    return True
 
 
 def _source(r: dict, origin: str) -> str:
@@ -179,9 +233,29 @@ def _source(r: dict, origin: str) -> str:
     return f"{r['derived_by']}:{r['source'] or ''}" if origin in ("mesure", "observe") else r["hash"] or r["id"]
 
 
+def _events(conn, ids) -> dict[str, dict]:
+    ids = _ids(ids)
+    lack = [i for i in ids if i not in _SEEN]
+    if lack:
+        if len(_SEEN) > SEEN_MAX:
+            _SEEN.clear()
+        _SEEN.update({r["id"]: dict(r) for r in conn.execute(_EVENTS, (lack,))})
+    return {i: _SEEN[i] for i in ids if i in _SEEN}
+
+
 def _own_proofs(conn, ids: list[str]) -> dict[str, dict]:
     """{item id: {"proofs", "row"}} — the statement itself, then each confirmation the write gate recorded."""
     rows = {r["id"]: dict(r) for r in conn.execute(_ITEMS, (ids,))}
+    confirms = [dict(c) for c in conn.execute(_CONFIRMS, (ids,)) if c["id"] in rows]
+    evs = _events(conn, [*(r["ev"] for r in rows.values()), *(c["ev"] for c in confirms)])
+    types = {r["id"]: r["t"] for r in conn.execute("select entity_id::text id, entity_type t from core.entities where entity_id = any(%s::uuid[])",
+             (_ids((r["attributes"] or {}).get("speaker_id") for r in rows.values()),))}
+    for r in rows.values():
+        e = evs.get(r["ev"]) or {}
+        r.update(source=e.get("source"), automated=e.get("automated"), hash=e.get("hash"), at=e.get("at") or r["valid_from"],
+                 speaker=types.get(str((r["attributes"] or {}).get("speaker_id"))))
+    who = {w["id"]: w for w in conn.execute(_WHO, (_ids((evs.get(c["ev"]) or {}).get("actor") for c in confirms),))} if confirms else {}
+    nobody = {"is_self": False, "who": None, "speaker": None}
     texts: dict[str, dict] = {i: {} for i in rows}
     out = {}
     for i, r in rows.items():
@@ -191,16 +265,18 @@ def _own_proofs(conn, ids: list[str]) -> dict[str, dict]:
             texts[i][r["hash"]] = p.source
         out[i] = {"proofs": [p], "row": r}
     rounds: dict[tuple, list] = {}
-    for c in conn.execute(_CONFIRMS, (ids,)):
-        if c["id"] in rows:
-            rounds.setdefault((c["id"], c["change_id"]), []).append(c)
-    for (i, _), evs in sorted(rounds.items()):
+    for c in confirms:
+        if c["ev"] in evs:
+            e = evs[c["ev"]]
+            rounds.setdefault((c["id"], c["change_id"]), []).append({**e, **{k: (who.get(e["actor"]) or nobody)[k] for k in nobody}})
+    for (i, _), said in sorted(rounds.items()):
         subs, found = rows[i]["subjects"] or [], []
-        for e in evs:
-            who = e["who"]
-            o = ("monsieur" if e["is_self"] else "agent" if e["source"] in AGENT_SOURCES or not who
-                 else "soi" if who in subs else "tiers")
-            src = "monsieur" if o == "monsieur" else "agent" if o == "agent" else who
+        for e in said:
+            person = e["who"]
+            about_him = (rows[i]["attributes"] or {}).get("subject") == "owner"
+            o = ("monsieur" if e["is_self"] else "agent" if e["source"] in AGENT_SOURCES or not person
+                 else _voice(e) or ("soi" if person in subs and not about_him else "tiers"))
+            src = "monsieur" if o == "monsieur" else "agent" if o == "agent" else person
             if e["hash"]:
                 src = texts[i].setdefault(e["hash"], src)      # the same text passed on keeps its first source
             found.append(Proof(o, src, e["at"]))
@@ -224,13 +300,15 @@ def _read(conn, item_ids) -> dict[str, dict]:
                 if x in pairs:
                     pairs[x].add(y)
     others = {j for s in pairs.values() for j in s}
+    from . import entities
+    owner = entities.owner_id(conn) if others else None
     known = {**own, **(_own_proofs(conn, sorted(others - set(own))) if others - set(own) else {})}
     out = {}
     for i, x in own.items():
         a, against = x["row"]["attributes"] or {}, []
         if i in pairs:
             linked = [known[j] for j in pairs[i] if j in known]
-            alive = [k for k in linked if k["row"]["status"] in LIVE]
+            alive = [k for k in linked if k["row"]["status"] in LIVE and _opposes(x, k, owner)]
             against = [p for k in alive for p in k["proofs"]]
             if not linked:                               # marked contested, and what contests it was not recorded
                 against = [Proof("tiers", "?")]

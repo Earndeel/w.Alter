@@ -28,10 +28,10 @@ def person(name="Léa"):
                             returning entity_id::text id""", (f"{name} {uuid.uuid4().hex[:6]}",)).fetchone()["id"]
 
 
-def message(text, who):
+def message(text, who, *, days=2, **payload):
     ident = f"pytest-{who}"
     ev = events.record_events([{"event_type": "message.received", "source": "beeper", "source_account": "pytest",
-                                "source_id": uuid.uuid4().hex, "thread_id": "t", "occurred_at": NOW - timedelta(days=2),
+                                "source_id": uuid.uuid4().hex, "thread_id": "t", "occurred_at": NOW - timedelta(days=days), "payload": payload,
                                 "content": text, "privacy_class": "cloud_allowed",
                                 "actor": {"external_id": ident, "display_name": "x"}}])["event_ids"][0]
     with connection() as c:
@@ -193,3 +193,64 @@ def test_two_hundred_facts_are_fast():
     t = time.perf_counter()
     assert len(of(*ids)) == 200
     assert time.perf_counter() - t < .25                      # < 50 ms measured alone; wide margin on a busy machine
+
+
+def test_an_automatic_notice_is_the_service_s_own_record():
+    lea, shop = person(), person("Boutique")
+    ev = message("Votre colis a été livré le 31 juillet à 14 h, merci", shop, automated="commandes")
+    i = fact(lea, shop, ev=ev)
+    assert of(i)[i].band == "haute"
+
+
+def test_an_assistant_writing_in_a_chat_is_an_agent():
+    bot = person("Assistant")
+    with connection() as c:
+        c.execute("update core.entities set entity_type = 'agent' where entity_id = %s", (bot,))
+    i = fact(bot, bot)
+    assert of(i)[i].band == "moyenne" and "agent" in of(i)[i].why
+
+
+def test_a_supposition_is_said_as_one():
+    lea = person()
+    i = fact(lea, lea, "Léa pense qu'elle se lassera vite", act="hypothesis")
+    assert of(i)[i].band == "moyenne" and "supposition" in of(i)[i].why
+
+
+def test_what_a_contact_says_about_the_owner_is_not_said_by_the_owner():
+    lea = person()
+    i = fact(lea, lea, "Monsieur ronfle", subject="owner")
+    assert of(i)[i].band == "moyenne"
+
+
+def test_another_day_or_an_earlier_state_is_no_contradiction():
+    lea = person()
+    a, b = fact(lea, lea, "Facture du 6 octobre", on="2026-10-06"), fact(lea, lea, "Facture du 6 décembre", on="2026-12-06")
+    contradict(a, b)
+    assert of(a)[a].band == of(b)[b].band == "haute"
+    new, old = fact(lea, lea, "Léa vit à Dubaï"), fact(lea, lea, "Léa est à Sydney", ev=message("je suis à Sydney", lea, days=200))
+    contradict(new, old)
+    assert of(new)[new].band == "haute"
+    assert of(old)[old].band != "haute" and "plus récente" in of(old)[old].why
+
+
+def test_two_people_do_not_contradict_each_other():
+    lea, zoe = person(), person("Zoé")
+    a, b = fact(lea, lea, "Léa n'habite plus à Lyon"), fact(zoe, zoe, "Zoé habite à Lyon")
+    contradict(a, b)
+    assert of(a)[a].band == "haute"
+
+
+def test_the_same_person_may_change_her_mind():
+    lea = person()
+    before = fact(lea, lea, "Léa préfère la montagne", ev=message("je préfère la montagne", lea, days=19))
+    after = fact(lea, lea, "Léa préfère la mer")
+    contradict(before, after)
+    assert of(after)[after].band == "haute" and of(before)[before].band != "haute"
+
+
+def test_a_real_disagreement_in_the_same_week_is_kept_whoever_the_subject_is_named_after():
+    lea, tool = person(), person("Outil")
+    a = fact(tool, lea, "L'adresse est a@exemple.com")
+    b = fact(tool, lea, "L'adresse est a@exemple.to", subject="owner", ev=message("l'adresse est en .to", lea, days=1))
+    contradict(a, b)
+    assert of(a)[a].against == 1
