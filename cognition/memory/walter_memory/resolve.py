@@ -154,7 +154,7 @@ def _index() -> dict:
     _CACHE.update(at=time.time(), rows=kept, by_id={r["id"]: r for r in kept}, by_fold=by_fold, by_first=by_first,
                   by_phon=by_phon, latent=latent, by_key=by_key, owner=owner, owner_names=owner_names,
                   owner_first_names=owner_first_names)
-    for k in ("talkers", "ambiguous_talkers", "project_names", "lower_rx"):
+    for k in ("talkers", "ambiguous_talkers", "project_names", "lower_rx", "kin"):
         _CACHE.pop(k, None)
     return _CACHE
 
@@ -259,6 +259,32 @@ def ambiguous_talkers() -> dict[str, list[dict]]:
                 amb[f] = cands
         idx["ambiguous_talkers"] = amb
     return idx["ambiguous_talkers"]
+
+
+LEAD = 0.2                       # on _activity's scale: five times more messages, or kin
+
+
+def _kin() -> dict[str, int]:
+    """{entity_id: kinship rank} of the owner's close kin, as his family tree declares it."""
+    idx = _index()
+    if "kin" not in idx:
+        from . import entities
+        with connection() as conn:
+            fam = entities.family(conn, idx["owner"], limit=1000) if idx.get("owner") else []
+        idx["kin"] = {f["id"]: k for f in fam if (k := entities.kin_rank(f["kin"])) < 45}
+    return idx["kin"]
+
+
+def leader(cands: list[dict], now: datetime | None = None) -> dict | None:
+    """Among people who share a first name, the one Monsieur most likely means: clearly the closest (exchanges, recent
+    contact, close kin). None when two are close, or when the name is also his own. Never more than « probable »."""
+    if any(c.get("is_owner") for c in cands):
+        return None
+    now, kin = now or datetime.now(timezone.utc), _kin()
+    rank = sorted(((_activity(c, now) + (0.3 if c["id"] in kin else 0.0), c) for c in cands), key=lambda x: -x[0])
+    if not rank or (len(rank) > 1 and rank[0][0] - rank[1][0] < LEAD):
+        return None
+    return rank[0][1]
 
 
 PROJECT_TYPES = ("project", "component", "tool", "organization")
@@ -546,6 +572,8 @@ def resolve(message: str, *, previous: str | None = None, conn=None, now: dateti
             if not scored and ref["kind"] == "name" and not ASKED.search(message):
                 continue                          # a capitalised word that names nobody (« Dit », « les Ads »)
             status = _status(ref, lead)
+            if status == "ambiguous" and ref["kind"] == "name" and (best := _closest(ref, lead, now)):
+                status, scored = "probable", [best, *(c for c in scored if c is not best)]
             for c in scored[:describe_top]:
                 c["line"] = describe(conn, c["entity_id"], now)
             out.append({**ref, "status": status, "candidates": scored[:MAX_CANDIDATES]})
@@ -553,6 +581,21 @@ def resolve(message: str, *, previous: str | None = None, conn=None, now: dateti
 
 
 ASKED = re.compile(r"(?i)\b(qui est|qui sont|c'est qui|connais|qui c'est)\b")   # an unknown name asked about is said
+
+
+def _closest(ref: dict, c: list[dict], now: datetime) -> dict | None:
+    """The same rule as a direct question (context.people): the closest of the people who bear this very first name."""
+    from . import persona
+    idx = _index()
+    same = [x for x in c if x["name_score"] >= 0.9 and x["type"] == "person"]
+    if not persona.enabled() or len(same) < 2 or fold(ref["text"]) in idx["owner_first_names"]:
+        return None
+    best = leader([idx["by_id"][x["entity_id"]] for x in same], now)
+    if not best:
+        return None
+    out = next(x for x in same if x["entity_id"] == best["id"])
+    out["basis"] += " ; de loin le plus proche"
+    return out
 
 
 def _status(ref: dict, c: list[dict]) -> str:

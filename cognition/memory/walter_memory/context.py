@@ -207,9 +207,8 @@ def people_in(query: str) -> list[str]:
     return out
 
 
-def ambiguous_people_in(query: str, *, already_matched: list[str] | None = None) -> list[str]:
-    """Explicit concise disambiguation lines when `query` names an ambiguous bare person name (e.g. 'Lucas')
-    without a disambiguating surname (e.g. 'Lucas Thai' or 'Lucas Jouvençon')."""
+def _homonyms_in(query: str, already_matched: list[str] | None = None) -> list[tuple[str, list[dict]]]:
+    """(name, candidates) for each bare name of `query` that several people bear, unless a full name settles it."""
     try:
         from . import resolve
         amb = resolve.ambiguous_talkers()
@@ -218,30 +217,50 @@ def ambiguous_people_in(query: str, *, already_matched: list[str] | None = None)
         return []
     if not amb:
         return []
-    q = _fold_name(_name_text(query))
-    matched_set = set(already_matched or ())
     # Strip any already-matched full owner name so 'Lucas Jouvençon' doesn't also trigger bare 'lucas' ambiguity
-    q_clean = q
+    q_clean = _fold_name(_name_text(query))
     for oname in sorted(owner_full, key=len, reverse=True):
         q_clean = re.sub(rf"(?i)(?<![\w]){re.escape(oname)}(?![\w])", " ", q_clean)
-    lines: list[str] = []
+    matched_set, out = set(already_matched or ()), []
     for name, cands in sorted(amb.items(), key=lambda kv: -len(kv[0])):
         if not re.search(rf"(?i)(?<![\w]){re.escape(name)}(?![\w])", q_clean):
             continue
         # If one of the candidates was already unambiguously matched by its full name (e.g. 'Lucas Thai'), skip warning
         if any(c.get("id") in matched_set for c in cands):
             continue
-        labels = []
-        for c in cands[:4]:
-            if c.get("is_owner"):
-                labels.append("Monsieur (propriétaire)")
-            else:
-                labels.append(f"{c['name']} ({c.get('messages', 0)} msgs)")
-        extra = f" +{len(cands) - 4}" if len(cands) > 4 else ""
-        lines.append(f"- Homonymie « {name} » : plusieurs identités possibles ({', '.join(labels)}{extra}) — ne pas confondre ; préciser ou utiliser person_lookup.")
-        if len(lines) >= 2:
+        out.append((name, cands))
+        if len(out) >= 2:
             break
-    return lines
+    return out
+
+
+def _homonym_labels(cands: list[dict]) -> str:
+    labels = ["Monsieur (propriétaire)" if c.get("is_owner") else f"{c['name']} ({c.get('messages', 0)} msgs)" for c in cands[:4]]
+    return ", ".join(labels) + (f" +{len(cands) - 4}" if len(cands) > 4 else "")
+
+
+def ambiguous_people_in(query: str, *, already_matched: list[str] | None = None) -> list[str]:
+    """Explicit concise disambiguation lines when `query` names an ambiguous bare person name (e.g. 'Lucas')
+    without a disambiguating surname (e.g. 'Lucas Thai' or 'Lucas Jouvençon')."""
+    return [f"- Homonymie « {name} » : plusieurs identités possibles ({_homonym_labels(cands)}) — ne pas confondre ; préciser ou utiliser person_lookup."
+            for name, cands in _homonyms_in(query, already_matched)]
+
+
+def _probable_lines(query: str, already_matched: list[str]) -> list[str]:
+    """A shared first name with [kardex] drawers = "on": the clearly closest bearer is served as an assumption, nothing
+    sensitive shown; otherwise the list alone, as before."""
+    from . import resolve
+    out: list[str] = []
+    for name, cands in _homonyms_in(query, already_matched):
+        best = resolve.leader(cands)
+        if not best or len(already_matched) >= 3:
+            out += [f"- Homonymie « {name} » : plusieurs identités possibles ({_homonym_labels(cands)}) — ne pas confondre ; préciser ou utiliser person_lookup."]
+            continue
+        others = [c for c in cands if c is not best]
+        out += [f"- « {name} » : vous parlez sans doute de {best['name']}, de loin le plus proche (autres : {_homonym_labels(others)}) — "
+                "à vérifier avant d'agir"]
+        out += _drawer_lines(best["id"], query, sure=False)
+    return out
 
 
 def resolve_people(names, exclude=()) -> dict:
@@ -1223,11 +1242,11 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                                              else _thread_lines(social.person_card(eid, "cloud_allowed")["conversations"]))
                                             + _understanding_lines(eid, query, deep))]
         # Explicit disambiguation when an ambiguous bare name (e.g. 'Lucas') appears without surname
-        lines += ambiguous_people_in(query, already_matched=who)
+        lines += _probable_lines(query, who) if by_drawers else ambiguous_people_in(query, already_matched=who)
         # Granular structured properties for non-person active entities (projects, places, tools) mentioned in query
         lines += _entity_property_lines(query, max_privacy, set(who) | ({in_state} if in_state else set()))
         cap_mult = 1.6 if targeted_props else 2.0
-        text, used = _clip(lines, persona.USUAL_MAX * max(1, len(who)) + 150 if by_drawers else
+        text, used = _clip(lines, persona.USUAL_MAX * max(1, len(who)) + 250 if by_drawers else
                            int((cap_mult * b["people"] + deep) * max(1, len(who))))
         if text:
             sections["people"] = text
