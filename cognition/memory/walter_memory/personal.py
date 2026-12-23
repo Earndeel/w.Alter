@@ -305,7 +305,7 @@ def situation(*, max_privacy: str = "cloud_allowed", session: tuple[str, str] | 
 
 
 # ───────────────────────────── rendering ─────────────────────────────
-FLOOR = {"place": 1, "agenda": 2, "tasks": 3, "learned": 1, "views": 1, "working": 1,
+FLOOR = {"asked": 14, "place": 1, "agenda": 2, "tasks": 3, "learned": 1, "views": 1, "working": 1,
          "rules": 4, "prefs": 2, "temporary": 2, "goals": 2, "aims": 2, "facts": 2, "reverify": 1}
 ORDER_NOW = ("place", "agenda", "tasks", "working", "learned", "views")
 ORDER_OWNER = ("rules", "temporary", "goals", "prefs", "aims", "facts", "reverify")

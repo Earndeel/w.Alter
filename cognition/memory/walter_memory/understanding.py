@@ -91,6 +91,17 @@ def view(entity_id: str, needs: list[str] | None = None, *, budget: int = 700, m
             from . import relation
             s = relation.state(entity_id, max_privacy=max_privacy, conn=conn)
             rb = relation.blocks(s) if not (s.get("missing") or s.get("ambiguous")) else {}
+            served = _asked(conn, entity_id, message if message is not None else ref, name, sure=status == "certain",
+                            props=props, max_privacy=max_privacy)
+            if served:                      # [kardex] drawers = "on": what the question opens, instead of the whole card
+                choice, asked, src = served
+                _add(blocks, order, "asked", asked)
+                sources += src
+                if choice.keys:
+                    needs = [n for n in needs if n not in ("analysis", "relationship", "properties", "location")]
+                    if "identity" in rb:
+                        title, il, tail = rb["identity"]
+                        rb["identity"] = (title, il[:1], tail)
             if "analysis" in needs and "relationship" not in needs:      # not understood yet: what is measured speaks
                 u = current(conn, f"entity:{entity_id}")
                 if not u or not privacy.cloud_readable(u["cls"]):
@@ -163,6 +174,19 @@ _EXPLICIT_SEXUAL = re.compile(r"(?i)\b(sexuel\w*|sexe|rapports? sexuels?|libido|
 def is_comm_intent(text: str | None) -> bool:
     """True when Monsieur explicitly asks how to reply, message, negotiate, reconnect or interact with a person."""
     return bool(text) and bool(COMM_INTENT.search(text))
+
+
+def _asked(conn, entity_id: str, message: str | None, name: str, *, sure: bool, props: dict, max_privacy: str):
+    """(drawers opened, block, sources) of what the message asks about this person (persona.py); None when the setting is
+    off or nothing answers."""
+    from . import drawers, persona
+    if not message or not persona.enabled():
+        return None
+    choice = drawers.for_question(message, names=[name])
+    r = persona.serve(conn, entity_id, message, choice, name=name, sure=sure, props=props, max_privacy=max_privacy)
+    empty = persona.said_empty(r, choice, name)
+    lines = [(l, None) for l in r["lines"]] + ([(empty, None)] if empty else [])
+    return (choice, ("Ce qui répond à la demande", lines, []), r["sources"]) if lines else None
 
 
 def _discreet_gate(points: list[dict], ref: str | None, *, comm_context: bool = False) -> tuple[list[dict], int]:

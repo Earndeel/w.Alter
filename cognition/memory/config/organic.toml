@@ -213,6 +213,8 @@ contact_max_wait_s = 14400
 # 2026-12-23 (lot 1): "on" = each fact about a person says when it is not sure, and why (certainty.py: who said it, how
 # many independent sources, contradictions, age); a weak value is shown only when it is asked for. "off" = as before.
 certainty = "off"
+# « on » = a person is served by what the question asks (persona.py) instead of the whole card.
+drawers = "off"
 
 [rules]
 # Règles de Monsieur injectées à chaque message (couche stable de Context ; plan payload, lot 1, 2026-11-23).

@@ -17,7 +17,8 @@ DEFAULTS = {"generations": {"enforce": True}, "extraction": {"mode": "active"}, 
             "stages": {},
             "quota_share": {},     # subscription -> points of its week Memory's background work may use (quota.memory_share)
             "rules": {"always": "all", "relevance_only_channels": ["contact"], "relevance_only_subjects": ["project:"]},
-            "kardex": {"certainty": "off"},      # 23/12: how sure a fact is, said to the reader (certainty.py)
+            "kardex": {"certainty": "off",       # 23/12: how sure a fact is, said to the reader (certainty.py)
+                       "drawers": "off"},        # 23/12: a person served by what the question opens (persona.py)
             "nature": {"extraction": "v3", "restitution": "rules"},
             "reconcile": {"mode": "decision", "candidates": 5, "batch": 12, "min_confidence": 0.5,
                           "state_ttl_days": 7}}

@@ -383,6 +383,30 @@ def _card_lines(entity_id: str, query: str = "") -> list[str]:
     return lines[:1] + _thread_lines(c.get("conversations") or [], n=n_threads) + lines[1:]   # where to read, before the details
 
 
+def _drawer_lines(entity_id: str, query: str, *, sure: bool = True, card: bool = True) -> list[str]:
+    """A person served by what the question opens (persona.py, [kardex] drawers = "on"): who it is in one line, then what
+    answers, within the size asked. A question nobody foresaw keeps the usual card, after what is closest to it."""
+    from . import drawers, persona
+    usual = _card_lines(entity_id, query=query) if card else _thread_lines(
+        social.person_card(entity_id, "cloud_allowed")["conversations"])
+    name = usual[0][2:].split(" (")[0] if card else ""
+    choice = drawers.for_question(query, names=[name])
+    with connection() as conn:
+        r = persona.serve(conn, entity_id, query, choice, name=name, sure=sure)
+    asked = ["  " + l for l in r["lines"]]
+    if not choice.keys:
+        if not sure:
+            return usual[:1] + asked
+        rest = usual[1:] + (_understanding_lines(entity_id, query, 400) if card else [])
+        return _clip(usual[:1] + asked + rest, persona.USUAL_MAX)[0].splitlines()
+    head = usual[:1] if choice.size == "ligne" else usual[:1] + [l for l in usual[1:] if l.startswith("  famille de Monsieur")]
+    if persona.RECENT in choice.keys and choice.size != "ligne":
+        head += [l for l in usual if l.startswith("  ↳")][:2]
+    empty = persona.said_empty(r, choice, name)
+    return head + asked + (["  " + empty] if empty else []) + [
+        f"  (le reste de la fiche : memory_view(entity:{entity_id}) ; les messages : memory_events)"]
+
+
 def _entity_property_lines(query: str, max_privacy: str, exclude_ids: set[str]) -> list[str]:
     """Granular property mobilization for non-person active entities (projects, places, tools, orgs) named in `query`."""
     try:
@@ -1192,7 +1216,10 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         # Granular LOD: focused factual property questions get prioritized properties + tighter understanding slice;
         # open questions about a person keep full understanding depth (3x section budget).
         deep = int(b["people"] * (1.2 if targeted_props else 3.0) / max(1, len(who)))
-        lines = [l for eid in who for l in ((_card_lines(eid, query=query) if eid != in_state
+        from . import persona
+        by_drawers = persona.enabled()
+        lines = [l for eid in who for l in _drawer_lines(eid, query, card=eid != in_state)] if by_drawers else \
+            [l for eid in who for l in ((_card_lines(eid, query=query) if eid != in_state
                                              else _thread_lines(social.person_card(eid, "cloud_allowed")["conversations"]))
                                             + _understanding_lines(eid, query, deep))]
         # Explicit disambiguation when an ambiguous bare name (e.g. 'Lucas') appears without surname
@@ -1200,7 +1227,8 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         # Granular structured properties for non-person active entities (projects, places, tools) mentioned in query
         lines += _entity_property_lines(query, max_privacy, set(who) | ({in_state} if in_state else set()))
         cap_mult = 1.6 if targeted_props else 2.0
-        text, used = _clip(lines, int((cap_mult * b["people"] + deep) * max(1, len(who))))
+        text, used = _clip(lines, persona.USUAL_MAX * max(1, len(who)) + 150 if by_drawers else
+                           int((cap_mult * b["people"] + deep) * max(1, len(who))))
         if text:
             sections["people"] = text
         trace["sections"]["people"] = {"tokens": used, "ms": round((time.perf_counter() - t) * 1000)}

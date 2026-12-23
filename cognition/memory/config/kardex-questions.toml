@@ -1,0 +1,190 @@
+# Ce que Monsieur demande → les tiroirs à ouvrir (lot 2, 23/12/2026). Aucun modèle : la première règle reconnue ouvre,
+# les suivantes complètent, six tiroirs au plus. Une règle sans tiroir = la fiche entière.
+# mots : sans accents, « * » = la suite du mot. taille : ligne (≤ 60 tokens), resume (≤ 350), detail (≤ 900).
+# Une question qu'aucune règle ne reconnaît cherche ses tiroirs par leurs propres mots (kardex-map.toml), puis par le sens.
+
+[[question]]
+nom = "tout savoir"
+mots = "tout le contexte, le contexte sur, kardex de, fiche de, sa fiche, son kardex, resume de, tout ce que tu sais, tout ce qu il y a, tout ce qu on sait, dis moi tout, fiche complete, portrait, tell me everything, parle moi de, tell me about"
+taille = "detail"
+tiroirs = []
+
+[[question]]
+nom = "silence"
+mots = "repond plus, repond pas, reponds plus, reponds pas, me ghost*, sans nouvelles, plus de nouvelles, laisse en vu, ignores me, not answering, not replying"
+taille = "resume"
+tiroirs = ["communication.silences", "en_ce_moment.dernier_vrai_echange", "communication.vitesse_de_reponse", "lien_avec_vous.tensions_entre_vous", "en_ce_moment.situation_du_moment", "lien_avec_vous.proximite"]
+
+[[question]]
+nom = "mauvaise nouvelle"
+mots = "mauvaise nouvelle, annoncer, annonce, bad news, dire que c est fini, lui dire que, le prendrait, la prendrait, va mal le prendre, consoler, reconforter, soutenir, remonter le moral, comfort"
+taille = "resume"
+tiroirs = ["vie_emotionnelle.soutien_qui_l_aide", "vie_emotionnelle.facon_de_gerer_ses_emotions", "vie_emotionnelle.blessures", "communication.sujets_delicats", "personnalite.sensibilite_emotionnelle", "communication.reaction_aux_critiques"]
+
+[[question]]
+nom = "cadeau"
+mots = "should i get, buy for, gift*, cadeau*, offrir, lui offre, ferait plaisir, gift*, a present for"
+taille = "resume"
+tiroirs = ["gouts.cadeaux_qui_plairaient", "gouts.sujets_passionnants", "apparence_et_presence.bijoux_et_accessoires", "gouts.ce_qu_elle_n_aime_pas", "lien_avec_vous.cadeaux_echanges", "gouts.petits_plaisirs"]
+
+[[question]]
+nom = "anniversaire"
+mots = "anniversaire*, date de naissance, ne le, nee le, quel age, son age, birthday, born, how old"
+taille = "ligne"
+tiroirs = ["identite.naissance"]
+
+[[question]]
+nom = "se réconcilier"
+mots = "reconcili*, m excuser, s excuser, excuses, me faire pardonner, faire la paix, apolog*, make up with, m en veut, fache* contre moi, fache* avec moi"
+taille = "resume"
+tiroirs = ["lien_avec_vous.tensions_entre_vous", "lien_avec_vous.reparations", "communication.facon_de_s_excuser", "communication.comportement_en_conflit", "vie_emotionnelle.blessures", "lien_avec_vous.limites_entre_vous"]
+
+[[question]]
+nom = "convaincre"
+mots = "convainc*, negoci*, persuade*, faire accepter, convince, negotiat*"
+taille = "resume"
+tiroirs = ["pensee_et_decisions.prise_de_decision", "pensee_et_decisions.ouverture_au_desaccord", "aspirations.motivations", "valeurs_et_convictions.valeurs_fortes", "aspirations.besoins_actuels", "argent_et_biens.rapport_a_l_argent"]
+
+[[question]]
+nom = "de quoi parler"
+mots = "de quoi parler, parler de quoi, sujet de conversation, sujets de conversation, relancer la conversation, de quoi on peut parler, talk about, conversation starter"
+taille = "resume"
+tiroirs = ["communication.sujets_qui_la_font_parler", "gouts.sujets_passionnants", "en_ce_moment.sujets_ouverts", "en_ce_moment.nouvelles_a_prendre", "en_ce_moment.situation_du_moment", "communication.sujets_delicats"]
+
+[[question]]
+nom = "écrire ou répondre"
+mots = "repondre, reponds, reponse a, ecrire a, ecris, ecrire un, message a, message pour, redige*, relancer, relance, comment lui parler, comment parler, reply, write to, text her, text him, answer"
+taille = "resume"
+tiroirs = ["communication.ton_entre_vous", "en_ce_moment.dernier_vrai_echange", "communication.forme_des_messages", "lien_avec_vous.limites_entre_vous", "lien_avec_vous.tensions_entre_vous", "communication.sujets_delicats"]
+
+[[question]]
+nom = "où en est la conversation"
+mots = "conversation avec, notre conversation, relis, relire, derniers echanges, derniers messages, vient de me dire, vient de m ecrire, m a dit, m a ecrit, me disait, on en etait, nous reste a, reste a faire avec, what did, said to me"
+taille = "resume"
+tiroirs = ["en_ce_moment.dernier_vrai_echange", "en_ce_moment.sujets_ouverts", "en_ce_moment.plans_ensemble", "en_ce_moment.vos_promesses", "en_ce_moment.ses_promesses", "en_ce_moment.questions_sans_reponse"]
+
+[[question]]
+nom = "plaire"
+mots = "seduire, draguer, plaire, lui plais, crush, des sentiments, chances avec, flirt*, attraction, into me, likes me"
+taille = "resume"
+tiroirs = ["vie_affective_et_intime.attirance_entre_vous", "vie_affective_et_intime.seduction", "vie_affective_et_intime.attentes_amoureuses", "vie_affective_et_intime.limites_et_consentement", "famille_et_entourage.couple_actuel", "lien_avec_vous.nature_du_lien"]
+
+[[question]]
+nom = "notre relation"
+mots = "relation avec, notre relation, ma relation, on en est avec, ou en est on, entre nous, notre amitie, lien avec, relationship, how close, on est proches"
+taille = "resume"
+tiroirs = ["lien_avec_vous.nature_du_lien", "lien_avec_vous.proximite", "lien_avec_vous.tensions_entre_vous", "lien_avec_vous.equilibre", "lien_avec_vous.ce_qu_elle_attend_de_vous", "lien_avec_vous.avenir_envisage"]
+
+[[question]]
+nom = "rencontre"
+mots = "rencontre*, connu ou, on s est connus, fait connaissance, how did i meet, how did we meet"
+taille = "ligne"
+tiroirs = ["lien_avec_vous.rencontre"]
+
+[[question]]
+nom = "comment ça va"
+mots = "comment va, comment se sent, ca va en ce moment, va bien, va mal, a le moral, le moral de, prendre des nouvelles, des nouvelles de, quoi de neuf, how is, how s, doing lately, feeling"
+taille = "resume"
+tiroirs = ["en_ce_moment.situation_du_moment", "vie_emotionnelle.humeur_du_moment", "vie_emotionnelle.sources_de_stress", "en_ce_moment.nouvelles_a_prendre", "en_ce_moment.ce_qui_a_change_recemment", "sante.etat_general"]
+
+[[question]]
+nom = "se voir"
+mots = "quand est ce qu on se voit, quand on se voit, se voir, on se voit, prevu avec, rdv avec, rendez vous avec, plans with, meeting with"
+taille = "resume"
+tiroirs = ["en_ce_moment.plans_ensemble", "mode_de_vie.voyages_en_cours_et_a_venir", "en_ce_moment.evenements_a_venir_chez_elle", "mode_de_vie.rythme_de_la_semaine", "mode_de_vie.position_actuelle"]
+
+[[question]]
+nom = "dernière fois"
+mots = "derniere fois, dernier message, dernier echange, dernierement parle, last time, last talked, last message"
+taille = "ligne"
+tiroirs = ["en_ce_moment.dernier_vrai_echange", "lien_avec_vous.moments_partages"]
+
+[[question]]
+nom = "promesses et dettes"
+mots = "promis, promesse*, je dois a, je dois quoi, me doit, doit me, dette*, engagements envers, owe*, promised"
+taille = "resume"
+tiroirs = ["en_ce_moment.vos_promesses", "en_ce_moment.ses_promesses", "lien_avec_vous.services_et_dettes", "en_ce_moment.sujets_ouverts"]
+
+[[question]]
+nom = "confiance"
+mots = "faire confiance, fiable, compter sur, digne de confiance, trust, reliable"
+taille = "resume"
+tiroirs = ["personnalite.fiabilite", "lien_avec_vous.confiance", "en_ce_moment.ses_promesses", "lien_avec_vous.services_et_dettes", "lien_avec_vous.tensions_entre_vous"]
+
+[[question]]
+nom = "manger et boire"
+mots = "manger, mange, cuisiner, cuisine, diner, dejeuner, repas, restaurant*, resto*, boire, eat, food, dinner, lunch, drink"
+taille = "resume"
+tiroirs = ["gouts.cuisine", "gouts.restaurants_et_lieux", "gouts.boissons", "sante.allergies_et_intolerances", "mode_de_vie.alimentation", "gouts.ce_qu_elle_n_aime_pas"]
+
+[[question]]
+nom = "sortir et faire des choses"
+mots = "sortir avec, faire avec, une activite, activites, une sortie, proposer a, emmener, passer la soiree, passer le week end, go out with, do with"
+taille = "resume"
+tiroirs = ["gouts.sorties", "gouts.sujets_passionnants", "mode_de_vie.activite_physique", "gouts.restaurants_et_lieux", "gouts.nature_et_plein_air", "lien_avec_vous.moments_partages"]
+
+[[question]]
+nom = "goûts"
+mots = "aime quoi, ce qu il aime, ce qu elle aime, qu est ce qu il aime, qu est ce qu elle aime, gouts, centres d interet, passions, loisirs, hobbies, interests, likes"
+taille = "resume"
+tiroirs = ["gouts.sujets_passionnants", "gouts.musique", "gouts.films_et_series", "gouts.jeux", "mode_de_vie.activite_physique", "gouts.ce_qu_elle_n_aime_pas"]
+
+[[question]]
+nom = "où"
+mots = "ou est, ou se trouve, ou vit, ou habite, habite ou, il est ou, elle est ou, quelle ville, dans quel pays, where is, where does, where s"
+taille = "ligne"
+tiroirs = ["mode_de_vie.position_actuelle", "mode_de_vie.lieu_de_vie", "mode_de_vie.voyages_en_cours_et_a_venir"]
+
+[[question]]
+nom = "joindre"
+mots = "numero de, telephone de, adresse de, mail de, email de, coordonnees, joindre, phone number, contact details"
+taille = "ligne"
+tiroirs = ["identite.coordonnees", "communication.canal_prefere"]
+
+[[question]]
+nom = "travail"
+mots = "fait dans la vie, fait quoi comme, quel metier, son metier, travaille ou, travaille dans, bosse, son boulot, son travail, for a living, job"
+taille = "resume"
+tiroirs = ["travail_et_competences.metier", "travail_et_competences.employeur_ou_entreprise", "travail_et_competences.satisfaction_au_travail", "travail_et_competences.projets_personnels", "travail_et_competences.parcours_professionnel"]
+
+[[question]]
+nom = "travailler ensemble"
+mots = "travailler avec, bosser avec, collaborer, embaucher, m associer, confier une mission, confier un projet, work with, hire"
+taille = "resume"
+tiroirs = ["travail_et_competences.competences", "personnalite.fiabilite", "travail_et_competences.metier", "personnalite.rigueur", "lien_avec_vous.confiance", "communication.canal_prefere"]
+
+[[question]]
+nom = "projets"
+mots = "ses projets, son projet, projets de, ses objectifs, veut faire, ambitions, projects, goals, plans for"
+taille = "resume"
+tiroirs = ["travail_et_competences.projets_personnels", "aspirations.objectifs_proches", "travail_et_competences.ambitions_professionnelles", "aspirations.reves", "aspirations.obstacles", "aspirations.besoins_actuels"]
+
+[[question]]
+nom = "santé"
+mots = "sante, malade, health, sick"
+taille = "resume"
+tiroirs = ["sante.etat_general", "sante.problemes_de_sante", "sante.traitements", "sante.rendez_vous_medicaux", "sante.sante_mentale_dite", "sante.allergies_et_intolerances"]
+
+[[question]]
+nom = "famille"
+mots = "sa famille, famille de, ses parents, ses freres, ses soeurs, ses enfants, a des enfants, his family, her family, s family"
+taille = "resume"
+tiroirs = ["famille_et_entourage.parents", "famille_et_entourage.freres_et_soeurs", "famille_et_entourage.enfants", "famille_et_entourage.famille_elargie", "famille_et_entourage.ambiance_familiale", "famille_et_entourage.couple_actuel"]
+
+[[question]]
+nom = "couple"
+mots = "en couple, celibataire, un copain, une copine, un mec, une meuf, marie, mariee, single, married, girlfriend, boyfriend"
+taille = "ligne"
+tiroirs = ["famille_et_entourage.couple_actuel"]
+
+[[question]]
+nom = "caractère"
+mots = "caractere, personnalite, quel genre de personne, quel type de personne, psychologi*, tempere*, comment est il, comment est elle, personality, what kind of person"
+taille = "detail"
+tiroirs = ["personnalite.sociabilite", "personnalite.bienveillance", "personnalite.rigueur", "personnalite.sensibilite_emotionnelle", "personnalite.independance", "valeurs_et_convictions.valeurs_fortes"]
+
+[[question]]
+nom = "qui est-ce"
+mots = "qui est, c est qui, who is"
+taille = "resume"
+tiroirs = ["lien_avec_vous.nature_du_lien", "travail_et_competences.metier", "mode_de_vie.lieu_de_vie", "lien_avec_vous.rencontre", "en_ce_moment.situation_du_moment", "comprendre_et_anticiper.portrait_en_quelques_lignes"]
