@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key><string>W.Alter utilise le micro pour la dictée.</string>
+  <key>NSCameraUsageDescription</key><string>W.Alter n'utilise la caméra que si vous le lui demandez.</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSHumanReadableCopyright</key><string>W.Alter</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Fichier à joindre</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.data</string><string>public.content</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>

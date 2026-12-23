@@ -32,13 +32,76 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket
 
 from . import config
 from .api import ApiError, EngineApi, ensure_token, same
+from . import devtools
 
 log = logging.getLogger("walter_engine.server")
 UI = Path(__file__).parent / "ui"
+# the GPT web live frame (2026-11-30): the frozen reply's resets (Browse SNAPSHOT_CSS), and the fade of what arrives
+# (ChatGPT animates its words in script, which never runs here: new blocks and words fade in by these rules)
+LIVE_SHELL = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<base target="_blank"><meta name="referrer" content="no-referrer"><style>
+html,body{background:transparent!important;margin:0!important;padding:0!important;height:auto!important;
+  min-height:0!important;overflow:hidden!important;color-scheme:dark}
+body{padding-bottom:8px!important}
+:root,[data-theme="dark"]{--color-surface-elevated:#282828!important;--app-color-background-elevated-primary:#282828!important;
+  --color-border:rgba(255,255,255,.16)!important}
+.wc-anc{display:block!important;position:static!important;height:auto!important;min-height:0!important;
+  max-height:none!important;overflow:visible!important;margin:0!important;padding:0!important;width:auto!important;
+  max-width:none!important;transform:none!important;contain:none!important;content-visibility:visible!important;
+  background:transparent!important;border:0!important;box-shadow:none!important;opacity:1!important;
+  clip-path:none!important;-webkit-clip-path:none!important;mask:none!important;-webkit-mask:none!important;
+  border-radius:0!important;zoom:1!important}
+.wc-anc::before,.wc-anc::after{content:none!important;display:none!important}
+[data-wc-work]{margin:0 0 16px!important;padding:0!important}
+[data-wc-work="done"]{margin-bottom:12px!important}
+[data-wc-work] [data-turn-disclosure-button]{display:inline-flex!important;align-items:center!important;gap:8px!important;
+  margin:0!important;padding:2px 0!important;border:0!important;background:none!important;cursor:default!important;
+  font:500 13.5px/1.4 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif!important;
+  color:#8f8f8f!important;letter-spacing:-.005em}
+[data-wc-work] [data-turn-disclosure-button]::before,[data-wc-work] [role="status"]::before{content:"";width:7px;height:7px;
+  border-radius:50%;flex:none;background:#6b6b6b}
+[data-wc-work="live"] [data-turn-disclosure-button]::before,[data-wc-work="live"] [role="status"]::before{background:#d4d4d4;
+  animation:wl-dot 1.3s ease-in-out infinite}
+[data-wc-work] [data-turn-disclosure-button] svg{display:none!important}
+[data-wc-work] [class*="-ms-"],[data-wc-work] [class*="-mx-"]{margin-left:0!important;margin-inline-start:0!important;
+  margin-right:0!important;margin-inline-end:0!important}
+[data-wc-work] [data-spacing="item"]{margin:8px 0 0 3px!important;padding:2px 0 4px 15px!important;
+  border-left:1.5px solid rgba(255,255,255,.11)!important;gap:10px!important}
+[data-wc-work] .h-4{height:0!important;display:none!important}
+[data-wc-work] [data-markdown-text-style]{color:#9e9e9e!important;font-size:13.5px!important;line-height:1.55!important}
+[data-wc-work] [data-markdown-text-style] p{margin:0!important;color:#9e9e9e!important}
+[data-wc-work] [class~="group/activity-header"]{display:inline-flex!important;align-items:center!important;gap:8px!important;
+  padding:5px 12px 5px 8px!important;border-radius:999px!important;background:rgba(255,255,255,.045)!important;
+  border:1px solid rgba(255,255,255,.09)!important;color:#b0b0b0!important;font-size:12.5px!important;line-height:1.35!important}
+[data-wc-work] [class~="group/activity-header"]>span{gap:8px!important}
+[data-wc-work] [class~="group/activity-header"] img{width:15px!important;height:15px!important;border-radius:4px!important;
+  object-fit:contain!important;background:rgba(255,255,255,.08);padding:1px}
+[data-wc-work] [class~="group/activity-header"] img:not([data-loaded]){opacity:.25}
+[data-wc-work] [role="status"]{display:inline-flex!important;align-items:center!important;gap:8px!important;
+  margin:0!important;padding:2px 0!important;font:500 13.5px/1.4 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif!important;
+  color:#9b9b9b!important}
+@keyframes wl-dot{0%,100%{opacity:.4;transform:scale(.92)}50%{opacity:1;transform:scale(1.08)}}
+@keyframes wl-word{from{opacity:0}to{opacity:1}}
+@keyframes wl-block{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+:where([data-wl-in]){animation:wl-block .34s cubic-bezier(.22,1,.36,1) both}
+.wl-new{animation:wl-word .28s cubic-bezier(.22,1,.36,1) var(--wl-d,0ms) both}
+@media (prefers-reduced-motion:reduce){:where([data-wl-in]),.wl-new,[data-wc-work="live"] [data-turn-disclosure-button]::before,[data-wc-work="live"] [role="status"]::before{animation:none}}
+[data-wc-livemap]{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:14px;padding:24px;box-sizing:border-box;color:#afafaf;font:14px/1.4 system-ui,-apple-system,sans-serif;
+  background:radial-gradient(120% 90% at 50% 40%,rgba(255,255,255,.06),rgba(255,255,255,.015))}
+[data-wc-livemap]>svg{width:30px;height:30px;color:#cfcfcf;animation:wl-pulse 2.4s ease-in-out infinite}
+[data-wc-livemap]::after{content:"Carte \\2014  interactive dès la fin de la réponse";order:1;font-size:12.5px;color:#8f8f8f}
+[data-wc-places]{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;max-width:560px}
+[data-wc-place]{padding:6px 12px;border-radius:999px;background:rgba(255,255,255,.07);color:#e3e3e3;font-size:13.5px;
+  white-space:nowrap;animation:wl-in .5s cubic-bezier(.2,.6,.3,1) both}
+@keyframes wl-pulse{0%,100%{opacity:.55;transform:translateY(0)}50%{opacity:1;transform:translateY(-2px)}}
+@media (prefers-reduced-motion:reduce){[data-wc-livemap]>svg,[data-wc-place]{animation:none}}
+</style></head><body></body></html>"""
 _MAPS: dict = {}
 
 
@@ -65,7 +128,10 @@ def maps_key() -> str:
 MAX_BODY = 1 << 20
 COOKIE_PREFIXES = ("walter-auth-", "dsh-auth-")     # dsh-auth-: cookies minted before the switch (same secret)
 WEB_OPS = {"health", "session.open", "session.list", "turn.submit", "turn.queue", "turn.steer", "turn.result",
-           "turn.cancel", "approval.list", "approval.answer", "session.history", "session.rename"}
+           "turn.cancel", "approval.list", "approval.answer", "session.history", "session.rename",
+           "gpt.entity", "session.pin", "session.delete", "session.fork", "session.context", "session.tasks",
+           "turn.regenerate", "dot.session", "dot.status", "dot.seen", "dot.older", "dot.choices"}
+WEB_ONLY_OPS = {"session.pin", "session.delete", "session.fork"}   # Portal menu (2026-12-01): only the Portal's own conversations
 OWNER = {"kind": "owner", "id": "owner"}
 
 
@@ -291,6 +357,91 @@ def _unauth(request: Request) -> Response:
                              401, headers={"Cache-Control": "no-store"})
 
 
+# Portal dictation (owner 2026-12-12, « comme sur Claude »): the browser records, the engine transcribes through
+# walter-llm (Router poste `stt`, the engine's own token), the text goes back into the composer, never sent by itself.
+STT_PROMPT = ("Transcris exactement cette dictée, dans sa langue, avec la ponctuation, sans rien ajouter ni résumer. "
+              "S'il n'y a aucune parole, réponds seulement [silence].")
+STT_FORMATS = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac",
+               "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/flac": "flac"}
+STT_MAX_BYTES = 25 * 1024 * 1024
+# live dictation (owner 2026-12-12: « le streaming du STT » in the composer): browser PCM16 16 kHz ⇄ engine ⇄ walter-llm
+# /v1/realtime?task=stt_live (the Router's live transcription poste); only transcription events come back to the page.
+STT_LIVE_EVENTS = {"session.ready", "transcript.in", "speech.started", "speech.stopped", "generation.done", "turn.done",
+                   "reconnecting", "resumed", "error"}
+STT_LIVE_KEEP = {"type", "text", "interim", "code", "fatal", "model_id", "in_rate"}
+STT_LANGUAGES = ["fr-FR"]          # a hint, not a lock: the model follows code-switching (English words stay English)
+
+
+async def stt_live_relay(ws: WebSocket, settings: config.Settings) -> None:
+    """One dictation: the page's audio up, interim/final text down, until the page or walter-llm ends it."""
+    from websockets.asyncio.client import connect
+    token = config.env_value(settings.llm_env_file, "WALTER_LLM_TOKEN")
+    if not token:
+        await ws.send_text(json.dumps({"type": "error", "code": "no_engine_token", "fatal": True}))
+        return
+    url = re.sub(r"^http", "ws", config.LLM_URL) + "/v1/realtime?task=stt_live"
+    try:
+        async with connect(url, additional_headers={"Authorization": f"Bearer {token}"}, open_timeout=10,
+                           max_size=None, ping_interval=20) as up:
+            await up.send(json.dumps({"type": "session.start", "languages": STT_LANGUAGES}))
+
+            async def page_to_llm():
+                while True:
+                    m = await ws.receive()
+                    if m["type"] == "websocket.disconnect":
+                        return
+                    if m.get("bytes"):
+                        await up.send(m["bytes"])
+                    elif m.get("text"):
+                        kind = (json.loads(m["text"]) or {}).get("type")
+                        if kind in ("audio.end", "session.end"):
+                            await up.send(json.dumps({"type": kind}))
+                        if kind == "session.end":
+                            return
+
+            async def llm_to_page():
+                async for m in up:
+                    if isinstance(m, str):
+                        ev = json.loads(m)
+                        if ev.get("type") in STT_LIVE_EVENTS:
+                            await ws.send_text(json.dumps({k: v for k, v in ev.items() if k in STT_LIVE_KEEP},
+                                                          ensure_ascii=False))
+
+            tasks = [asyncio.create_task(page_to_llm()), asyncio.create_task(llm_to_page())]
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+    except Exception as e:  # noqa: BLE001 — the page falls back to the whole recording (POST /stt)
+        log.warning("stt live: %s", type(e).__name__)
+        with contextlib.suppress(Exception):
+            await ws.send_text(json.dumps({"type": "error", "code": "stt_live_unavailable", "fatal": True}))
+
+
+def stt_format(content_type: str) -> str | None:
+    return STT_FORMATS.get(content_type.split(";")[0].strip().lower())
+
+
+async def transcribe(http: httpx.AsyncClient, settings: config.Settings, audio: bytes, fmt: str) -> str:
+    token = config.env_value(settings.llm_env_file, "WALTER_LLM_TOKEN")
+    if not token:
+        raise ApiError(503, "no_engine_token")
+    body = {"model": "stt", "max_tokens": 16000, "user": "walter-portal", "messages": [{"role": "user", "content": [
+        {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode("ascii"), "format": fmt}},
+        {"type": "text", "text": STT_PROMPT}]}]}
+    try:
+        r = await http.post(f"{config.LLM_URL}/v1/chat/completions", json=body, timeout=180,
+                            headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError as e:
+        raise ApiError(502, "stt_unavailable", type(e).__name__) from None
+    if r.status_code != 200:
+        raise ApiError(502, "stt_failed", f"HTTP {r.status_code}")
+    text = (((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    return "" if text == "[silence]" else text
+
+
 def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) -> Starlette:
     panels = [p for p in settings.panels if isinstance(p, dict) and p.get("id") and p.get("path") and p.get("upstream")]
     proxy = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=3.0))
@@ -341,7 +492,8 @@ def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) ->
         if g:
             return g
         return JSONResponse({"name": settings.web_name, "tagline": settings.web_tagline,
-                             "panels": [{"id": p["id"], "label": p.get("label") or p["id"], "path": p["path"]} for p in panels],
+                             "panels": [{"id": p["id"], "label": p.get("label") or p["id"], "path": p["path"],
+                                         **({"title": p["title"]} if p.get("title") else {})} for p in panels],
                              "links": [{k: v for k, v in link.items() if k in ("id", "label", "description", "url", "section",
                                                                                  "section_label")} for link in settings.links],
                              **({"maps": {"google": key}} if (key := await asyncio.to_thread(maps_key)) else {})},
@@ -361,6 +513,8 @@ def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) ->
                 body.pop("permissions", None)
             if body["op"] == "approval.answer":
                 body["principal"] = OWNER
+            if body["op"] in WEB_ONLY_OPS and not str(body.get("session_id") or "").startswith("web/"):
+                raise ApiError(403, "web_sessions_only")
             return JSONResponse(await api.op(body, web=True), headers={"Cache-Control": "no-store"})
         except Exception as e:  # noqa: BLE001
             return werr(e)
@@ -382,18 +536,92 @@ def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) ->
         g = gate(request)
         if g:
             return g
-        row = engine.deliverables.get(request.path_params["token"])
-        if not row or Path(row["path"]).name != request.path_params["name"] or not Path(row["path"]).is_file():
+        token = request.path_params["token"]
+        row = engine.deliverables.get(token)
+        if row is None and token.startswith("dot"):
+            # a file of an old Dot message (Dot tab, 2026-12-16): fetched from his room the first time it is shown
+            got = await engine.dot.resolve(token[3:])
+            row = {"path": str(got)} if got is not None else None
+        elif row and Path(row["path"]).name != request.path_params["name"]:
+            row = None
+        if not row or not Path(row["path"]).is_file():
             return PlainTextResponse("not found", 404)
-        mime = mimetypes.guess_type(row["path"])[0] or "application/octet-stream"
-        headers = {"Cache-Control": "no-store", "Content-Disposition": f'inline; filename="{Path(row["path"]).name}"'}
-        if mime == "text/html" and Path(row["path"]).is_relative_to(engine.s.state / "gpt-web"):
+        p = Path(row["path"])
+        mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+        safe_name = p.name.replace("\r", "").replace("\n", "").replace('"', "")
+        headers = {
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'inline; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
+        }
+        gpt_web = p.resolve().is_relative_to((engine.s.state / "gpt-web").resolve())
+        if mime == "text/html" and gpt_web:
             # a ChatGPT reply frozen by Browse (2026-11-29): shown in the Portal, never run (no script, no form, no
             # request out of the engine), even when opened on its own
             headers["Content-Security-Policy"] = ("sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; "
                                                   "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
                                                   "font-src data:; base-uri 'none'; form-action 'none'")
-        return FileResponse(row["path"], media_type=mime, headers=headers)
+        elif mime == "image/svg+xml" and gpt_web:
+            headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+        elif mime in ("text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "application/xml"):
+            headers["Content-Security-Policy"] = "sandbox allow-forms allow-popups"
+        return FileResponse(p, media_type=mime, headers=headers)
+
+    # GPT web live view (owner 2026-11-30): an empty inert page the Portal fills while ChatGPT writes, and ChatGPT's
+    # stylesheet (kept by the engine per content, immutable, gzip). Same sandbox as a frozen reply, plus 'self' styles.
+    async def gpt_live(request: Request):
+        g = gate(request)
+        if g:
+            return g
+        return Response(LIVE_SHELL, media_type="text/html", headers={
+            "Cache-Control": "no-cache", "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": ("sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; "
+                                        "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                                        "font-src data:; base-uri 'none'; form-action 'none'")})
+
+    async def gpt_css(request: Request):
+        g = gate(request)
+        if g:
+            return g
+        name = request.path_params["name"]
+        path = engine.s.state / "gpt-web" / "css" / name
+        if not re.fullmatch(r"[0-9a-f]{32}\.css", name) or not path.is_file():
+            return PlainTextResponse("not found", 404)
+        headers = {"Cache-Control": "private, max-age=31536000, immutable", "Vary": "Accept-Encoding"}
+        gz = path.with_name(name + ".gz")
+        if "gzip" in request.headers.get("accept-encoding", "") and gz.is_file():
+            return FileResponse(gz, media_type="text/css", headers={**headers, "Content-Encoding": "gzip"})
+        return FileResponse(path, media_type="text/css", headers=headers)
+
+    async def stt(request: Request):
+        g = gate(request)
+        if g:
+            return werr(ApiError(g.status_code, "unauthorised" if g.status_code == 401 else "forbidden"))
+        try:
+            fmt = stt_format(request.headers.get("content-type", ""))
+            if not fmt:
+                raise ApiError(415, "unsupported_audio")
+            try:
+                n = int(request.headers.get("content-length") or "")
+            except ValueError:
+                n = -1
+            if not 0 < n <= STT_MAX_BYTES:
+                raise ApiError(413, "audio_too_large_or_without_length")
+            audio = await request.body()
+            if len(audio) > STT_MAX_BYTES:
+                raise ApiError(413, "audio_too_large_or_without_length")
+            return JSONResponse({"text": await transcribe(proxy, settings, audio, fmt)}, headers={"Cache-Control": "no-store"})
+        except Exception as e:  # noqa: BLE001
+            return werr(e)
+
+    async def stt_live(ws: WebSocket):
+        if not auth.fenced(ws) or not auth.authenticated(ws):
+            await ws.close(code=4401)
+            return
+        await ws.accept()
+        await stt_live_relay(ws, settings)
+        with contextlib.suppress(Exception):
+            await ws.close()
 
     def panel_route(p: dict):
         base = p["upstream"].rstrip("/")
@@ -437,7 +665,10 @@ def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) ->
     routes = [Route("/", index, methods=["GET", "HEAD"]), Route("/ui/config", ui_config, methods=["GET"]),
               Route("/ui/{name}", asset, methods=["GET", "HEAD"]), Route("/favicon.svg", asset, methods=["GET"]),
               Route("/v1", v1, methods=["POST"]), Route("/v1/events", events, methods=["GET"]),
-              Route("/files/{token}/{name}", files, methods=["GET", "HEAD"])]
+              Route("/stt", stt, methods=["POST"]), WebSocketRoute("/stt/live", stt_live),
+              Route("/files/{token}/{name}", files, methods=["GET", "HEAD"]),
+              Route("/gpt/live.html", gpt_live, methods=["GET", "HEAD"]),
+              Route("/gpt/css/{name}", gpt_css, methods=["GET", "HEAD"])]
     for p in panels:
         h = panel_route(p)
         routes += [Route(p["path"], h, methods=["GET", "HEAD", "POST"]),
@@ -446,6 +677,7 @@ def web_app(api: EngineApi, engine, settings: config.Settings, auth: WebAuth) ->
     async def fallback(request: Request):
         g = gate(request)
         return g or PlainTextResponse("not found", 404)
+    routes += devtools.routes(auth)     # Portal tools pane: files, terminal, browser (owner 2026-12-01)
     routes.append(Route("/{path:path}", fallback, methods=["GET", "HEAD", "POST"]))
     app = Starlette(routes=routes)
     app.state.proxy = proxy

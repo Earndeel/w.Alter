@@ -38,7 +38,8 @@ l'accueil note `run_outcome` et `context_source` (pack | pack_degraded | legacy_
 
 ## Tests
 
-`node --test core/engine/tests/plugins.test.mjs` (aussi par `walter-core-test`) ; composition :
+Les tests JS de ces greffons chargeaient DSH (`/opt/dsh`) : archivés le 10/12/2026 avec le retrait de DSH
+(`/root/archive/2026/retired-dsh-plugin-tests-20261210/`). Composition :
 `tests/test_composition.py::test_engine_intake_switch_hook_shadow_native_and_back` ; routes :
 `/walter/cognition/memory/tests/test_gateway_engine.py`.
 

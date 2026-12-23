@@ -157,21 +157,26 @@ class Jobs:
             except asyncio.CancelledError:
                 if self.stopping:          # the engine stops: the job stays `running` on disk, reported lost next start
                     self.tasks.pop(jid, None)
+                    self.cancels.pop(jid, None)
                     return
                 j.status = "killed"
             except Exception as e:  # noqa: BLE001
                 j.status = "failed"
                 j.result = f"{type(e).__name__}: {str(e)[:500]}"
             finally:
-                j.ended = time.time()
-                self.tasks.pop(jid, None)
-                self.cancels.pop(jid, None)
-                self._save()
-                if self.on_settled:
-                    try:
-                        self.on_settled(j)
-                    except Exception:  # noqa: BLE001
-                        pass
+                if self.stopping and j.status == "running":
+                    self.tasks.pop(jid, None)
+                    self.cancels.pop(jid, None)
+                else:
+                    j.ended = time.time()
+                    self.tasks.pop(jid, None)
+                    self.cancels.pop(jid, None)
+                    self._save()
+                    if self.on_settled:
+                        try:
+                            self.on_settled(j)
+                        except Exception:  # noqa: BLE001
+                            pass
 
         self.tasks[jid] = asyncio.get_running_loop().create_task(runner(), name=f"job:{jid}")
         return j

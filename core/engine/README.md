@@ -28,6 +28,11 @@
 
 ## Règles qui s'appliquent à ce dossier
 
+- **Montée de palier** (23/12/2026) : `walter_engine/raise_level.py` décide entre deux étapes, `Engine._raise` l'applique
+  (événement `model/raised`, réglages `[dsh.budget.raise]`). Un palier ou un modèle choisi par Monsieur n'est jamais changé.
+- **Délégation libre** (23/12/2026) : `subagent(level="L1|L2|L3", model=<spécialité>)` sert le palier demandé, au-dessus ou
+  au-dessous du parent ; sans `level`, Decision juge la mission. Les sous-agents lancés ensemble sur un même modèle attendent
+  que le premier ait mis leur début commun en cache (`Engine._sibling_cache`). Un tour arrêté n'est pas relancé par ses sous-agents.
 - **Un seul runtime** (vision § 9) : `walter_engine/`, natif depuis le 17/11. On ne construit pas de seconde boucle ;
   la délégation de `walter_run` passe par l'Engine API (`delegate`). Le moteur ne réimplémente aucun module : runs,
   bus et divulgation chez Memory, plan et fenêtre chez Context, modèles chez le Router, politique dans `core/security`.
@@ -54,3 +59,21 @@ core/engine/
 ├── contracts/           schémas JSON des contrats du moteur (lot E0, brouillons)
 └── tests/               tests des contrats (E0), puis de reprise et de non-régression
 ```
+
+## Volet Outils du Portal (2026-12-01, Monsieur)
+Trois icônes en haut à droite du Portal (Fichiers, Terminal, Navigateur) ouvrent une carte grise à droite de la
+conversation. Serveur : `walter_engine/devtools.py` (routes `/tools/*`, derrière la clôture et la connexion de la porte
+web, WebSocket compris) ; interface : `ui/tools.js` + `ui/tools.css` ; xterm.js 5.5.0 copié dans `ui/xterm*.{js,css}`.
+Fichiers = lecture + téléchargement (pas d'écriture) ; Terminal = shell de connexion root sur un PTY gardé par le moteur
+entre deux chargements de page (fermé par `exit`, le bouton +, ou un redémarrage du moteur) ; Navigateur = un onglet de
+Browse (Chromium, session `portal`) affiché par captures JPEG, clics/molette/clavier relayés. La carte est une 3e colonne
+de la grille du Portal (hors de la carte de la conversation), redimensionnable, avec un mode plein écran. Navigateur
+comme Claude Code : onglets, menu ⋯ (ouvrir dans votre navigateur, copier le lien, capture, taille de la page
+adaptée/ordinateur/tablette/téléphone via `POST /tab/viewport` de Browse, liens des réponses ouverts ici, effacer les
+données), annotation (désigner un élément, dessiner, encadrer, écrire) : « Joindre » enregistre le PNG annoté dans
+`@instance/state/core/engine/native/web/annotations/` (0600) et met son chemin, les éléments désignés et les notes dans
+la saisie, comme les pièces reçues sur Telegram. Retour arrière : `@instance/backups/changes/2026-12-01-portal-outils/`.
+
+**Fichiers d'un message (Portal, 2026-12-02).** Bouton +, collage ou glisser-déposer : chaque fichier part par morceaux
+(`POST /tools/upload`) dans `@instance/state/core/engine/native/web/uploads/` (0600) et le message nomme son chemin en tête
+(« enregistré ici : … », comme Telegram). GPT web reçoit le fichier lui-même (`split_uploads`).

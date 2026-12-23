@@ -1,0 +1,33 @@
+/* Barre rapide de l'app Mac (insérée dans le Portal en mode intégré ?pane=quick, jamais servie au navigateur).
+   Vide : rien que la saisie, en pilule. Avec une conversation : une carte, bandeau en haut, saisie en bas. */
+html.walter-quick,html.walter-quick body,html.walter-quick #app,html.walter-quick #main,html.walter-quick .stage,
+html.walter-quick #chat{background:transparent!important}
+html.walter-quick body{overflow:hidden}
+html.walter-quick #welcome,html.walter-quick .hint,html.walter-quick #route-chip,
+html.walter-quick #portal-inspector,html.walter-quick #gpt-entity,html.walter-quick #portal-steps,
+html.walter-quick #portal-step-preview,html.walter-quick #chat::after{display:none!important}
+html.walter-quick #workspace{margin:0!important;border-radius:20px!important;background:transparent!important;overflow:hidden}
+html.walter-quick.has-thread #workspace{background:var(--main-bg)!important;box-shadow:inset 0 0 0 1px rgba(255,255,255,.09)}
+html.walter-quick #composer,html.walter-quick #chat:has(#welcome:not([hidden])) #composer{position:absolute!important;
+  top:auto!important;left:1px!important;right:1px!important;bottom:1px!important;width:auto!important;max-width:none!important;
+  margin:0!important;box-shadow:none!important}
+html.walter-quick.has-thread #composer{left:10px!important;right:10px!important;bottom:10px!important}
+html.walter-quick #messages{padding:46px 24px calc(var(--composer-h,60px) + 24px)!important}
+html.walter-quick:not(.has-thread) #messages{visibility:hidden}
+html.walter-quick .msg.user .bubble{max-width:82%}
+#quick-head{display:none}
+html.walter-quick.has-thread #quick-head{display:flex;align-items:center;gap:4px;position:fixed;z-index:30;top:0;left:0;right:0;
+  height:40px;padding:0 8px 0 20px;background:linear-gradient(var(--main-bg) 72%,transparent);-webkit-app-region:drag}
+#quick-head .qh-title{flex:1;min-width:0;color:var(--muted,#9b9b9b);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#quick-head .qh-btn{-webkit-app-region:no-drag;height:28px;padding:0 10px;border:0;border-radius:8px;background:none;
+  color:var(--fg,#ececec);font:inherit;font-size:13px;cursor:pointer}
+#quick-head .qh-btn:hover{background:var(--hover,rgba(255,255,255,.08))}
+/* la saisie vide ne montre plus de barre de défilement ; à sa place, une vraie poignée pour déplacer la barre */
+html.walter-quick #input{scrollbar-width:none}
+html.walter-quick #input::-webkit-scrollbar{width:0;height:0}
+#quick-grip{display:none}
+html.walter-quick #quick-grip{display:block;flex:none;align-self:center;position:relative;width:28px;height:36px;margin:0 6px 0 -4px;
+  -webkit-app-region:drag;cursor:grab}
+html.walter-quick #quick-grip::before{content:"";position:absolute;left:10px;top:5px;width:8px;height:26px;border-radius:4px;
+  background:rgba(255,255,255,.12)}
+html.walter-quick #composer.dictating #quick-grip{display:block}

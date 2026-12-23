@@ -45,9 +45,9 @@ def _compiled(path: str, instance_root: str, stamp: int = 0) -> dict:
     p = json.loads(Path(path).read_text())
     sub = lambda g: g.replace("@instance", instance_root.rstrip("/")) if instance_root else g  # noqa: E731
     never = p["never"]
-    p["_never_paths"] = [_glob_re(sub(g)) for g in never["paths"] if instance_root or "@instance" not in g]
+    p["_never_paths"] = [(g, _glob_re(sub(g))) for g in never["paths"] if instance_root or "@instance" not in g]
     p["_path_allow"] = [_glob_re(g) for g in never.get("path_allow", [])]
-    p["_never_cmds"] = [re.compile(c) for c in never.get("commands", [])]
+    p["_never_cmds"] = [(c, re.compile(c)) for c in never.get("commands", [])]
     p["_classes"] = [(cls, [_name_re(n) for n in names]) for cls, names in p["classes"].items()]
     return p
 
@@ -82,24 +82,63 @@ def _strings(value) -> list[str]:
 TOKEN = re.compile(r"""[\s'"`;|&<>()=,]+""")
 
 
-def _candidates(text: str, home: str) -> list[str]:
+def _effective_cwd(args: dict, cwd: str | None = None) -> str:
+    if isinstance(cwd, str) and cwd.strip():
+        return cwd.strip()
+    for k in ("cwd", "workdir", "directory"):
+        v = args.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    try:
+        return os.getcwd()
+    except OSError:
+        return "/"
+
+
+def _expand_path(tok: str, home: str, cwd: str, real_cwd: str) -> list[str]:
+    out = []
+    if tok.startswith("~/"):
+        tok = home.rstrip("/") + tok[1:]
+    out.append(tok)
+    if tok.startswith("/"):
+        norm = os.path.normpath(tok)
+        if norm != tok:
+            out.append(norm)
+        real = os.path.realpath(tok)
+        if real not in out:
+            out.append(real)
+    else:
+        for base in (cwd, real_cwd) if real_cwd != cwd else (cwd,):
+            joined = os.path.normpath(os.path.join(base, tok))
+            if joined not in out:
+                out.append(joined)
+            real = os.path.realpath(joined)
+            if real not in out:
+                out.append(real)
+    return out
+
+
+def _candidates(text: str, home: str, cwd: str = "/", *, whole_path: bool = False) -> list[str]:
+    real_cwd = os.path.realpath(cwd) if cwd else "/"
+    if whole_path:
+        tok = text.strip()
+        return _expand_path(tok, home, cwd, real_cwd) if tok else []
     out = []
     for tok in TOKEN.split(text):
-        if not tok or ("/" not in tok and not tok.startswith(".")):
+        if not tok or "://" in tok:
             continue
-        if tok.startswith("~/"):
-            tok = home.rstrip("/") + tok[1:]
-        out.append(tok)
-        real = os.path.realpath(tok) if tok.startswith("/") else None
-        if real and real != tok:
-            out.append(real)
+        if tok.startswith("-") and "/" not in tok:
+            continue
+        for c in _expand_path(tok, home, cwd, real_cwd):
+            if c not in out:
+                out.append(c)
     return out
 
 
 def _protected(p: dict, path: str) -> str | None:
     if any(r.search(path) for r in p["_path_allow"]):
         return None
-    for g, r in zip(p["never"]["paths"], p["_never_paths"]):
+    for g, r in p["_never_paths"]:
         if r.search(path):
             return g
     return None
@@ -116,7 +155,8 @@ def classify(p: dict, tool: str) -> str:
     return "unknown"
 
 
-def decide(p: dict, *, tool: str, args=None, interface: str = "api", depth: int = 0, home: str = "/root") -> dict:
+def decide(p: dict, *, tool: str, args=None, interface: str = "api", depth: int = 0, home: str = "/root",
+           cwd: str | None = None) -> dict:
     args = args if isinstance(args, dict) else {}
     looking = False
     if tool == "mcp__walter__walter_call":
@@ -130,16 +170,17 @@ def decide(p: dict, *, tool: str, args=None, interface: str = "api", depth: int 
         return {**base, "decision": "deny", "rule": "never.max_depth",
                 "reason": f"délégation refusée : profondeur maximale ({p['never'].get('max_depth', 3)}) atteinte"}
     # a shell command is read whole; any other tool only by its path arguments (a note that names a file is not access)
+    eff_cwd = _effective_cwd(args, cwd)
     texts = _strings(args) if cls == "shell" else [s for k in p.get("path_keys", []) for s in _strings(args.get(k))]
     for text in texts:
-        for cand in _candidates(text, home):
+        for cand in _candidates(text, home, eff_cwd, whole_path=(cls != "shell")):
             g = _protected(p, cand)
             if g:
                 return {**base, "decision": "deny", "rule": f"never.paths:{g}",
                         "reason": "refusé : fichier de secrets ou d'accès (jamais lu ni écrit par un agent ; passer par walter-secret exec)"}
     if cls == "shell":
         for text in (s for k in p.get("shell_text_keys", []) for s in _strings(args.get(k))):
-            for raw, r in zip(p["never"]["commands"], p["_never_cmds"]):
+            for raw, r in p["_never_cmds"]:
                 if r.search(text):
                     return {**base, "decision": "deny", "rule": f"never.commands:{raw}",
                             "reason": "refusé : commande qui révèle un secret (utiliser walter-secret exec --bind, valeurs jamais dans le modèle)"}

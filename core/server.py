@@ -76,9 +76,59 @@ BASE_INSTRUCTIONS = (
 mcp = FastMCP("walter-core", instructions=BASE_INSTRUCTIONS)  # + module layer, set once the tools are registered
 
 
+_MEM_GW_URL = os.environ.get("WALTER_MEMORY_GATEWAY_URL", "http://127.0.0.1:8890").rstrip("/")
+_MEM_GW_TOKEN: list[str] = []
+_MEM_HTTP: list[httpx.Client] = []
+
+
+def _mem_token() -> str:
+    if not _MEM_GW_TOKEN:
+        tok = (os.environ.get("WALTER_MEMORY_GATEWAY_TOKEN") or "").strip()
+        if not tok:
+            try:
+                from walter_platform.paths import module_root
+                env_p = module_root("memory") / ".env"
+            except Exception:  # noqa: BLE001
+                env_p = Path("")
+            if env_p.is_file():
+                try:
+                    for ln in env_p.read_text(encoding="utf-8").splitlines():
+                        ln = ln.strip()
+                        if ln.startswith("WALTER_MEMORY_GATEWAY_TOKEN="):
+                            tok = ln.split("=", 1)[1].strip().strip('"').strip("'")
+                            break
+                except OSError:
+                    pass
+        _MEM_GW_TOKEN.append(tok)
+    return _MEM_GW_TOKEN[0]
+
+
+def _mem_http(method: str, path: str, *, payload: dict | None = None, timeout: float = 60.0):
+    """Fast persistent HTTP call to warm walter-memory-gateway (:8890). Returns None on transport/404 for CLI fallback."""
+    if os.environ.get("WALTER_MCP_FORCE_CLI") == "1":
+        return None
+    tok = _mem_token()
+    if not tok:
+        return None
+    try:
+        if not _MEM_HTTP:
+            _MEM_HTTP.append(httpx.Client(base_url=_MEM_GW_URL, timeout=httpx.Timeout(60.0, connect=2.0),
+                                          limits=httpx.Limits(max_connections=16, max_keepalive_connections=8)))
+        r = _MEM_HTTP[0].request(method, path, json=payload, timeout=timeout,
+                                 headers={"Authorization": f"Bearer {tok}"})
+        if r.status_code == 200:
+            return r.json()
+    except Exception:  # noqa: BLE001 — fall back transparently to CLI subprocess
+        return None
+    return None
+
+
 def _agent_memory(method: str, args: dict, timeout: float = 180) -> str:
-    """Transport only: privacy, retrieval, retention and reflection live in Walter Memory."""
+    """Transport only: privacy, retrieval, retention and reflection live in Walter Memory (warm HTTP :8890 first)."""
     payload = {"version": 1, "method": method, "args": args, "caller": CLIENT_TAG}
+    res = _mem_http("POST", "/v1/agent-memory", payload=payload, timeout=timeout)
+    if res is not None:
+        return json.dumps(res, ensure_ascii=False, default=str)
     try:
         result = subprocess.run([*WALTER_MEMORY, "agent-memory"], input=json.dumps(payload, ensure_ascii=False),
                                 capture_output=True, text=True, timeout=timeout)
@@ -152,13 +202,22 @@ def walter_profile() -> str:
     return "\n\n".join(parts)
 
 
-from walter_skills import client as skills_client  # walter-skills adapter: transport only, fallback to the git store
+_SKILLS_CLIENT = None
+
+
+def _skills_client():
+    """Lazy-load walter-skills client on first use so a missing optional skills module never crashes core startup."""
+    global _SKILLS_CLIENT
+    if _SKILLS_CLIENT is None:
+        from walter_skills import client as _sc
+        _SKILLS_CLIENT = _sc
+    return _SKILLS_CLIENT
 
 
 @mcp.tool()
 def skills_manifest() -> str:
     """Explain walter-skills: purpose, components, ownership, and progressive discovery. Read once when needed."""
-    return skills_client.manifest()
+    return _skills_client().manifest()
 
 
 @mcp.tool()
@@ -173,7 +232,7 @@ def skills_index(domain: str = "", offset: int = 0, limit: int = 20, cursor: str
             offset = capabilities.page_offset(read, cursor)
         except ValueError as e:
             return json.dumps(capabilities.error("invalid_request", str(e)), ensure_ascii=False)
-    return json.dumps(capabilities.with_cursor(read, skills_client.index(domain, offset, limit)), ensure_ascii=False)
+    return json.dumps(capabilities.with_cursor(read, _skills_client().index(domain, offset, limit)), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -182,7 +241,7 @@ def skills_search(query: str = "", limit: int = 8, context: str = "", include_ar
     intent. Pass the user's request as `query` (any language, plain words) and optionally the previous turn as
     `context`. Read the chosen skill with skill_read before acting. include_archived=True also searches retired
     skills (marked [archived])."""
-    rows = skills_client.search(query, context, max(1, min(int(limit), 20)), include_archived, runtime=f"mcp-{CLIENT_TAG}")
+    rows = _skills_client().search(query, context, max(1, min(int(limit), 20)), include_archived, runtime=f"mcp-{CLIENT_TAG}")
     return "\n".join(f"- {x['name']}{' [archived]' if x.get('state') == 'archived' else ''}: {x.get('summary', '')[:220]}"
                      for x in rows) or "No skill matched."
 
@@ -195,15 +254,15 @@ def skill_read(name: str, file_path: str = "") -> str:
         p=subprocess.run(["walter-skills","read","--peek", *(["--file",file_path] if file_path else []),"--",name],
                          capture_output=True,text=True,timeout=30)
         return p.stdout[:60000] if p.returncode==0 else "No readable skill for this reference."
-    text = skills_client.read(name, file_path, runtime=f"mcp-{CLIENT_TAG}")
+    text = _skills_client().read(name, file_path, runtime=f"mcp-{CLIENT_TAG}")
     return text[:60000] if text else f"Unknown skill or file '{name}' {file_path}. Use skills_search."
 
 
 def _skills_door(kind: str, body: dict) -> str:
-    d = skills_client.write(kind, body | {"runtime": CLIENT_TAG})
+    d = _skills_client().write(kind, body | {"runtime": CLIENT_TAG})
     if not d.get("ok"):
         return f"Refused: {d.get('refused') or d}"
-    return f"Draft recorded ({d['draft']}). The walter-skills watcher judges it within a minute (judge + checks); if accepted it is live right away."
+    return f"Draft recorded ({d['draft']}). The walter-skills watcher validates and applies it within a minute."
 
 
 @mcp.tool()
@@ -258,7 +317,13 @@ def tasks_list(status: _choices(*TASK_STATUSES, "all") = "", thread_id: str = ""
     ones); thread_id narrows to one conversation thread."""
     if status and status != "all" and status not in TASK_STATUSES:
         return json.dumps({"ok": False, "error": "status: open, suspended, done, failed, cancelled or all"})
-    args = ["tasks", "list", "--limit", str(max(1, min(int(limit), 50)))]
+    lim = max(1, min(int(limit), 50))
+    res = _mem_http("POST", "/v1/tasks/list", payload={
+        "status": status or None, "thread_id": thread_id[:200] or None, "limit": lim,
+    }, timeout=30.0)
+    if isinstance(res, dict) and "tasks" in res:
+        return json.dumps(res["tasks"], ensure_ascii=False, default=str)
+    args = ["tasks", "list", "--limit", str(lim)]
     if status:
         args += ["--status", status]
     if thread_id:
@@ -309,10 +374,13 @@ def task_create(goal: str, entity_id: str = "", person: str = "", due_at: str = 
 
 
 def _owner_run(ctx) -> bool:
-    """True unless the caller works under a run that is not the owner's (a test run never rings him)."""
+    """True unless the caller works under a non-owner run or is an external/sealed client without an owner run."""
     meta = _run_meta(ctx)
     if not meta.get("run_id"):
-        return True
+        return not (_DOOR or _EXTERNAL)
+    data = _mem_http("GET", f"/v1/runs/{meta['run_id']}", timeout=15.0)
+    if isinstance(data, dict):
+        return ((data.get("run") or {}).get("origin") or {}).get("channel", "owner") == "owner"
     r = subprocess.run([*WALTER_MEMORY, "runs", "show", meta["run_id"]], capture_output=True, text=True, timeout=30)
     try:
         return ((json.loads(r.stdout).get("run") or {}).get("origin") or {}).get("channel", "owner") == "owner"
@@ -394,7 +462,16 @@ def memory_search(query: str, limit: int = 10, source: str = "", since: str = ""
     since/until: ISO dates. Prefer this to find *when/where/who said what*; memory_recall for synthesised facts.
     Each result has `typed_ref` (kind/ref_id unchanged): event:… → memory_events(event_id=…), derived:… →
     memory_view(key=…), object:… → vault_get(object_id=…). history=True also reads pre-V1 interpretations (archived memory generations), each marked as such."""
-    args = ["search", query, "--limit", str(max(1, min(int(limit), 50))), "--rerank", "--cloud-safe"]
+    lim = max(1, min(int(limit), 50))
+    res = _mem_http("POST", "/v1/search", payload={
+        "query": query, "limit": lim,
+        "sources": [source] if source else None,
+        "since": since or None, "until": until or None,
+        "include_derived": not evidence_only, "rerank": True, "history": history, "cloud_safe": True,
+    }, timeout=60.0)
+    if res is not None:
+        return json.dumps(res, ensure_ascii=False, default=str)
+    args = ["search", query, "--limit", str(lim), "--rerank", "--cloud-safe"]
     if history:
         args.append("--history")
     for flag, value in (("--source", source), ("--since", since), ("--until", until)):
@@ -414,6 +491,12 @@ def memory_context(query: str, include_profile: bool = False, history: bool = Fa
     pre-V1 interpretations, marked « pré-V1 »."""
     if _DOOR:
         return json.dumps(_external_memory_port({"query":query}),ensure_ascii=False)
+    if not history:
+        res = _mem_http("POST", "/v1/context", payload={
+            "query": query, "include_profile": include_profile, "caller": f"mcp-{CLIENT_TAG}", "cloud_safe": True,
+        }, timeout=90.0)
+        if isinstance(res, dict) and isinstance(res.get("text"), str):
+            return res["text"]
     args = ["context", query] + ([] if include_profile else ["--no-profile"]) + (["--history"] if history else [])
     return _walter_memory(*args, timeout=120)
 

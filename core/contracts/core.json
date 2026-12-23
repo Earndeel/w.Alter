@@ -65,11 +65,15 @@
     "walter-engine": {
       "code_roots": [
         "engine/walter_engine",
-        "engine/plugins/python/runtime"
+        "engine/plugins/python/runtime",
+        "security/walter_security"
       ],
       "code_files": [
         "security/policy.json",
-        "config/engine.toml"
+        "config/engine.toml",
+        "server.py",
+        "walter_capabilities.py",
+        "walter_beeper.py"
       ]
     },
     "dsh-web": {
@@ -88,7 +92,17 @@
       ]
     }
   },
-  "optional": [],
+  "optional": [
+    "browse",
+    "computer",
+    "context",
+    "llm",
+    "memory",
+    "router",
+    "secrets",
+    "skills",
+    "soul"
+  ],
   "contract": {
     "schema_version": 1,
     "version": "1.1.0",

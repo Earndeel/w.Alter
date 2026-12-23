@@ -303,8 +303,9 @@ def test_every_message_of_a_long_turn_reaches_telegram_the_last_one_notified(doo
                     ("Le comparatif est dans le fichier.", False)]
 
 
-def test_voice_note_is_transcribed_echoed_silently_and_submitted(door, tmp_path, monkeypatch):
-    """Lot E7 (no longer Hermes' STT): a voice note becomes one owner turn holding its transcript."""
+def test_voice_note_is_transcribed_and_submitted_without_echo(door, tmp_path, monkeypatch):
+    """Lot E7 (no longer Hermes' STT): a voice note becomes one owner turn holding its transcript; the transcript is
+    never sent back to the owner (owner 2026-11-30)."""
     real_call = door.tg.call
     door.tg.call = lambda m, p=None, timeout=30: {"file_path": "voice/f.oga"} if m == "getFile" else real_call(m, p, timeout)
     door.tg.download = lambda fp, dest, limit=0: (dest.write_bytes(b"OggS"), dest)[1]
@@ -314,8 +315,7 @@ def test_voice_note_is_transcribed_echoed_silently_and_submitted(door, tmp_path,
     door.handle(msg("", 51, voice={"file_id": "F", "duration": 3}))
     turn = [o for o in door.engine.ops if o["op"] == "turn.submit"][-1]
     assert seen == [".oga"] and "rappelle-moi demain" in turn["message"]["text"]
-    echo = [p for m, p in door.tg.calls if m == "sendMessage"][-1]
-    assert "rappelle-moi demain" in echo["text"] and echo["disable_notification"] is True
+    assert not any("rappelle-moi demain" in p.get("text", "") for m, p in door.tg.calls if m == "sendMessage")
 
 
 def test_voice_note_that_cannot_be_transcribed_is_said_and_never_submitted(door, tmp_path, monkeypatch):

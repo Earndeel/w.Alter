@@ -664,7 +664,7 @@ def test_subagent_on_an_invented_poste_is_refused_at_once_with_the_real_ones(eng
     seen = {}
 
     async def run_child(child, prompt, cancel=None):
-        seen.update(model=child.model)
+        seen.update(model=child.model, level=child.asked_level)
         return {"status": "ok", "text": "vu", "tools": 0}
     monkeypatch.setattr(engine, "run_child", run_child)
     a = engine.create(cwd="/w", door="telegram", principal={"kind": "owner", "id": "monsieur"})
@@ -673,4 +673,116 @@ def test_subagent_on_an_invented_poste_is_refused_at_once_with_the_real_ones(eng
     res = asyncio.run(agents.subagent({"description": "x", "prompt": "y", "model": "orchestrator"}, ex))
     assert res.is_error and "coding, general, writing" in res.content and not seen
     res = asyncio.run(agents.subagent({"description": "x", "prompt": "y", "model": "general/L2"}, ex))
-    assert not res.is_error and seen["model"] == "general/L2"
+    assert not res.is_error and seen["model"] is None and seen["level"] == "L2"    # the same tier, named by `level` (lot 5)
+
+
+def test_split_uploads_keeps_only_files_of_the_uploads_folder(tmp_path):
+    from walter_engine.engine import split_uploads
+    root = tmp_path / "uploads"
+    ann = tmp_path / "annotations"
+    (root / "a").mkdir(parents=True)
+    ann.mkdir(parents=True)
+    f = root / "a" / "photo.png"
+    f.write_bytes(b"x")
+    shot = ann / "20261206-100000-abc123.png"
+    shot.write_bytes(b"y")
+    line = "[Fichier joint par Monsieur dans le Portal, enregistré ici : %s]\n"
+    ann_line = "[Capture annotée du navigateur du Portal (page https://example.com), enregistrée ici : %s]\n"
+    assert split_uploads(line % f + "\nBonjour", root) == ("Bonjour", [f])
+    assert split_uploads(ann_line % shot + "\nRegarde", (root, ann)) == ("Regarde", [shot])
+    outside = line % "/etc/passwd" + "\nBonjour"
+    assert split_uploads(outside, (root, ann)) == (outside, [])
+    assert split_uploads("  tel quel \n", root) == ("  tel quel \n", [])
+
+
+def test_upload_pieces(tmp_path):
+    import os
+    import pytest
+    from walter_engine import devtools
+    assert devtools.upload_name("../../é [1] x.PDF") == "é_1_x.PDF"
+    assert "/" not in devtools.upload_name("..\\..\\a/b") and devtools.upload_name("...") == "fichier"
+    fd, part, final = devtools.upload_open(tmp_path, "0" * 16, "a.txt", 0, 4)
+    os.write(fd, b"abc"); os.close(fd)
+    fd, _, _ = devtools.upload_open(tmp_path, "0" * 16, "a.txt", 2, 4)      # a resent piece overwrites itself
+    os.write(fd, b"cd"); os.close(fd)
+    assert part.read_bytes() == b"abcd" and final.parent == part.parent
+    with pytest.raises(ValueError):
+        devtools.upload_open(tmp_path, "0" * 16, "a.txt", 9, 20)
+    with pytest.raises(ValueError):
+        devtools.upload_open(tmp_path, "../x", "a.txt", 0, 4)
+
+
+# ── Portal dictation (owner 2026-12-12) ───────────────────────────────────────────────────────────────────────────
+def test_portal_dictation_maps_browser_audio_and_transcribes_through_the_stt_poste(tmp_path):
+    import httpx
+    from walter_engine import server
+    assert server.stt_format("audio/webm;codecs=opus") == "webm" and server.stt_format("audio/mp4") == "m4a"
+    assert server.stt_format("video/webm") is None and server.stt_format("") is None
+    env = tmp_path / "llm.env"
+    env.write_text("WALTER_LLM_TOKEN=tok\n")
+    seen = {}
+
+    def answer(req):
+        seen["auth"], seen["body"] = req.headers["authorization"], json.loads(req.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": seen.pop("reply")}}]})
+    s = _settings(tmp_path, llm_env_file=env)
+    http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    seen["reply"] = " Bonjour Walter. "
+    assert asyncio.run(server.transcribe(http, s, b"abc", "webm")) == "Bonjour Walter."
+    assert seen["auth"] == "Bearer tok" and seen["body"]["model"] == "stt"
+    assert seen["body"]["messages"][0]["content"][0]["input_audio"] == {"data": "YWJj", "format": "webm"}
+    seen["reply"] = "[silence]"
+    assert asyncio.run(server.transcribe(http, s, b"abc", "webm")) == ""
+
+
+# ── the work a call serves (Router lot 1, 2026-12-22) ──
+def test_a_sub_agent_s_calls_name_the_owner_s_turn_and_the_end_of_turn_says_what_happened(engine, monkeypatch):
+    import asyncio
+    a = engine.create(cwd="/w", door="web", principal={"kind": "owner", "id": "monsieur"})
+    a.run_id = a.work = "run-owner"
+    a.plan = {"model_level": "L2", "channel": "owner", "tier_by": "decision"}
+    child = engine.spawn_child(a, description="vérifier", model=None, effort=None)
+    grand = engine.spawn_child(child, description="détail", model=None, effort=None)
+    monkeypatch.setattr(engine, "submit", lambda ag, *x, future=None, **k: future.set_result({"status": "ok", "text": "fait"}))
+
+    async def nothing(*x, **k):
+        return {}
+    monkeypatch.setattr(engine, "state_event", nothing)
+    sent = []
+
+    async def emit(type_, subject, payload, dedupe_key=None):
+        sent.append(payload)
+    monkeypatch.setattr(engine.doors, "emit", emit)
+    monkeypatch.setattr(engine.doors, "run_end", nothing)
+
+    async def go():
+        await engine.run_child(child, "mission")
+        await engine.run_child(grand, "mission")
+        a.amends = {"corrects": "run-before"}
+        await engine._end_run(a, 1, "ok", {"steps": 3, "tool_calls": 5, "tool_errors": 1}, None)
+        child.run_id = "run-child"
+        await engine._end_run(child, 1, "error", {"steps": 1, "tool_calls": 0, "tool_errors": 0}, {"kind": "http", "message": "x"})
+    asyncio.run(go())
+    assert child.work == grand.work == "run-owner"
+    mine, its = sent
+    assert {k: mine[k] for k in ("run_id", "root_run_id", "depth", "level_first", "subagents", "steps", "tool_errors", "corrects",
+                                 "channel", "outcome")} == {
+        "run_id": "run-owner", "root_run_id": "run-owner", "depth": 0, "level_first": "L2", "subagents": 1, "steps": 3,
+        "tool_errors": 1, "corrects": "run-before", "channel": "owner", "outcome": "ok"}
+    assert (its["run_id"], its["root_run_id"], its["depth"], its["why"]) == ("run-child", "run-owner", 1, "http")
+    assert "message" not in its                                     # counts only: the error's words stay in the run
+
+
+def test_the_gateway_is_told_the_work_only_for_a_sub_agent(tmp_path):
+    import asyncio
+    from walter_engine.llm import Client
+    seen = []
+    llm = Client.__new__(Client)
+    llm.token = lambda: "t"
+
+    async def stream(body, headers, *x):
+        seen.append(headers.get("X-Walter-Root-Run-Id"))
+    llm._stream = stream
+    for root in ("owner", "mine", None):
+        asyncio.run(llm.chat(messages=[], tools=None, model="auto", run_id="mine", root_run_id=root))
+    assert seen == ["owner", None, None]

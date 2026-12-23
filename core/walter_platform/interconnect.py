@@ -10,11 +10,97 @@ Static and read-only: files are scanned as text, nothing is imported or executed
 """
 from __future__ import annotations
 
+import ast
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
 
 from . import paths
+
+# Map top-level Python package names to their owning module IDs in the catalog.
+PACKAGE_OWNERS = {
+    "walter_platform": "core",
+    "walter_engine": "core",
+    "walter_security": "core",
+    "walter_beeper": "core",
+    "walter_capabilities": "core",
+    "walter_secrets": "secrets",
+    "walter_memory": "memory",
+    "walter_context": "context",
+    "walter_router": "router",
+    "walter_browse": "browse",
+    "walter_computer": "computer",
+    "walter_skills": "skills",
+    "walter_backup": "ops",
+    "walter_ops": "ops",
+    "walter_devboard": "ops",
+    "walter_lab": "lab",
+}
+
+
+def scan_imports(*, catalog=None, filesystem='/'):
+    """AST scan of non-test Python files: detects cross-module `walter_*` imports that are undeclared in contracts
+    or reach directly into private internal submodules (e.g. `walter_memory.db`)."""
+    homes = _homes(catalog, filesystem)
+    declared: dict[str, set[str]] = {}
+    for name, (root, _) in homes.items():
+        real = Path(filesystem) / root.lstrip('/')
+        cdir = real / 'contracts'
+        deps: set[str] = set()
+        if cdir.is_dir():
+            for cf in cdir.glob('*.json'):
+                try:
+                    data = json.loads(cf.read_text(errors='replace'))
+                except (OSError, ValueError):
+                    continue
+                if data.get('id') == name or name in (data.get('modules') or ()):
+                    deps.update(data.get('requires') or ())
+                    deps.update(data.get('optional') or ())
+        declared[name] = deps
+    findings, scanned = [], set()
+    for name, (root, _) in sorted(homes.items()):
+        if root in scanned:
+            continue
+        scanned.add(root)
+        own = {n for n, (r, _) in homes.items() if r == root}
+        own_deps = set().union(*(declared.get(n, set()) for n in own)) | own
+        real = Path(filesystem) / root.lstrip('/')
+        if not real.is_dir():
+            continue
+        nested = [Path(filesystem) / r.lstrip('/') for r, _ in homes.values() if r != root and r.startswith(root + '/')]
+        for f in _files(real, nested):
+            if f.suffix != '.py':
+                continue
+            try:
+                tree = ast.parse(f.read_text(errors='replace'))
+            except (OSError, SyntaxError):
+                continue
+            rel = str(PurePosixPath(root) / f.relative_to(real))
+            for node in ast.walk(tree):
+                mods: list[tuple[str, int]] = []
+                if isinstance(node, ast.Import):
+                    mods = [(a.name, node.lineno) for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                    mods = [(node.module, node.lineno)]
+                for mod_name, lineno in mods:
+                    top = mod_name.split('.')[0]
+                    target = PACKAGE_OWNERS.get(top)
+                    if not target or target in own or homes.get(target, ('',))[0] == root:
+                        continue
+                    internal_db = mod_name.endswith('.db') or '.db.' in mod_name
+                    undeclared = target not in own_deps
+                    if undeclared or internal_db:
+                        findings.append({
+                            'from': '+'.join(sorted(own)),
+                            'to': target,
+                            'module': mod_name,
+                            'file': rel,
+                            'line': lineno,
+                            'kind': 'internal_db_import' if internal_db else 'undeclared_import',
+                        })
+    return {'ok': not findings, 'count': len(findings), 'findings': findings,
+            'pairs': sorted({f"{x['from']} -> {x['to']} ({x['kind']})" for x in findings})}
 
 SKIP_DIRS = {'venv', '.venv', 'node_modules', '.git', '__pycache__', '.worktrees', '.pytest_cache', '.cache',
              'tests', 'test', 'bench', 'docs', 'reports', 'evidence', 'fixtures', 'state', 'cache', 'models',

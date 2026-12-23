@@ -23,11 +23,12 @@ import json
 import os
 import re
 import secrets
+import contextlib
 import time
 import uuid
 from pathlib import Path
 
-from . import config, identity
+from . import config, identity, journal
 
 DOORS = ["web", "telegram", "api", "mcp", "command", "schedule", "webhook", "lab"]
 SESSION_ID = re.compile(r"^(web|telegram|api|mcp|command|schedule|webhook|lab)/[A-Za-z0-9._:@/-]{1,200}$")
@@ -38,7 +39,8 @@ PRESET_OF = {"web": "web-owner", "telegram": "telegram-owner", "api": "api", "co
              "schedule": "api", "webhook": "api", "lab": "api"}
 KEY_PREFIXES = ("dsh/vm/", "walter/vm/")
 VIAS = ("voice",)                       # a medium an owner message came through inside its door (a call, 2026-11-29)
-ROUTES = ("gpt-web",)                   # a message relayed as is to another service instead of Walter (GPT web, 2026-11-29)
+RELAYS = ("gpt-web", "dot")            # a message relayed as is to another service instead of Walter (GPT web 2026-11-29, Dot 2026-12-14)
+ROUTES = (*RELAYS, "opus")             # opus (2026-12-16): Walter answers, on the model the owner picked (engine.OWNER_PICKS)
 
 
 def reply_ref(msg: dict) -> dict | None:
@@ -183,16 +185,24 @@ def to_client_event(ev: dict, *, rich: bool = False, progress: bool = False) -> 
                 **({"recorded": True, "via": d.get("via")} if d.get("trigger") == "record" else {})}
     if t == "turn/end":
         return {**base, "type": "turn.ended", "turn": d.get("turn"), "status": turn_status(d.get("reason")),
-                "reason": reason_of(d.get("reason")), **({"recorded": True} if d.get("recorded") else {})}
+                "reason": reason_of(d.get("reason")), **({"recorded": True} if d.get("recorded") else {}),
+                # under the reply on hover (owner 2026-12-10): tier used, model, effort, duration
+                **({k: d[k] for k in ("level", "tier_by", "model", "effort") if d.get(k)} if rich else {}),
+                **({"ms": d["ms"]} if rich and d.get("ms") else {})}
+    if t == "turn/superseded":
+        return {**base, "type": "turn.superseded", "turn": d.get("turn")} if rich else None
     if t == "user/message":
         src = d.get("source") or {}
         if src.get("kind") != "user":
-            if rich and src.get("kind") in ("tool-jobs", "subagent-settled", "engine-restart", "walter-budget", "gpt-web-error"):
+            if rich and src.get("kind") in ("tool-jobs", "subagent-settled", "engine-restart", "gpt-web-error", "dot-error"):
                 return {**base, "type": "notice", "text": (d.get("text") or "")[:600]}
             return None
+        if src.get("via") == "dot-app" and (d.get("text") or "").strip() == "Summarizing your call…":
+            return None                      # ChatGPT's waiting text, copied as his words before 18/12 (dot.call_text)
         return {**base, "type": "message.user", "request_id": src.get("rpcId"), "text": d.get("text") or "",
                 **({"source": "steer"} if rich and src.get("steer") else {}),
                 **({"route": src["route"]} if rich and src.get("route") else {}),
+                **({"reply": d["reply"]} if rich and d.get("reply") else {}),     # Dot: the message it answers (16/12)
                 **({"via": src["via"]} if src.get("via") else {})}
     if t == "assistant/message":
         text = d.get("text") or ""
@@ -203,6 +213,9 @@ def to_client_event(ev: dict, *, rich: bool = False, progress: bool = False) -> 
                 **({"model": d.get("model")} if rich and d.get("model") else {}),
                 **({"reasoning": reasoning} if reasoning else {}),
                 **({"via": d["via"]} if d.get("via") else {}),
+                **({"choices": d["choices"]} if rich and d.get("choices") else {}),   # Dot's numbered choices (16/12)
+                **({"dot_id": d["dot_id"]} if rich and d.get("dot_id") else {}),
+                **({"reply": d["reply"]} if rich and d.get("reply") else {}),
                 **({"rich_url": d["rich"]} if rich and d.get("rich") else {})}
     if t == "tool/call":
         if d.get("nested") and not rich:
@@ -323,6 +336,7 @@ class EngineApi:
         self.accepted: dict[str, float] = {}
         self.listeners: set = set()          # callables(engine_session_id, event) for SSE approval notices
         engine.binder = self._bind
+        engine.level_pinner = self._pin_level
         engine.approval_listeners.add(lambda sid, ev: self._emit(sid, ev))
 
     # ── the doors' word on a session ──
@@ -337,6 +351,16 @@ class EngineApi:
             "parent_run_id": parent.get("run_id"), "model": row.get("model"), "level": row.get("level"),
             "interface": row.get("door"), "engine_session": row["session_id"],
             "delegation_depth": (int(parent.get("depth") or 0) + 1) if row.get("unattended") and parent else 0})
+
+    def _pin_level(self, agent, level: str | None) -> None:
+        """A tier the owner asked for in his own words (the decision read it, 2026-12-10): kept on the binding like
+        the one session.open or the Portal's « Décisions » zone sets, so it holds for the next turns and restarts."""
+        row = self.bindings.by_kernel(agent.sid)
+        if row is None:
+            agent.meta["level"] = level
+            return
+        row = self._set({**row, "level": level} if level else {k: v for k, v in row.items() if k != "level"})
+        self.journal("session.level", {"session_id": row["session_id"], "level": level, "by": "decision"})
 
     def _set(self, row: dict) -> dict:
         row = self.bindings.set(row)
@@ -375,7 +399,8 @@ class EngineApi:
         key = a.key if a is not None else self._key_of(row["kernel"])
         out = {"session_id": row["session_id"], "interface": row.get("interface"), "door": row.get("door"),
                "mode": row.get("mode"), "principal": row.get("principal"), "walter_session": key,
-               "created_at": row.get("created_at"), **({"level": row["level"]} if row.get("level") else {})}
+               "created_at": row.get("created_at"), **({"level": row["level"]} if row.get("level") else {}),
+               **({"pinned": True} if row.get("pinned") else {})}
         if title:
             a = a or self.e.load(row["kernel"])
             out["title"] = (a.session.title() if a else None) or ""
@@ -400,9 +425,12 @@ class EngineApi:
             return await self.open(body)
         if op == "session.list":
             rows = self.bindings.list(body.get("interface"), body.get("account"))
+            if web:   # a conversation « supprimée » from the Portal is archived, never erased (owner 2026-12-01)
+                rows = [r for r in rows if not r.get("archived")]
             views = [self.view(r, title=web) for r in rows]
             if web:
                 views.sort(key=lambda v: v.get("created_at") or "", reverse=True)
+                views.sort(key=lambda v: not v.get("pinned"))          # pinned first, each group newest first
             return {"sessions": views}
         if op == "turn.submit":
             return await self.submit(body, "queue", keyed=True)
@@ -412,6 +440,8 @@ class EngineApi:
             return await self.submit(body, "steer")
         if op == "turn.result":
             return await self.result(body)
+        if op == "turn.regenerate":
+            return await self.regenerate(body)
         if op == "turn.record":
             return self.record(body)
         if op == "turn.cancel":
@@ -420,13 +450,47 @@ class EngineApi:
             return {"approvals": [p["view"] for p in self.e.approvals.values()
                                   if not body.get("session_id") or p["view"]["session_id"] == body["session_id"]]}
         if op == "approval.answer":
+            if str(body.get("request_id") or "").startswith("dot:"):
+                return await self.dot_answer(body)
             return self.answer(body)
+        if op == "dot.session":
+            return self.dot_session(body)
+        if op == "dot.status":                 # the Dot tab's badge (owner 2026-12-16)
+            return {**self.dot_session(body), **self.e.dot.status()}
+        if op == "dot.seen":
+            self.e.dot.seen_now()
+            return {"ok": True}
+        if op == "dot.older":
+            return await self.dot_older(body)
+        if op == "dot.rebuild":                # a new, complete Dot tab (owner 2026-12-16); the old copy keeps its place
+            return await self.dot_rebuild(body)
+        if op == "dot.choices":                # choices of recent Dot messages copied before 16/12 (read from the room)
+            out = await self.e.dot.recent_choices()
+            if not out.get("ok"):
+                raise ApiError(502, "dot_unreachable", str(out.get("error") or "")[:200])
+            return {"choices": out["choices"]}
         if op == "delegate":
             return await self.delegate(body)
         if op == "session.history":
             return self.history(body)
         if op == "session.rename":
             return self.rename(body)
+        if op == "session.pin":
+            return self.pin(body)
+        if op == "session.delete":
+            return self.archive(body)
+        if op == "session.fork":
+            return self.fork(body)
+        if op == "session.context":
+            return self.context(body)
+        if op == "session.tasks":
+            return self.tasks(body)
+        if op == "session.decisions":
+            return self.decisions(body)
+        if op == "session.level":
+            return self.level(body)
+        if op == "gpt.entity":
+            return await self.entity(body)
         raise ApiError(400, "unknown_op")
 
     def health(self) -> dict:
@@ -514,7 +578,8 @@ class EngineApi:
                 raise ApiError(400, "invalid_route", "route: " + "|".join(ROUTES))
             if (row.get("principal") or {}).get("kind") not in ("owner", "test"):
                 raise ApiError(403, "owner_only")
-            mode = "queue"                     # a relayed message never steers a running turn
+            if route in RELAYS:
+                mode = "queue"                 # a relayed message never steers a running turn
         ref = reply_ref(msg)                   # validated before the key is marked as accepted
         a = self.agent(row)
         now = time.time()
@@ -537,6 +602,41 @@ class EngineApi:
         if not wait:
             return out
         return {**out, "result": await self.watch(a, request_id, min(int(wait or 0), MAX_WAIT_MS))}
+
+    async def regenerate(self, body: dict) -> dict:
+        """« Régénérer » under the last reply (owner 2026-12-10): the last turn is marked superseded (it leaves the
+        model's history and the thread; the journal keeps it) and his words of that turn are asked again as a new
+        turn. Only the last turn, only when idle, only a turn of his own words answered by Walter (a GPT web reply
+        lives in ChatGPT's own conversation: re-asking there would duplicate it)."""
+        row = self.row(body.get("session_id"))
+        if (row.get("principal") or {}).get("kind") not in ("owner", "test"):
+            raise ApiError(403, "owner_only")
+        a = self.agent(row)
+        if a.session.open_turn():               # the task may linger a moment after turn/end (its wrap-up): only an
+            raise ApiError(409, "busy", "attendez la fin de la réponse en cours")   # open turn refuses
+        events = list(a.session.events)
+        end = next((e for e in reversed(events) if e["type"] == "turn/end"), None)
+        if end is None or any(e["type"] == "turn/superseded" and e["seq"] > end["seq"] for e in events):
+            raise ApiError(409, "nothing_to_regenerate", "aucune réponse à régénérer")
+        turn = end["data"].get("turn")
+        if body.get("turn") is not None and body["turn"] != turn:
+            raise ApiError(409, "not_last", "seule la dernière réponse peut être régénérée")
+        if end["data"].get("recorded"):
+            raise ApiError(409, "recorded", "un échange enregistré (appel) ne se régénère pas")
+        words = [e["data"] for e in events if e["type"] == "user/message" and e["data"].get("turn") == turn
+                 and (e["data"].get("source") or {}).get("kind") == "user" and (e["data"].get("text") or "").strip()]
+        if not words:
+            raise ApiError(409, "nothing_to_regenerate", "cette réponse ne suit pas un message de Monsieur")
+        routes = {(w.get("source") or {}).get("route") for w in words}
+        if routes & set(RELAYS):
+            raise ApiError(409, "gpt_web", "une réponse GPT web se régénère dans ChatGPT")
+        a.session.append("turn/superseded", {"turn": turn, "by": "owner"}, sync=True)
+        request_id = str(body.get("idempotency_key") or uuid.uuid4())
+        picked = next(iter(routes)) if len(routes) == 1 and None not in routes else None   # asked again on his pick
+        src = {"kind": "user", "regenerated": turn, **({"route": picked} if picked else {})}
+        self.e.submit(a, "\n\n".join(w["text"] for w in words), request_id=request_id, mode="queue", source=src)
+        self.journal("turn.regenerate", {"session_id": row["session_id"], "turn": turn})
+        return {"accepted": True, "session_id": row["session_id"], "request_id": request_id, "superseded": turn}
 
     def record(self, body: dict) -> dict:
         """Exchanges already spoken through the door (a call): journaled in the session as a recorded turn, no model
@@ -633,6 +733,13 @@ class EngineApi:
         self.e.answer(rid, decision)
         return {"accepted": True, "request_id": rid, "outcome": decision}
 
+    def _parent_agent(self, key):
+        """The conversation a delegation comes from (its Walter key, walter/vm/<id>), or None."""
+        key = str(key or "")
+        if not key.startswith(config.KEY_PREFIX):
+            return None
+        return self.e.load(key[len(config.KEY_PREFIX):])
+
     async def delegate(self, body: dict) -> dict:
         d, caller = body.get("delegation"), body.get("caller") or "mcp"
         if not isinstance(d, dict) or d.get("version") != 1 or not isinstance(d.get("goal"), str) or not d["goal"].strip():
@@ -666,10 +773,19 @@ class EngineApi:
         if level is not None and level not in ("L1", "L2", "L3"):
             raise ApiError(400, "invalid_level", "level L1, L2 or L3")
         machine = {"kind": "machine", "id": caller}
-        # choosing the level is the owner's (session.open); a delegation may pin it only for a machine caller the
-        # policy declares (`machine_interfaces`: the module guardians, 2026-11-20)
-        if level and not self.e.policy.machine_interface(self.e.policy._load(), "mcp", machine):
-            raise ApiError(403, "owner_only", "level is pinned only for a declared machine caller")
+        # choosing the level is the owner's (session.open); a delegation may pin it for a machine caller the policy
+        # declares (`machine_interfaces`: the module guardians, 2026-11-20), or when it is launched from one of his
+        # conversations (2026-12-10: a review asked in L3 from his Portal conversation ran on L1 — the level was
+        # dropped). Without a level, the job takes the level pinned on the conversation it comes from.
+        up = self._parent_agent(parent.get("session_id"))
+        root = up.root() if up else None
+        pinned = (root.meta.get("level") if root else None) or None
+        from_owner = bool(root) and (root.principal or {}).get("kind") in ("owner", "test")
+        if level is None and pinned in ("L1", "L2", "L3"):
+            level = pinned
+        elif level and not (from_owner or level == pinned
+                            or self.e.policy.machine_interface(self.e.policy._load(), "mcp", machine)):
+            raise ApiError(403, "owner_only", "level is pinned only for a declared machine caller or from the owner's conversation")
         conversation = "task-" + hashlib.sha256(key.encode()).hexdigest()[:24]
         opened = await self.open({"interface": "mcp", "conversation": conversation, "principal": machine,
                                   "mode": "interactive"})
@@ -682,8 +798,10 @@ class EngineApi:
                                         "task_id": parent.get("task_id"), "depth": depth},
                              "goal_sha": hashlib.sha256(d["goal"].encode()).hexdigest()[:16], **({"model": model} if model else {})})
         a = self.agent(row)
-        if not opened["resumed"] and not model and d.get("task") and d["task"] != "auto" and d["task"] in self.s.models:
-            self.e.set_model(a, d["task"])
+        if not opened["resumed"] and not model and d.get("task") and d["task"] != "auto":
+            # any poste the gateway serves (22/12/2026: a fixed list of four refused medical, legal, frontend… in silence)
+            if d["task"] in self.s.models or d["task"] in (await self.e.llm.postes() or ()):
+                self.e.set_model(a, d["task"])
         budget_ms = max(60, min(int(d.get("budget_seconds") or 900), 3600)) * 1000
         # told to conclude (tools removed) early enough to write the answer before the cancel below (2026-11-20)
         a.conclude_ms = max(budget_ms * 0.5, budget_ms - max(90_000, budget_ms * 0.2))
@@ -704,9 +822,12 @@ class EngineApi:
     def history(self, body: dict) -> dict:
         row = self.row(body.get("session_id"))
         a = self.agent(row)
+        self.e.dot.watch(a)                    # the Dot conversation opened: its room is followed again (dot.py)
         limit = max(1, min(int(body.get("limit") or 200), 1000))
         before = body.get("before_seq")
-        raw = [e for e in a.session.events if before is None or e["seq"] < int(before)]
+        gone = journal.superseded(a.session.events)    # regenerated turns leave the thread (owner 2026-12-10)
+        raw = [e for e in a.session.events if (before is None or e["seq"] < int(before))
+               and not (gone and any(lo <= e["seq"] <= hi for lo, hi in gone))]
         out, first = [], None
         for e in reversed(raw):
             ce = to_client_event(e, rich=True)
@@ -722,6 +843,71 @@ class EngineApi:
         return {"events": out, "first_seq": first or 0, "last_seq": a.session.seq, "busy": a.busy,
                 "title": a.session.title() or ""}
 
+    def dot_session(self, body: dict) -> dict:
+        """Dot (owner 2026-12-14): the Portal conversation that mirrors his Dot room, if there is one yet."""
+        sid = self.e.dot.session_id()
+        row = next((r for r in self.bindings.rows.values() if r.get("kernel") == sid), None) if sid else None
+        if row is None or row.get("archived") or row.get("interface") != body.get("interface", row.get("interface")):
+            return {"session_id": None}
+        return {"session_id": row["session_id"]}
+
+    async def dot_rebuild(self, body: dict) -> dict:
+        principal = {"kind": "owner", "id": "owner"}
+        old = self.dot_session({})
+        opened = await self.open({"interface": "web", "principal": principal,
+                                  "conversation": "dot-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime())})
+        row = self.row(opened["session_id"])
+        a = self.agent(row)
+        self.e.dot.rebind(a)
+        a.session.append("session/title", {"title": "Dot", "by": "owner"})
+        if old.get("session_id"):
+            with contextlib.suppress(ApiError):
+                self.rename({"session_id": old["session_id"], "title": str(body.get("old_title") or "Dot — ancienne copie")})
+        return {"session_id": opened["session_id"], "previous": old.get("session_id")}
+
+    async def dot_older(self, body: dict) -> dict:
+        """The room before the Dot conversation, one page at a time (owner 2026-12-16, « tout l'historique »)."""
+        row = self.row(body.get("session_id"))
+        a = self.agent(row)
+        if a.sid != self.e.dot.session_id():
+            raise ApiError(400, "not_the_dot_conversation")
+        cursor = body.get("cursor")
+        out = await self.e.dot.older(a, cursor[:300] if isinstance(cursor, str) and cursor else None)
+        if not out.get("ok"):
+            raise ApiError(502, "dot_unreachable", str(out.get("error") or "")[:200])
+        return {"events": out["events"], "cursor": out["cursor"]}
+
+    async def dot_answer(self, body: dict) -> dict:
+        """One of Dot's approvals, answered from the Portal's card: done in the Dot page itself (dot.py)."""
+        rid, decision, principal = body.get("request_id"), body.get("decision"), body.get("principal")
+        p = self.e.approvals.get(rid)
+        if not p:
+            raise ApiError(404, "unknown_request", "already answered, withdrawn or expired")
+        if decision not in ("allow_once", "allow_session", "always_allow", "deny"):
+            raise ApiError(400, "invalid_decision")
+        try:
+            who = identity.resolve(principal)
+        except identity.IdentityError:
+            raise ApiError(403, "not_the_owner") from None
+        if not identity.acts_as_owner(who, p["principal"]) or who.get("id") != (p["principal"] or {}).get("id"):
+            raise ApiError(403, "not_the_owner")
+        out = await self.e.dot.answer(rid, decision)
+        if not out.get("accepted"):
+            raise ApiError(502, "dot_unreachable", str(out.get("error") or "")[:200])
+        return out
+
+    async def entity(self, body: dict) -> dict:
+        """GPT web: ChatGPT's side panel for an underlined element of this conversation's replies (2026-11-30)."""
+        row = self.row(body.get("session_id"))
+        name = " ".join(str(body.get("name") or "").split())
+        if not name or len(name) > 300:
+            raise ApiError(400, "invalid_name")
+        opt = lambda k: (str(body[k])[:80] if isinstance(body.get(k), str) and body[k] else None)  # noqa: E731
+        extra = body.get("extra") if isinstance(body.get("extra"), dict) else None
+        a = self.agent(row)
+        return await self.e.web_entity(a, name, opt("category"), opt("message_id"),
+                                       {str(k)[:40]: str(v)[:200] for k, v in list(extra.items())[:4]} if extra else None)
+
     def rename(self, body: dict) -> dict:
         row = self.row(body.get("session_id"))
         title = " ".join(str(body.get("title") or "").split())[:120]
@@ -730,6 +916,246 @@ class EngineApi:
         a = self.agent(row)
         a.session.append("session/title", {"title": title, "by": "owner"})
         return {"ok": True, "session_id": row["session_id"], "title": title}
+
+    # ── Portal session menu (owner 2026-12-01): pin, delete (= archive), fork ──
+    def pin(self, body: dict) -> dict:
+        row = self.row(body.get("session_id"))
+        on = bool(body.get("pinned"))
+        row = self._set({**row, "pinned": True} if on else {k: v for k, v in row.items() if k != "pinned"})
+        return {"ok": True, "session_id": row["session_id"], "pinned": on}
+
+    def archive(self, body: dict) -> dict:
+        """« Supprimer » in the Portal: the conversation leaves the list; its journal and binding are kept (quarantine,
+        not deletion — undo = remove `archived` from the row in bindings.json)."""
+        row = self.row(body.get("session_id"))
+        row = self._set({**row, "archived": True, "archived_at": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())})
+        self.journal("session.archive", {"session_id": row["session_id"], "kernel": row["kernel"]})
+        return {"ok": True, "session_id": row["session_id"], "archived": True}
+
+    def fork(self, body: dict) -> dict:
+        """A new conversation that starts from this one's history (finished turns only). The copied events sit under
+        `seq_base`, so Memory and walter_logs do not ingest them twice; only what follows the fork is new."""
+        row = self.row(body.get("session_id"))
+        src = self.agent(row)
+        if src.session.open_turn() and body.get("until_turn") is None:   # from an earlier reply: allowed meanwhile
+            raise ApiError(409, "busy", "attendez la fin de la réponse en cours pour bifurquer")
+        with src.session.lock:
+            events = json.loads(json.dumps(src.session.events, ensure_ascii=False))
+            last = src.session.seq
+        open_ = src.session.open_turn()
+        if open_:                                 # a turn cut by a crash: the fork starts before it
+            events = [e for e in events if e["seq"] < open_["seq"]]
+        until = body.get("until_turn")
+        if until is not None:                     # Fork under a reply (owner 2026-12-10): up to that reply's turn
+            end = next((e["seq"] for e in events if e["type"] == "turn/end" and e["data"].get("turn") == until), None)
+            if end is None:
+                raise ApiError(404, "unknown_turn", f"no finished turn {until} in this conversation")
+            events = [e for e in events if e["seq"] <= end]
+        account = row["session_id"].split("/")[1]
+        sid = session_id_of(row["interface"], account, f"f-{time.strftime('%Y%m%d', time.gmtime())}-{secrets.token_hex(4)}")
+        kernel = journal.new_id()
+        principal = principal_of(row)
+        h = src.session.header
+        self.e.store.create(cwd=h.get("cwd") or str(self.s.workspace), door=row.get("door"), origin=principal.get("kind", "owner"),
+                            sid=kernel, events=events, seq_base=last,
+                            extra={"walter_key": config.KEY_PREFIX + kernel, "principal": principal,
+                                   "interface": row["interface"], "engine_session": sid, "forked_from": row["kernel"]})
+        new = self._set({"session_id": sid, "kernel": kernel, "interface": row["interface"], "door": row.get("door"),
+                         "mode": row.get("mode") or "interactive", "principal": principal,
+                         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                         "forked_from": row["session_id"], **({"level": row["level"]} if row.get("level") else {})})
+        a = self.agent(new)
+        title = " ".join(str(body.get("title") or "").split())[:120] or f"{src.session.title() or 'Conversation'} (copie)"
+        a.session.append("session/title", {"title": title, "by": "owner"})
+        self.journal("session.fork", {"session_id": sid, "from": row["session_id"], "events": len(events)})
+        return {**self.view(new, title=True), "forked_from": row["session_id"]}
+
+    # ── Portal side panel (owner 2026-12-01): « Contexte » and « Sous-tâches », read-only ──
+    def context(self, body: dict) -> dict:
+        """What the next model call of this conversation would carry, as Claude Code's /context shows it: an estimate
+        per part (the engine's own char→token ratio, calibrated on the provider's usage) and the last measured call."""
+        from .engine import OUTPUT_RESERVE
+        row = self.row(body.get("session_id"))
+        a = self.agent(row)
+        tok = self.e._tokens
+
+        def size(m: dict) -> int:
+            c = m.get("content")
+            if isinstance(c, list):      # images count as a flat 1 500 tokens, never their base64 text
+                n = sum(tok(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+                n += 1500 * sum(1 for p in c if isinstance(p, dict) and p.get("type") == "image_url")
+            else:
+                n = tok(c or "")
+            return n + (tok(json.dumps(m["tool_calls"], ensure_ascii=False)) if m.get("tool_calls") else 0) + 4
+
+        msgs = self.e._messages(a)
+        parts = {"system": 0, "tools": 0, "user": 0, "assistant": 0, "tool": 0}
+        for m in msgs:
+            parts[m["role"] if m.get("role") in parts else "user"] += size(m)
+        try:
+            parts["tools"] = tok(json.dumps(self.e._tool_schemas(a), ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            pass
+        sys_parts = [{"name": k, "tokens": tok(t)} for k, t in (getattr(a, "_sys_parts", None) or []) if t]
+        win = a.session.last_window()
+        last = None
+        for e in reversed(a.session.events):
+            u = e["type"] == "assistant/message" and (e["data"].get("usage") or {})
+            if u and u.get("prompt_tokens"):
+                d = u.get("prompt_tokens_details") or {}
+                last = {"prompt_tokens": u["prompt_tokens"], "completion_tokens": u.get("completion_tokens") or 0,
+                        "cached_tokens": d.get("cached_tokens") or 0, "model": e["data"].get("model"),
+                        "at": e.get("time")}
+                break
+        # exchanges answered outside Walter (GPT web, owner 2026-12-01): recorded here so a Walter model keeps them,
+        # but their own context is held by that service and is not measurable from the engine
+        ext = {"messages": 0, "tokens": 0, "via": None, "model": None}
+        for e in a.session.events:
+            d = e["data"]
+            via = d.get("via") if e["type"] == "assistant/message" else ((d.get("source") or {}).get("via") if e["type"] == "user/message" else None)
+            if via and via != "walter":
+                ext["messages"] += 1
+                ext["tokens"] += tok(d.get("text") or "")
+                ext["via"] = via
+                if e["type"] == "assistant/message" and d.get("model"):
+                    ext["model"] = d["model"]
+        window = int(self.e.s.context_window)
+        return {"session_id": row["session_id"], "window": window, "reserve": OUTPUT_RESERVE,
+                **({"external": ext} if ext["messages"] else {}),
+                "compact_at": int(0.85 * max(0, window - OUTPUT_RESERVE)), "estimate": sum(parts.values()),
+                "parts": parts, "system_parts": sys_parts, "messages": len(msgs) - 1, "last": last,
+                "compacted": bool(win), "busy": a.busy, "model": a.model or self.e.s.model}
+
+    def level(self, body: dict) -> dict:
+        """The Portal's « Décisions » zone: pin a tier on this conversation (L1/L2/L3) or give it back to the decision
+        (null). Owner only, like session.open's level."""
+        row = self.row(body.get("session_id"))
+        lv = body.get("level") or None
+        if lv not in (None, *LEVELS):
+            raise ApiError(400, "invalid_level", "level L1|L2|L3 or null")
+        if (row.get("principal") or {}).get("kind") not in ("owner", "test"):
+            raise ApiError(403, "owner_only")
+        row = self._set({**row, "level": lv} if lv else {k: v for k, v in row.items() if k != "level"})
+        self.journal("session.level", {"session_id": row["session_id"], "level": lv, "by": "owner"})
+        return {"ok": True, "session_id": row["session_id"], "level": lv}
+
+    def decisions(self, body: dict) -> dict:
+        """What was decided for each turn of this conversation (2026-12-10, owner: « sur la droite je veux voir quelles
+        sont les Décisions, quel modèle tourne ») — from its journal: the intake's plan (act, context level, tier and
+        how it was set, effort, decision model), the model calls grouped by route / Router poste / effort, the budget
+        checkpoint if one was given, duration and status. Newest turn first."""
+        row = self.row(body.get("session_id"))
+        a = self.agent(row)
+        with a.session.lock:
+            events = list(a.session.events)
+        turns: dict = {}
+        cur = None
+        for e in events:
+            d, t = e["data"], e["type"]
+            if t == "turn/start":
+                cur = d.get("turn")
+                turns[cur] = {"turn": cur, "started": (e.get("time") or 0) / 1000, "calls": {}}
+                continue
+            x = turns.get(cur)
+            if x is None:
+                continue
+            if t == "user/message":
+                src = d.get("source") or {}
+                kind = src.get("kind")
+                text = " ".join(str(d.get("text") or "").split())
+                if kind == "user":
+                    x.setdefault("message", text[:200])
+                elif kind == "walter-intake":
+                    x["decision"] = {k: v for k, v in src.items() if k not in ("kind", "thread")}
+                elif kind == "walter-budget":
+                    x["checkpoint"] = text[:400]
+                elif kind and "message" not in x:
+                    x.setdefault("trigger", kind)
+                    x.setdefault("notice", text[:200])
+            elif t == "assistant/message":
+                key = f"{d.get('route') or d.get('model') or '?'}|{d.get('poste') or ''}|{d.get('reasoning_effort') or ''}"
+                u = d.get("usage") or {}
+                c = x["calls"].setdefault(key, {"route": d.get("route") or d.get("model"), "poste": d.get("poste"),
+                                                "effort": d.get("reasoning_effort"), "calls": 0, "ms": 0,
+                                                "tokens_in": 0, "tokens_out": 0, "reasoning_tokens": 0})
+                c["calls"] += 1
+                c["ms"] += int(d.get("ms") or 0)
+                c["tokens_in"] += int(u.get("prompt_tokens") or 0)
+                c["tokens_out"] += int(u.get("completion_tokens") or 0)
+                c["reasoning_tokens"] += int((u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
+            elif t == "model/raised":          # the tier rose while working (Router lot 4)
+                x.setdefault("raises", []).append({k: d.get(k) for k in ("step", "from", "to", "why", "reason") if d.get(k)})
+            elif t == "turn/end":
+                x["ended"] = (e.get("time") or 0) / 1000
+                x["status"] = turn_status(d.get("reason"))
+        out = []
+        for x in sorted(turns.values(), key=lambda v: v["started"], reverse=True)[:int(body.get("limit") or 30)]:
+            x["calls"] = sorted(x["calls"].values(), key=lambda c: -c["calls"])
+            out.append(x)
+        return {"session_id": row["session_id"], "level": row.get("level"), "busy": bool(a.busy), "turns": out}
+
+    def tasks(self, body: dict) -> dict:
+        """This conversation's sub-agents (from its journal: each `subagent` call and its result) and background jobs."""
+        row = self.row(body.get("session_id"))
+        a = self.agent(row)
+        with a.session.lock:
+            events = list(a.session.events)
+        sid_re = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        calls: dict[str, dict] = {}
+        for e in events:
+            d, t = e["data"], e["type"]
+            if t == "tool/call" and d.get("name") == "subagent":
+                try:
+                    args = json.loads(d.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                label = str(args.get("description") or " ".join(str(args.get("prompt") or "").split()[:6]))[:120]
+                calls[d["callId"]] = {"kind": "subagent", "label": label or "sous-agent", "background": bool(args.get("run_in_background")),
+                                      "started": (e.get("time") or 0) / 1000, "status": "running", "turn": d.get("turn")}
+            elif t == "tool/result" and d.get("callId") in calls:
+                c, content = calls[d["callId"]], str(d.get("content") or "")
+                m, jm = sid_re.search(content[:300]), re.search(r"job (job-[0-9a-f]+)", content[:300])
+                c["ended"] = (e.get("time") or 0) / 1000
+                if m:
+                    c["agent_id"] = m.group(0)
+                if c["background"] and jm:
+                    c["job_id"] = jm.group(1)
+                    c.pop("ended")
+                    continue
+                st = re.match(r"\[sub-agent [^·\]]+· (\w+)", content)
+                c["status"] = ("completed" if st.group(1) == "ok" else "failed") if st else ("failed" if d.get("isError") else "completed")
+                body_ = content.split("\n", 1)[1] if st and "\n" in content else content
+                c["preview"] = " ".join(body_.split())[:240]
+        jobs = {j["id"]: j for j in self.e.jobs.list(owner=a.sid)}
+        children = [x for x in self.e.agents.values() if x.parent_sid == a.sid]
+        out = []
+        for c in calls.values():
+            j = jobs.pop(c.get("job_id"), None) if c.get("job_id") else None
+            if j:
+                c["status"], c["ended"] = j["status"], j.get("ended")
+                if j.get("result") and j["status"] != "running":
+                    c["preview"] = " ".join(str(j["result"]).split())[:240]
+            if c["status"] == "running" and not c.get("agent_id"):      # a sync sub-agent at work: find it live
+                for x in children:
+                    if x.busy and (x.description or "") == c["label"]:
+                        c["agent_id"] = x.sid
+                        break
+            child = self.e.agents.get(c.get("agent_id") or "")
+            if c["status"] == "running" and not (child and child.busy) and not a.busy:
+                c["status"] = "lost"                                   # its turn ended without an answer
+            if child and child.busy:
+                for ev in reversed(child.session.events):
+                    if ev["type"] == "tool/call":
+                        c["activity"] = ev["data"].get("name")
+                        break
+            out.append(c)
+        for j in jobs.values():
+            out.append({"kind": j["kind"], "label": j["label"], "status": j["status"], "started": j["started"],
+                        "ended": j.get("ended"), "job_id": j["id"], "background": True,
+                        **({"preview": " ".join(str(j["result"]).split())[:240]} if j.get("result") else {})})
+        out.sort(key=lambda c: c.get("started") or 0, reverse=True)
+        return {"session_id": row["session_id"], "tasks": out[:40],
+                "running": sum(1 for c in out if c["status"] == "running")}
 
     # ── live ──
     def _emit(self, engine_session: str, event: dict) -> None:

@@ -175,6 +175,25 @@ def message_of(ev: dict) -> dict | None:
     return None
 
 
+def superseded(events: list[dict]) -> list[tuple[int, int]]:
+    """The seq ranges of the turns the owner regenerated (2026-12-10, « Régénérer » under the last reply): a
+    `turn/superseded` names the turn; from its start to its end it leaves the model's history and the Portal's
+    thread. The journal keeps it (append-only), Memory and walter_logs keep it too."""
+    gone = {(e.get("data") or {}).get("turn") for e in events if e["type"] == "turn/superseded"}
+    if not gone:
+        return []
+    out, start = [], {}
+    for e in events:
+        t = (e.get("data") or {}).get("turn")
+        if t not in gone:
+            continue
+        if e["type"] == "turn/start":
+            start[t] = e["seq"]
+        elif e["type"] == "turn/end" and t in start:
+            out.append((start.pop(t), e["seq"]))
+    return out
+
+
 def surface(session: Session, *, prune=None) -> list[tuple[int, dict]]:
     """(seq, message) pairs the model sees: the last window's record, then every message from its cut on.
     `prune(event) -> str` may shorten a tool result for the model (the journal keeps the original)."""
@@ -190,9 +209,12 @@ def surface(session: Session, *, prune=None) -> list[tuple[int, dict]]:
     if window:
         cut = int(window["data"].get("cut_seq", -1))
         out.append((window["seq"], {"role": "user", "content": window["data"].get("content") or ""}))
+    gone = superseded(events)
     for e in events:
         if e["type"] not in MESSAGE_TYPES or e["seq"] < cut or (e.get("data") or {}).get("nested"):
             continue                          # nested = a call made from Python (journaled, not a model message)
+        if gone and any(lo <= e["seq"] <= hi for lo, hi in gone):
+            continue                          # a regenerated turn: replaced by the next one
         m = message_of(e)
         if m is None:
             continue
@@ -308,3 +330,29 @@ class Store:
     def all_ids(self) -> Iterator[str]:
         for p in sorted(self.root.glob("*.jsonl")):
             yield p.stem
+
+    def evict_idle(self, keep: set[str], max_loaded: int = 64) -> int:
+        """Evict oldest inactive sessions beyond `max_loaded` and close their file handles to bound RAM/FDs."""
+        with self.lock:
+            if len(self.sessions) <= max_loaded:
+                return 0
+            candidates = [
+                (s.events[-1]["time"] if s.events else s.header.get("created_at", 0), sid)
+                for sid, s in self.sessions.items()
+                if sid not in keep
+            ]
+            candidates.sort()
+            to_drop = len(self.sessions) - max_loaded
+            dropped = 0
+            for _, sid in candidates[:to_drop]:
+                s = self.sessions.pop(sid, None)
+                if s is not None:
+                    fh = getattr(s, "_fh", None)
+                    if fh is not None:
+                        try:
+                            fh.close()
+                        except OSError:
+                            pass
+                        s._fh = None
+                    dropped += 1
+            return dropped

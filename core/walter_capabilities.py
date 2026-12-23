@@ -23,8 +23,10 @@ def _error(module,exc):
     return json.dumps({'ok':False,'module':module,'error':type(exc).__name__,
                        'hint':'Run walter check for installation and dependency diagnostics.'})
 
+_POLICY_FILE=str(Path(__file__).resolve().parent / 'modules' / 'computer-policy.json')
+
 def _policy(client):
-    path=Path('/opt/walter-core/modules/computer-policy.json')
+    path=Path(_POLICY_FILE)
     info=path.stat()
     if info.st_uid not in {0,os.getuid()} or stat.S_IMODE(info.st_mode)&0o022:
         raise PermissionError('untrusted computer policy')
@@ -41,17 +43,21 @@ def _computer_pool():
     return _pool
 
 _ROUTER_WORD=re.compile(r'[A-Za-z0-9_.:/-]{1,64}')   # task, role, level, plan id: never a shell word
-_REQUIRE=('','unrestricted','open_weights','video_input')
+_REQUIRE=('','unrestricted','open_weights','video_input','vision')
+_RUNCTX_MOD=None
 
 
 def _run_env():
     # Walter Run Plane: the current run travels to the module as WALTER_RUN_ID (how it is found is the adapter's
     # detail, hooks/runctx.py: explicit environment, else the record of this harness process).
+    global _RUNCTX_MOD
     try:
-        import importlib.util
-        spec=importlib.util.spec_from_file_location('walter_runctx',os.path.join(os.path.dirname(os.path.abspath(__file__)),'hooks','runctx.py'))
-        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
-        return {**os.environ,**mod.env()}
+        if _RUNCTX_MOD is None:
+            import importlib.util
+            spec=importlib.util.spec_from_file_location('walter_runctx',os.path.join(os.path.dirname(os.path.abspath(__file__)),'hooks','runctx.py'))
+            mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+            _RUNCTX_MOD=mod
+        return {**os.environ,**_RUNCTX_MOD.env()}
     except Exception:
         return None
 
@@ -166,13 +172,16 @@ def register(mcp,client='unknown',*,local_control=True):
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def walter_browse(query: str='',url: str='',objective: str='',expected_fields: dict|None=None,
                            required_fields: list[str]|None=None,content_only: bool=False,profile: str='',
-                           capability: str='',session_id: str='',min_records: int=1,mode: str='auto') -> str:
+                           capability: str='',session_id: str='',min_records: int=1,mode: str='auto',
+                           exit_country: str='',score_threshold: float|None=None) -> str:
         """Look something up on the web: search the internet (query) or read a public page (url) — opening hours,
         prices, news, documentation, any public fact. Supply query OR public URL. For URL reading set content_only=true; structured extraction uses expected_fields aliases and
-        required_fields. Internal engine selection stays in Walter. Authenticated interaction uses browser_session."""
+        required_fields. exit_country selects a per-country NordVPN exit (e.g. 'fr', 'us', 'gb', 'de', 'jp'). Internal engine selection stays in Walter. Authenticated interaction uses browser_session."""
         args=dict(query=query or None,url=url or None,objective=objective,expected_fields=expected_fields,
                   required_fields=required_fields or [],content_only=content_only,profile=profile or None,
-                  capability=capability or None,session_id=session_id or None,min_records=min_records,mode=mode)
+                  capability=capability or None,session_id=session_id or None,min_records=min_records,mode=mode,
+                  **({'exit_country':exit_country} if exit_country else {}),
+                  **({'score_threshold':score_threshold} if score_threshold is not None else {}))
         try:return await _module('browse','walter_browse').browse(args)
         except Exception as exc:return _error('browse',exc)
 

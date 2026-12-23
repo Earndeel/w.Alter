@@ -177,12 +177,27 @@ def read(operation: str, *, chat_id: str = "", query: str = "", cursor: str = ""
         api.close()
 
 
+_POLICY_CACHE: dict = {"key": None, "val": False}
+
+
 def engine_policy_enabled() -> bool:
+    """True when Walter Engine's policy is active (native engine or legacy DSH enforce), cached by config mtime."""
     try:
         r = subprocess.run(["walter", "instance", "config", "core", "engine.toml"],
                            capture_output=True, text=True, check=True, timeout=10)
-        doc = tomllib.loads(Path(r.stdout.strip()).read_text())
-        return doc.get("dsh", {}).get("engine", {}).get("policy") == "enforce"
+        cfg_path = Path(r.stdout.strip())
+        st = cfg_path.stat()
+        ckey = (str(cfg_path), st.st_mtime_ns, st.st_size)
+        if _POLICY_CACHE["key"] == ckey:
+            return bool(_POLICY_CACHE["val"])
+        doc = tomllib.loads(cfg_path.read_text())
+        # Native Walter Engine enforces core/security/policy.json whenever [native] is configured (or legacy dsh enforce).
+        legacy = doc.get("dsh", {}).get("engine", {}).get("policy") == "enforce"
+        native = isinstance(doc.get("native"), dict) and doc.get("native", {}).get("policy") != "off"
+        policy_file = Path(__file__).resolve().parent / "security" / "policy.json"
+        ok = bool((native or legacy) and policy_file.is_file())
+        _POLICY_CACHE["key"], _POLICY_CACHE["val"] = ckey, ok
+        return ok
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 

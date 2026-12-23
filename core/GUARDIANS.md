@@ -122,9 +122,13 @@ degraded plan — guardians said ok every pass and memory-autopilot scored 100/1
 
 - **core `deploy:stale:<unit>`** (`deploy_stale`): `walter deploy check` — each long-running service of the registry
   started before the newest code it loads (static first-party imports + `service_code` roots declared by contracts).
-  Repair `restart_stale` = `walter deploy restart <unit>` (G1, async, playbook fallback): re-checks, defers `dsh-web` /
-  `walter-telegram` while an engine turn is in flight (open `dsh` run < 30 min; unknown = busy), one restart per unit
-  per hour, checks again (rc 1 → the guardian's `failed`, two rounds → `needs_owner` → Telegram). **Switch**:
+  Repair `restart_stale` = `walter deploy restart <unit>` (G1, async, playbook fallback): re-checks, defers `walter-engine` /
+  `walter-telegram` while an engine turn is in flight (open engine run < 30 min; unknown = busy), one restart per unit
+  per hour, checks again (rc 1 → the guardian's `failed`, two rounds → `needs_owner` → Telegram). Safeguards added
+  2026-12-10 before opening the switch: `defer:code_settling` (newest code changed < 10 min ago, an editor may still be
+  writing), `defer:code_broken` (a changed Python file no longer compiles; the answer's `broken` names it: repair the
+  code, never restart onto it), `defer:model_call_in_flight` (`walter-llm` has client connections open, watched ~10 s;
+  unknown = busy: long memory runs must not lose the gateway). **Switch**:
   `core/config/deploy.toml [repair] enabled` (instance override `@instance/config/core/deploy.toml`), **false** in the
   working tree until deployment: stale services are then `warning` incidents (never handed to the guardian, nothing
   restarted) and `walter deploy restart` answers `defer:repair_disabled`. On: `high`, handed to the core guardian.

@@ -1,8 +1,22 @@
 """Controlled load on the live preflight: N requests at once (anonymous test messages, test sessions, no run), the way
 three sub-agent turns arrive together. Prints aggregates only (times, level, late sources)."""
-import json, sys, time, urllib.request
+import json, os, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+def _token():
+    tok = os.environ.get("WALTER_CONTEXT_TOKEN", "").strip()
+    if tok:
+        return tok
+    try:
+        from walter_platform.instance import root as _inst_root
+        p = _inst_root() / "bootstrap" / "context-preflight.token"
+        if p.is_file():
+            return p.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return ""
+TOKEN = _token()
 MSG = ["Que sait-on des décisions d'architecture récentes de Walter Memory et de leur raison ?",
        "Fais le point sur le projet Walter Router : où en est-on et que reste-t-il à décider ?",
        "Retrouve ce qui a été décidé sur les sauvegardes restic et dis-moi ce qui a changé depuis.",
@@ -14,8 +28,11 @@ def one(i):
             "session_id": f"dsh/vm/e2e-load-{int(time.time())}-{i}", "privacy_class": "cloud_allowed",
             "exclude_blocks": ["capabilities"], "answer_within_ms": 7000}
     t0 = time.monotonic()
+    hdrs = {"Content-Type": "application/json"}
+    if TOKEN:
+        hdrs["Authorization"] = f"Bearer {TOKEN}"
     r = urllib.request.Request("http://127.0.0.1:8897/preflight?inject=1", data=json.dumps(body).encode(),
-                               headers={"Content-Type": "application/json"})
+                               headers=hdrs)
     try:
         with urllib.request.urlopen(r, timeout=7) as resp:
             out = json.loads(resp.read())

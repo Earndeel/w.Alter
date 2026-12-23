@@ -71,9 +71,26 @@ def prepare(q,client,session):
             "privacy_class":cls,"exclude_blocks":["capabilities"],
             "answer_within_ms":7000}
 
+def _preflight_headers():
+    hdr = {"Content-Type": "application/json"}
+    tok = (os.environ.get("WALTER_CONTEXT_TOKEN") or "").strip()
+    if not tok:
+        try:
+            from pathlib import Path
+            from walter_platform import instance
+            p = Path(instance.path("bootstrap", "context-preflight.token"))
+            if p.is_file():
+                tok = p.read_text(encoding="utf-8").strip()
+        except Exception:
+            pass
+    if tok:
+        hdr["Authorization"] = f"Bearer {tok}"
+    return hdr
+
+
 def hot(req):
     try:
-        q=Request(HOST_URL,data=json.dumps(req).encode(),headers={"Content-Type":"application/json"})
+        q=Request(HOST_URL,data=json.dumps(req).encode(),headers=_preflight_headers())
         with urlopen(q,timeout=12) as reply:
             raw=reply.read(512_001)
         if len(raw)>512_000:

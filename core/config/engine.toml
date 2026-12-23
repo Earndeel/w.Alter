@@ -29,6 +29,16 @@ L2 = { checkpoint = 14, max_steps = 36, max_turn_min = 20 }
 L3 = { checkpoint = 24, max_steps = 60, max_turn_min = 35 }
 L4 = { checkpoint = 36, max_steps = 80, max_turn_min = 45 }
 
+# Raising the tier during a turn (Router docs/PLAN.md lot 4, 23/12/2026; walter_engine/raise_level.py): one notch up when
+# the model asks for it (tool `raise_level`), after `errors` tool errors in a row, past `steps` steps on a tier or at its
+# ceiling. heavy_tokens = context to read again × the card's cache write factor above which the early step trigger waits
+# for the ceiling. enabled = false = the former behaviour (rollback).
+[dsh.budget.raise]
+enabled = true
+errors = 3
+steps = { L1 = 15, L2 = 40 }
+heavy_tokens = 150000
+
 # ── Walter Engine natif (2026-11-17, mission « Walter Native Engine ») ──────────────────────────────────────────────
 # Le moteur de production en Python (core/engine/walter_engine), sans DSH/Cordis : boucle, sessions, outils, Python
 # persistant, sous-agents, tâches, réveils, Engine API v1 et porte web. Les plafonds de tour restent ceux de
@@ -50,7 +60,7 @@ tool_result_head = 4096
 tool_result_tail = 1024
 system_order = "socle_first"      # system text: shared parts first, this session's lines last (cache); "legacy" = before 23/11
 system_blocks = true              # system text in two blocks, the shared socle marked as a cache point for Claude (24/11); false = one text
-prompt_layout = "v1"              # lot 3a (24/11): "v1" = the one `instructions` profile; "v2" = soul + operating + conduct
+prompt_layout = "v2"              # lot 3a (24/11): "v2" = soul + operating + conduct (matches walter-soul targets.toml)
 prompt_layout_test = ""           # the layout of test accounts only ("" = prompt_layout): measure before switching everyone
 prompt_layout_accounts = {}       # test account id → layout (the bench's A/B arms)
 soul = "@instance/profiles/engine/SOUL.md"         # walter-soul target `engine`: the Soul alone
@@ -64,7 +74,7 @@ capability_map = "tiers"          # python door's map (27/11): everyday capabili
 # engine's sessions over 14 days, + the everyday doors of memory and tasks); every other tool is named, its contract on demand
 map_common = ["walter_browse", "memory_search", "memory_events", "memory_context", "person_lookup", "tasks_list",
               "task_create", "task_update", "vault_search", "logs_search", "skills_search", "skill_read",
-              "module_guide", "context_recover", "walter_run", "browser_session", "secret_search",
+              "module_guide", "context_recover", "raise_level", "walter_run", "browser_session", "secret_search",
               "bash", "read", "write", "edit", "grep", "glob", "read_image", "present"]
 python_idle_min = 30
 python_interpreter = "/services/python/engine-python/bin/python"

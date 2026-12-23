@@ -443,7 +443,7 @@
         "claude-code": "local CLI via host execution permissions"
       },
       "limitations": [
-        "GPU remains blocked until prepared artifact validation; modularity work does not remove this guard.",
+        "GPU stays blocked except the blender_cycles pipeline when its artifact gate passes (pipelines/blender_cycles/gate.py); modularity work does not remove this guard.",
         "No remote compute is allocated by modularity checks."
       ],
       "services": [],
@@ -544,6 +544,14 @@
           "status": "active",
           "readme": "/walter/capabilities/colab/mcp/README.md",
           "vision_target": "capabilities/colab"
+        },
+        {
+          "id": "blender-cycles",
+          "path": "/walter/capabilities/colab/pipelines/blender_cycles",
+          "role": "Blender Cycles render pipeline (VM prep, runtime runner, GPU artifact gate)",
+          "status": "active",
+          "readme": "/walter/capabilities/colab/RUNBOOK.md",
+          "vision_target": "capabilities/colab"
         }
       ],
       "presentation": {
@@ -576,6 +584,7 @@
         "/walter/capabilities/computer/walter_computer/policy.py",
         "/walter/capabilities/computer/walter_computer/config.py",
         "/walter/capabilities/computer/walter_computer/driver.py",
+        "/walter/capabilities/computer/walter_computer/ssh_driver.py",
         "/walter/capabilities/computer/walter_computer/transport.py",
         "/walter/capabilities/computer/walter_computer/types.py",
         "/walter/capabilities/computer/walter_computer/runtime.py",
@@ -779,15 +788,16 @@
         "Python walter_context.capabilities.TurnNotes",
         "JSON bridge op=capability for trusted module notes",
         "CLI walter-context capability all [--write] (Modules W.Alter layer from walter present notes)",
-        "HTTP 127.0.0.1:8897 preflight (POST /preflight[?shadow=1], GET /health; CLI walter-context-preflight goes through it)",
+        "HTTP 127.0.0.1:8897 preflight (Bearer auth via @instance/bootstrap/context-preflight.token or WALTER_CONTEXT_TOKEN; POST /preflight[?shadow=1|?inject=1], GET /v1/state, POST /v1/state/event, POST /v1/reassess, POST /v1/window, POST /v1/live-observe; GET /health unauthenticated; CLI walter-context-preflight authenticates automatically)",
         "Python walter_context.retrieval.gather and walter_context.assembly.pack",
         "Python walter_context.child.build; CLI walter-context-child (ChildContextSpec v1 JSON)",
         "POST /preflight?inject=1 -> plan/text/pack/degraded/error (degraded = decision failed, prudent L3 plan, SOCLE A2; pack.cuts = blocks cut to the level budget); POST /preflight?shadow=1 -> private instance record without injection",
+        "POST /v1/window and POST /v1/live-observe -> in-process HTTP compaction/observation endpoints matching walter_context.bridge ops `window` and `live_observe` (Bearer auth)",
         "CLI walter-context-entrance (Claude Code PostToolUse event on stdin; --report) — large tool outputs on their way in, shadow",
-        "In-process walter.context.window: globalThis[Symbol.for('walter.context.window')](agent, {plan}, signal) published by the DSH port -> window decision report {applied, reason, warm, turns, tokens, measured_tokens} (SOCLE A1; the kernel isolates its compaction service, the engine's intake plugin calls this entry at each owner turn)"
+        "In-process walter.context.window (rollback DSH port only): globalThis[Symbol.for('walter.context.window')](agent, {plan}, signal)"
       ],
       "bindings": {
-        "walter": "Walter Engine natif (walter-engine, 17/11/2026): per-message context in the engine's intake (core/engine/walter_engine/engine.py _intake) calling POST /preflight?inject=1 with the run, the previous exchange and the session key; window decided per turn through the walter-context bridge (op `window`, applied as a `compaction/window` journal event, originals kept); the legacy Memory block only when the preflight fails or times out, said to the model and on the bus (context.degraded)",
+        "walter": "Walter Engine natif (walter-engine, 17/11/2026): per-message context in the engine's intake (core/engine/walter_engine/engine.py _intake) calling POST /preflight?inject=1 with Bearer auth (@instance/bootstrap/context-preflight.token / WALTER_CONTEXT_TOKEN), the run, the previous exchange and the session key; living state via /v1/state, /v1/state/event, /v1/reassess; window and live observation via HTTP POST /v1/window and POST /v1/live-observe (with walter_context.bridge subprocess fallback, applied as a `compaction/window` journal event, originals kept); the legacy Memory block only when the preflight fails or times out, said to the model and on the bus (context.degraded)",
         "dsh": "ROLLBACK ONLY since 2026-11-17 (dsh-web stopped, DSH uninstalled and archived on 2026-11-18). Walter Engine (dsh-web): public checkpoint adapter selected by composition; per-message context through the engine's native intake plugin (core/engine/plugins/intake, mode native, inject pack by default) calling POST /preflight?inject=1; the legacy Memory block only when the preflight fails or times out (verified 2026-11-11 in /opt/dsh/home/cordis.patch.yml)",
         "codex": "Native compaction; additive module notes and hook preflight",
         "claude-code": "Native compaction; additive module notes and hook preflight; entrance reduction of large tool outputs in SHADOW (hook PostToolUse, records numbers only)",
@@ -808,6 +818,11 @@
         "walter-context-preflight"
       ],
       "service_code": {
+        "walter-context-preflight": {
+          "code_roots": [
+            "/walter/cognition/context/walter_context"
+          ]
+        },
         "dsh-web": {
           "code_roots": [
             "/walter/cognition/context/ports/dsh"
@@ -872,10 +887,34 @@
           {
             "id": "preflight",
             "transport": "http",
-            "interface": "POST /preflight[?shadow=1|?inject=1]",
+            "interface": "POST /preflight[?shadow=1|?inject=1] (Bearer auth)",
             "access": "write",
             "timeout_seconds": 60,
-            "timeout_status": "target"
+            "timeout_status": "implemented"
+          },
+          {
+            "id": "working-state",
+            "transport": "http",
+            "interface": "GET /v1/state, POST /v1/state/event, POST /v1/reassess (Bearer auth)",
+            "access": "write",
+            "timeout_seconds": 10,
+            "timeout_status": "implemented"
+          },
+          {
+            "id": "window",
+            "transport": "http",
+            "interface": "POST /v1/window (Bearer auth; bridge op=window parity)",
+            "access": "read",
+            "timeout_seconds": 30,
+            "timeout_status": "implemented"
+          },
+          {
+            "id": "live-observe",
+            "transport": "http",
+            "interface": "POST /v1/live-observe (Bearer auth; bridge op=live_observe parity)",
+            "access": "read",
+            "timeout_seconds": 30,
+            "timeout_status": "implemented"
           },
           {
             "id": "child",
@@ -978,7 +1017,19 @@
           "interfaces": [
             {
               "transport": "http",
-              "interface": "127.0.0.1:8897/preflight"
+              "interface": "127.0.0.1:8897/preflight (Bearer auth)"
+            },
+            {
+              "transport": "http",
+              "interface": "127.0.0.1:8897/v1/state, /v1/state/event, /v1/reassess (Bearer auth)"
+            },
+            {
+              "transport": "http",
+              "interface": "127.0.0.1:8897/v1/window, /v1/live-observe (Bearer auth)"
+            },
+            {
+              "transport": "http",
+              "interface": "127.0.0.1:8897/health (unauthenticated)"
             }
           ],
           "vision_target": "cognition/context/preflight"
@@ -1135,11 +1186,15 @@
         "walter-engine": {
           "code_roots": [
             "/walter/core/engine/walter_engine",
-            "/walter/core/engine/plugins/python/runtime"
+            "/walter/core/engine/plugins/python/runtime",
+            "/walter/core/security/walter_security"
           ],
           "code_files": [
             "/walter/core/security/policy.json",
-            "/walter/core/config/engine.toml"
+            "/walter/core/config/engine.toml",
+            "/walter/core/server.py",
+            "/walter/core/walter_capabilities.py",
+            "/walter/core/walter_beeper.py"
           ]
         },
         "dsh-web": {
@@ -1158,7 +1213,17 @@
           ]
         }
       },
-      "optional": [],
+      "optional": [
+        "browse",
+        "computer",
+        "context",
+        "llm",
+        "memory",
+        "router",
+        "secrets",
+        "skills",
+        "soul"
+      ],
       "contract": {
         "schema_version": 1,
         "version": "1.1.0",
@@ -2010,7 +2075,8 @@
         "dsh": "configured provider",
         "hermes": "auxiliary/module calls; main provider host-owned",
         "codex": "specialist module calls; primary native",
-        "claude-code": "specialist module calls; primary native"
+        "claude-code": "specialist module calls; primary native",
+        "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
       },
       "limitations": [
         "Identified HTTP runs require Memory metadata; unresolved, local_only and redacted_cloud contexts are refused. Untracked legacy requests are outside this check.",
@@ -2020,6 +2086,7 @@
         "walter-llm"
       ],
       "optional": [
+        "browse",
         "memory"
       ],
       "contract": {
@@ -2435,7 +2502,8 @@
         "dsh": "common MCP",
         "codex": "common MCP",
         "claude-code": "common MCP",
-        "voice": "Authenticated canonical gateway through voice-memory HTTP port"
+        "voice": "Authenticated canonical gateway through voice-memory HTTP port",
+        "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
       },
       "limitations": [
         "Canonical reads exclude stale, retracted, private and unprovenanced legacy cognitive rows.",
@@ -2450,7 +2518,8 @@
         "walter-memory-beeper.timer"
       ],
       "optional": [
-        "llm"
+        "llm",
+        "secrets"
       ],
       "contract": {
         "schema_version": 1,
@@ -3645,7 +3714,8 @@
       "bindings": {
         "dsh": "walter-llm provider; router tools through the walter MCP + brief in the profile",
         "codex": "router tools through the walter MCP + brief in the profile; primary model native",
-        "claude-code": "router tools through the walter MCP, brief in the server instructions; primary model native"
+        "claude-code": "router tools through the walter MCP, brief in the server instructions; primary model native",
+        "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
       },
       "limitations": [
         "New model choices remain subject to the owner's approval; no automatic switching introduced.",
@@ -3658,8 +3728,10 @@
         "walter-router-quota.service"
       ],
       "optional": [
+        "browse",
         "core",
-        "browse"
+        "memory",
+        "secrets"
       ],
       "contract": {
         "schema_version": 1,
@@ -4218,7 +4290,8 @@
         "hermes": "shared core + placeholders/output masking + browser port",
         "dsh": "safe MCP; local exec with host approvals",
         "codex": "safe MCP; local exec with host approvals",
-        "claude-code": "safe MCP; local exec with host approvals"
+        "claude-code": "safe MCP; local exec with host approvals",
+        "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
       },
       "limitations": [
         "Hermes browser-field fill is a host-specific adapter.",
@@ -4227,7 +4300,9 @@
       "services": [
         "walter-secrets-sync"
       ],
-      "optional": [],
+      "optional": [
+        "memory"
+      ],
       "contract": {
         "schema_version": 1,
         "version": "1.1.0",
@@ -4445,7 +4520,8 @@
       "bindings": {
         "dsh": "common MCP",
         "codex": "common MCP",
-        "claude-code": "common MCP"
+        "claude-code": "common MCP",
+        "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
       },
       "limitations": [],
       "services": [
@@ -4453,7 +4529,9 @@
         "walter-skills-bus"
       ],
       "optional": [
-        "llm"
+        "llm",
+        "memory",
+        "secrets"
       ],
       "contract": {
         "schema_version": 1,

@@ -408,7 +408,7 @@ Déjà tenté :
    un service dont tu as changé le code avec `systemctl restart <unité>`, puis vérifie qu'il répond. Jamais
    `walter-engine` ni `walter-telegram` : tu tournes dans le moteur ; s'il faut les redémarrer, mets-les dans
    `"restart"` du verdict et le guardian le fera après toi, quand aucun tour n'est en cours.
-4. Git : commite seulement TES fichiers (`git -c user.name=W.Alter -c user.email=lucas.jouvencon@gmail.com commit
+4. Git : commite seulement TES fichiers (`git -c user.name=W.Alter -c user.email=walter@local commit
    <fichiers>`) avec un message qui dit cause et correction. Un fichier où quelqu'un a du travail non commité : n'y touche
    pas, verdict `needs_owner` en le disant.
 5. Jamais : afficher ou lire un secret (passer par `walter-secret exec`), envoyer un message, changer un choix de

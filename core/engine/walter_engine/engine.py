@@ -32,7 +32,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, identity, journal
+from . import config, identity, journal, raise_level
 from .payload import Trace
 
 # the system text's parts, shared ones first (`[native] system_order = "socle_first"`; "legacy" = the order of 17/11)
@@ -44,6 +44,7 @@ from .payload import Trace
 # median (faster in 23 of 30, p 0.005); report /root/reports/2026-11-26-bloc-stable-activation.md
 SOCLE_FIRST = ("soul", "engine_rules", "conduct", "walter_doc", "skills_map", "mcp_instructions", "owner_rules",
                "communication", "environment", "journal_line")
+WARM_WAIT_S = 20.0     # a sub-agent waits this long at most for the sibling that writes their shared context (lot 5)
 SOCLE_SHARED = frozenset(SOCLE_FIRST[:7])     # the same for every session: the cached socle (`_system_content`)
 # rules sections of a pack (walter_memory.context titles): the formats that carried the universal consignes, and the
 # ones a pack has once they are in the socle (owner 2026-11-26)
@@ -120,6 +121,9 @@ DOOR_PROFILE = {"web": "web", "telegram": "telegram"}   # voice / desktop: no do
 
 DOC_FORMS = ("s1", "s2")
 WEB_ROUTE, WEB_SERVICE = "gpt-web", "chatgpt"   # GPT web (owner 2026-11-29): Portal turns relayed verbatim to ChatGPT
+# A model the owner picks himself in the Portal's menu (2026-12-16, « Opus 5.5 en high … c'est moi qui choisis »):
+# Walter answers as usual (context, memory, tools), but the turn's model and effort are his, never Decision's tier.
+OWNER_PICKS = {"opus": {"model": "claude-opus-5-5", "effort": "high", "label": "Opus 5.5"}}
 
 
 def _gpt_css_store(folder: Path, css: str) -> str:
@@ -179,6 +183,7 @@ def _walter_call_note(instructions: str) -> str:
 COMMENT_LINE = re.compile(r"\A\s*<!--.*?-->\s*", re.S)
 import httpx
 
+from .dot import DOT_ROUTE, DotLink
 from .jobs import Job, Jobs
 from .llm import Answer, Client, LLMError
 from .policy import Policy
@@ -217,18 +222,23 @@ def checkpoint_text(step: int, level: str | None) -> str:
             "et continue uniquement là-dessus, sans retenter à l'identique une opération qui a déjà échoué.")
 
 
-UPLOADED = re.compile(r"^\[Fichier joint par Monsieur dans le Portal, enregistré ici : (/[^\]\s]+)\][ \t]*\n*", re.M)
+UPLOADED = re.compile(
+    r"^\[(?:Fichier joint par Monsieur dans le Portal|Capture annotée du navigateur du Portal[^\]]*?), enregistrée? ici : (/[^\]\s]+)\][ \t]*\n*",
+    re.M,
+)
 
 
-def split_uploads(text: str, root: Path) -> tuple[str, list[Path]]:
+def split_uploads(text: str, root: Path | tuple[Path, ...]) -> tuple[str, list[Path]]:
     """The owner's own words and the files he added to the message (2026-12-02): the composer names each one on a line
-    of its own. Only files of the uploads folder `root` count; any other path stays in the text, unread."""
+    of its own. Only files of the allowed folder(s) `root` count; any other path stays in the text, unread."""
+    roots = tuple(r.resolve() for r in ((root,) if isinstance(root, Path) else root))
     files: list[Path] = []
 
     def take(m: re.Match) -> str:
         p = Path(m.group(1))
         with contextlib.suppress(OSError):
-            if p.resolve(strict=True).is_relative_to(root.resolve()):
+            rp = p.resolve(strict=True)
+            if any(rp.is_relative_to(r) for r in roots):
                 files.append(p)
                 return ""
         return m.group(0)
@@ -257,11 +267,16 @@ def _today() -> str:
 
 def _write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        json.dump(data, fh)
-    os.replace(tmp, path)
+    tmp = path.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _read_json(path: Path, default):
@@ -301,6 +316,8 @@ class Agent:
         self.description = h.get("description")
         self.model = h.get("model")
         self.effort = h.get("effort")
+        self.asked_level = h.get("asked_level")  # sub-agent: the tier its parent asked for (lot 5, 23/12/2026)
+        self.pick: dict | None = None             # OWNER_PICKS entry of the running turn (Portal menu, 2026-12-16)
         # what the door that opened it says (Engine API binding; set again at every load by the API)
         self.meta: dict = {"door": h.get("door") or "web", "principal": h.get("principal") or {"kind": "owner", "id": "owner"},
                            "unattended": bool(h.get("unattended")), "parent_run_id": None, "model": None, "level": None,
@@ -312,6 +329,11 @@ class Agent:
         self.cancel = asyncio.Event()
         self.run_id: str | None = None
         self.run_key: str | None = None
+        # the work the run belongs to (22/12/2026, Router lot 1): the owner's turn, for itself, its wake turns and its
+        # sub-agents; `amends` = the earlier work this turn redoes or corrects; `spawned` = sub-agents of the turn
+        self.work: str | None = None
+        self.amends: dict = {}
+        self.spawned = 0
         self.plan: dict | None = None
         self.last: dict | None = None            # {run_id, channel, plan} of the last request turn (wake turns inherit)
         self.conclude_ms: float | None = None    # a delegation's own budget: told to conclude before the API cancels it
@@ -329,6 +351,7 @@ class Agent:
         self.seen_requests: set | None = None
         self.pending_trigger: dict | None = None   # §7: what changed during execution, for a targeted reassessment
         self.fails: dict[str, int] = {}            # failures per tool in the running turn
+        self.rise: dict = raise_level.fresh()      # the running turn's tier: where it started, how often it rose (lot 4)
         self.joined: list[asyncio.Future] = []     # waits of inputs that joined the running turn (steers)
         self.records: list[dict] = []              # spoken exchanges of a call waiting for the running turn's end
         self.origin_request: str | None = None      # 2026-12-01: the owner request the running turn serves (wake turns
@@ -388,6 +411,8 @@ class Agent:
                 pass
 
     def requested(self) -> dict | None:
+        if self.pick:                          # the model the owner picked for this turn: exactly that one (gateway)
+            return {"model": self.pick["model"]}
         m, lv = self.meta.get("model"), self.meta.get("level")
         req = {}
         if isinstance(m, dict) and m.get("id"):
@@ -413,6 +438,8 @@ class Engine:
         self.mcp = McpClient(settings, self.registry)
         self.python = PythonHost(self, settings)
         self.agents: dict[str, Agent] = {}
+        self._machine_intake = asyncio.Lock()
+        self._warming: dict[tuple[str, str], asyncio.Event] = {}   # sub-agents writing their shared context (_sibling_cache)
         self.approvals: dict[str, dict] = {}
         self.approval_listeners: set = set()     # callables(sid, event): API SSE for approval notices
         self.ratio = 1 / 3.5                      # tokens per character, calibrated by the provider's usage
@@ -424,7 +451,9 @@ class Engine:
         self.started_at = time.time()
         self._mcp_task: asyncio.Task | None = None
         self.stopping = False
+        self.dot = DotLink(self)                  # Dot in the Portal (2026-12-14): one conversation mirrors his Dot room
         self.binder = None                        # callable(agent): the doors' word on a session (Engine API bindings)
+        self.level_pinner = None                  # callable(agent, level|None): keeps a tier the owner asked for (12/10)
 
     # ── lifecycle ──
     async def start(self) -> None:
@@ -434,6 +463,7 @@ class Engine:
         self._mcp_task = asyncio.get_running_loop().create_task(self._mcp_up())
         await self._recover()
         asyncio.get_running_loop().create_task(self._entity_prune())
+        self.dot.start()                          # Dot's room read once a minute (Dot tab, 2026-12-16)
 
     async def _mcp_up(self) -> None:
         delay = 2.0
@@ -486,6 +516,40 @@ class Engine:
             self.binder(a)
         return a
 
+    def _served(self, a: Agent, turn: int) -> dict:
+        """What served the turn (2026-12-10, shown under the reply on hover): its tier and how it was set, the model
+        of its last call and that call's effort."""
+        out, plan = {}, a.plan or {}
+        if a.pick:                             # his own pick: its name in the tier's place (« Opus 5.5 », effort high)
+            out.update(level=a.pick["label"], tier_by="chosen")
+        elif plan.get("model_level"):
+            out["level"] = plan["model_level"]
+        if plan.get("tier_by") and not a.pick:
+            out["tier_by"] = "raised" if plan.get("raised") else plan["tier_by"]
+        for e in reversed(a.session.events):
+            d = e["data"]
+            if e["type"] == "turn/start" and d.get("turn") == turn:
+                break
+            if e["type"] == "assistant/message" and d.get("turn") == turn and (d.get("route") or d.get("model")):
+                out["model"] = d.get("route") or d.get("model")
+                if d.get("reasoning_effort"):
+                    out["effort"] = d["reasoning_effort"]
+                if not out.get("level") and "/" in str(d.get("poste") or ""):
+                    out["level"] = d["poste"].rsplit("/", 1)[1]
+                break
+        return out
+
+    def pin_level(self, a: Agent, level: str | None, by: str = "owner") -> None:
+        """The tier the owner asked for this conversation (None = back to the decision's): kept by the Engine API's
+        binding (it survives restarts), else on the agent alone."""
+        if level not in (None, "L1", "L2", "L3") or a.meta.get("level") == level:
+            return
+        if self.level_pinner is not None:
+            self.level_pinner(a, level)
+        else:
+            a.meta["level"] = level
+        self._observe({"kind": "level_pin", "session": a.key, "level": level, "by": by})
+
     def set_model(self, a: Agent, model: str | None) -> None:
         a.model = model or None
         a.session.append("session/model", {"model": a.model})
@@ -504,11 +568,15 @@ class Engine:
             self.binder(a)
         return a
 
-    def spawn_child(self, parent: Agent, *, description: str, model: str | None, effort: str | None) -> Agent:
+    def spawn_child(self, parent: Agent, *, description: str, model: str | None, effort: str | None,
+                    level: str | None = None) -> Agent:
+        """`level` = the tier its parent asked for (lot 5); kept apart from `level`, a tier pinned by Monsieur."""
+        parent.spawned += 1
         return self.create(cwd=parent.cwd, door=parent.door, principal=parent.principal, depth=parent.depth + 1,
                            parent=parent.sid, root=parent.root().sid,
                            extra={"description": description, "model": model, "effort": effort,
-                                  "unattended": parent.unattended, "parent_key": parent.key})
+                                  "unattended": parent.unattended, "parent_key": parent.key,
+                                  **({"asked_level": level} if level else {})})
 
     # ── inputs ──
     def _requests_seen(self, a: Agent) -> set:
@@ -601,10 +669,16 @@ class Engine:
             return False
         a.cancel.set()
         for c in [x for x in self.agents.values() if x.parent_sid == a.sid and x.busy]:
+            for j in self.jobs.jobs.values():     # stopped with it: its end must not wake the turn just stopped
+                if j.owner == a.sid and j.status == "running" and (j.meta or {}).get("agent_id") == c.sid:
+                    j.wake = False
             self.interrupt(c, "parent interrupted")
         return True
 
     async def run_child(self, child: Agent, prompt: str, cancel: asyncio.Event | None = None) -> dict:
+        boss = child.parent()
+        if boss is not None:
+            child.work = boss.work or boss.run_id
         fut = asyncio.get_running_loop().create_future()
         self.submit(child, prompt, request_id=f"mission-{uuid.uuid4().hex[:12]}", source={"kind": "mission"}, future=fut)
         await self.state_event(child.parent() or child, "subagent.started",
@@ -653,6 +727,34 @@ class Engine:
             if a.steers:                      # arrived after the last step: they start the next turn
                 a.inbox.extend(a.steers)
                 a.steers = []
+        self._evict_idle_sessions(keep_sid=a.sid)
+
+    def _evict_idle_sessions(self, *, keep_sid: str | None = None, max_loaded: int = 64) -> int:
+        """Keep active/subscribed sessions warm and evict oldest idle journals + agents to bound RAM/FDs."""
+        if len(self.store.sessions) <= max_loaded and len(self.agents) <= max_loaded:
+            return 0
+        keep: set[str] = set()
+        if keep_sid:
+            keep.add(keep_sid)
+        for p in self.approvals.values():
+            if p.get("sid"):
+                keep.add(p["sid"])
+        for j in getattr(self.jobs, "_jobs", {}).values():
+            if getattr(j, "sid", None) and not getattr(j, "settled", True):
+                keep.add(j.sid)
+        for sid, ag in list(self.agents.items()):
+            if ag.busy or ag.inbox or ag.steers or ag.records or ag.live or ag.joined or sid in keep:
+                keep.add(sid)
+                if ag.parent_sid:
+                    keep.add(ag.parent_sid)
+                if ag.root_sid:
+                    keep.add(ag.root_sid)
+        dropped = self.store.evict_idle(keep=keep, max_loaded=max_loaded)
+        if dropped:
+            for sid in list(self.agents):
+                if sid not in self.store.sessions and sid not in keep:
+                    self.agents.pop(sid, None)
+        return dropped
 
     # ── a turn ──
     async def _turn(self, a: Agent, items: list[dict], *, trigger: str | None = None) -> None:
@@ -662,7 +764,7 @@ class Engine:
         trigger = trigger or ("request" if requests else "wake:" + ",".join(sorted({i["source"]["kind"] for i in items})))
         a.cancel = asyncio.Event()
         a.turn_no, a.step_no = turn, 0
-        a.fails, a.joined = {}, []
+        a.fails, a.joined, a.rise = {}, [], raise_level.fresh()
         # lot 3a: an edited Soul, conduct or operating rule reaches an open session at its next turn (one cache write),
         # never in the middle of a turn — and so does a changed universal consigne (owner 2026-11-26)
         await self._owner_rules(a)
@@ -686,26 +788,45 @@ class Engine:
                 src["rpcId"] = it["request_id"]
             s.append("user/message", {"text": it["text"], "turn": turn, "source": src})
         stats = {"steps": 0, "tool_calls": 0, "tool_errors": 0}
+        a.amends, a.spawned = {}, 0
         status, reason, error = "ok", {"kind": "completed"}, None
         text = "\n\n".join(i["text"] for i in requests) if requests else ""
         web = bool(requests) and not a.parent_sid and all((i["source"] or {}).get("route") == WEB_ROUTE for i in requests)
+        dot = bool(requests) and not a.parent_sid and all((i["source"] or {}).get("route") == DOT_ROUTE for i in requests)
+        picked = {(i["source"] or {}).get("route") for i in requests}
+        a.pick = OWNER_PICKS.get(next(iter(picked))) if requests and not a.parent_sid and len(picked) == 1 else None
         try:
-            if web:                            # GPT web (owner 2026-11-29): his words to ChatGPT, nothing else
+            if dot:                            # Dot (owner 2026-12-14): his words to his Dot room, nothing else (dot.py)
+                if a.channel() == "owner":
+                    asyncio.get_running_loop().create_task(self.state_event(a, "message.owner", {"text": text[:4000]}))
+                if not a.title_asked and a.depth == 0:
+                    a.title_asked = True
+                    a.session.append("session/title", {"title": "Dot"})
+                words, files = split_uploads(text, (self.s.state / "web" / "uploads", self.s.state / "web" / "annotations"))
+                status, reason, error = await self.dot.turn(a, turn, words, files)
+            elif web:                          # GPT web (owner 2026-11-29): his words to ChatGPT, nothing else
                 if a.channel() == "owner":
                     asyncio.get_running_loop().create_task(self.state_event(a, "message.owner", {"text": text[:4000]}))
                 if not a.title_asked and a.depth == 0:
                     a.title_asked = True       # no model call for the title: the message goes to ChatGPT only
-                    words = " ".join(split_uploads(text, self.s.state / "web" / "uploads")[0].split()[:7])
+                    words = " ".join(split_uploads(text, (self.s.state / "web" / "uploads", self.s.state / "web" / "annotations"))[0].split()[:7])
                     a.session.append("session/title", {"title": words[:60] + ("…" if len(words) > 60 else "")})
                 status, reason, error = await self._web_turn(a, turn, text, requests)
             else:
                 if requests:
                     reference = next(((i["source"] or {}).get("reply_to") for i in requests
                                       if (i["source"] or {}).get("reply_to")), None)
+                    before = a.work
                     run_id, plan, pack = await self._intake(a, turn, text, requests[0].get("request_id"), reference)
+                    if not a.parent_sid:
+                        a.work = run_id
+                        again = any((i["source"] or {}).get("regenerated") for i in requests)
+                        if before and before != run_id and (again or (plan or {}).get("act") == "correct"):
+                            a.amends = {"redoes" if again else "corrects": before}
                 else:
                     notice = "\n".join(i["text"] for i in items)
                     run_id, plan = await self._wake(a, turn, notice, sorted({i["source"]["kind"] for i in items}))
+                    a.work = a.work or run_id
                     pack = ""
                 a.run_id, a.plan = run_id, plan
                 if tier0 is not None:
@@ -714,7 +835,10 @@ class Engine:
                     await self._window(a, plan)
                 if pack:
                     src = {"kind": "walter-intake", **{k: plan[k] for k in ("thread", "act", "level") if plan and plan.get(k)},
-                           **({"degraded": True} if plan and plan.get("degraded") else {})}
+                           **({"degraded": True} if plan and plan.get("degraded") else {}),
+                           # 2026-12-10: the turn's decisions, kept with it (Portal « Décisions », next short reply's tier)
+                           **{k: plan[k] for k in ("model_level", "effort", "tier_by", "tier_judged", "tier_asked", "pinned",
+                                                   "fast_path", "decision_model", "decision_ms") if plan and plan.get(k)}}
                     s.append("user/message", {"text": pack, "turn": turn, "source": src})
                 if requests and not a.parent_sid and a.channel() == "owner":
                     asyncio.get_running_loop().create_task(self.state_event(a, "message.owner", {"text": text[:4000]}))
@@ -732,9 +856,10 @@ class Engine:
             error = {"kind": type(e).__name__, "message": str(e)[:500]}
         finally:
             if not (self.stopping and status == "cancelled"):
-                s.append("turn/end", {"turn": turn, "status": status, "reason": reason, "ms": int((time.monotonic() - t0) * 1000)},
-                         sync=True)
+                s.append("turn/end", {"turn": turn, "status": status, "reason": reason, "ms": int((time.monotonic() - t0) * 1000),
+                                      **self._served(a, turn)}, sync=True)
                 self._active(a.sid, False)
+            a.pick = None
         final = self._turn_text(a, turn)
         tools = [e["data"].get("name") for e in s.events if e["type"] == "tool/call" and e["data"].get("turn") == turn
                  and not e["data"].get("nested")]
@@ -766,11 +891,17 @@ class Engine:
         Markdown; its images become files of the turn, shown in place."""
         rid = next((i["request_id"] for i in requests if i.get("request_id")), None) or uuid.uuid4().hex
         conv = "walter-" + str(a.root().meta.get("engine_session") or a.sid)
-        words, files = split_uploads(text, self.s.state / "web" / "uploads")     # his files travel as files, never as paths
+        words, files = split_uploads(text, (self.s.state / "web" / "uploads", self.s.state / "web" / "annotations"))     # his files travel as files, never as paths
         body = {"service": WEB_SERVICE, "message": words, "conversation": conv[:200], "request_id": f"walter-{rid}"[:200]}
         if files:
             body["files"] = await asyncio.to_thread(
                 lambda: [{"name": p.name, "data": base64.b64encode(p.read_bytes()).decode()} for p in files])
+        past = self._web_unseen(a)
+        if past:                  # a fork (owner 2026-12-10): ChatGPT receives the whole conversation with this message
+            body["message"] = ("Je reprends ici une conversation commencée ailleurs : elle est entière dans le fichier "
+                               "joint « conversation.md ». Lis-la et continue à partir de là.\n\n" + words)
+            body["files"] = [{"name": "conversation.md", "data": base64.b64encode(past.encode()).decode()},
+                             *(body.get("files") or [])]
 
         view: dict = {"urls": {}, "css": None}
 
@@ -863,6 +994,47 @@ class Engine:
         a.session.append("assistant/message", {"text": md, "turn": turn, "step": 0, "via": WEB_ROUTE,
                                                "model": f"{WEB_ROUTE}/{label}", **({"rich": rich} if rich else {})})
         return "ok", {"kind": "completed"}, None
+
+    def _web_unseen(self, a: Agent) -> str:
+        """The conversation ChatGPT has not seen, as a Markdown transcript (owner 2026-12-10, « forker de Walter vers
+        GPT web en important toute la session »): a fork's copied turns (seq ≤ seq_base: Walter's or GPT web's), until
+        this conversation's own first GPT web reply. Each exchange keeps the owner's words and the turn's final reply;
+        Walter's tool steps and packs stay out. Empty when nothing was copied or ChatGPT already answered here."""
+        s = a.session
+        base = int(s.header.get("seq_base") or 0)
+        if not base or a.parent_sid:
+            return ""
+        if any(e["type"] == "assistant/message" and e["seq"] > base and e["data"].get("via") == WEB_ROUTE for e in s.events):
+            return ""
+        gone = journal.superseded(s.events)
+        turns: dict[int, dict] = {}
+        for e in s.events:
+            if e["seq"] > base:
+                break
+            if gone and any(lo <= e["seq"] <= hi for lo, hi in gone):
+                continue
+            d = e["data"]
+            t = d.get("turn")
+            if t is None:
+                continue
+            if e["type"] == "user/message" and (d.get("source") or {}).get("kind") == "user" and (d.get("text") or "").strip():
+                turns.setdefault(t, {"q": [], "r": "", "at": e.get("time")})["q"].append(d["text"].strip())
+            elif e["type"] == "assistant/message" and (d.get("text") or "").strip() and not d.get("nested"):
+                turns.setdefault(t, {"q": [], "r": "", "at": e.get("time")})["r"] = d["text"].strip()
+        title = s.title() or "Conversation"
+        out = [f"# {title}", "",
+               "Conversation entre Monsieur et son assistant (W.Alter ou ChatGPT), dans l'ordre. Les images et fichiers "
+               "échangés n'y sont pas, seulement le texte.", ""]
+        for t in sorted(turns):
+            x = turns[t]
+            if not x["q"] and not x["r"]:
+                continue
+            when = time.strftime("%d/%m/%Y %H:%M", time.localtime((x["at"] or 0) / 1000)) if x.get("at") else ""
+            if x["q"]:
+                out += [f"## Monsieur{(' — ' + when) if when else ''}", "", "\n\n".join(x["q"]), ""]
+            if x["r"]:
+                out += ["## Réponse", "", x["r"], ""]
+        return "\n".join(out).strip() + "\n" if len(out) > 4 else ""
 
     async def web_entity(self, a: Agent, name: str, category: str | None = None, message_id: str | None = None,
                          extra: dict | None = None) -> dict:
@@ -1034,7 +1206,8 @@ class Engine:
         b = self.s.budget or {}
         gen = {"level": None, "checkpoint": 0, "max_steps": int(b.get("max_steps", 80)),
                "max_ms": float(b.get("max_turn_min", 45)) * 60_000}
-        name = (plan.get("effort") or plan.get("level")) if plan and not plan.get("degraded") and plan.get("channel") != "machine" else None
+        name = (plan.get("effort") or plan.get("level")) if plan and not plan.get("degraded") and plan.get("channel") != "machine" \
+            and plan.get("tier_by") != "chosen" else None     # his own model pick (2026-12-16): the general ceilings
         lv = (b.get("levels") or {}).get(name) if name else None
         c = gen if not lv else {
             "level": name, "checkpoint": min(int(lv.get("checkpoint", 0)), gen["max_steps"]),
@@ -1075,6 +1248,9 @@ class Engine:
             step = (a.step_no or 0) + 1
             a.step_no = step
             ms = (time.monotonic() - t0) * 1000
+            if not told and await self._raise(a, turn, step, c):
+                risen = self._ceilings(a.plan, a.conclude_ms)
+                c = c if c["level"] is None else {**risen, **{k: max(c[k], risen[k]) for k in ("max_steps", "max_ms")}}
             v = self._verdict(c, step, ms)
             no_tools = False
             row = {"session": a.sid, "turn": turn, "step": step, "ms": int(ms), "level": c["level"]}
@@ -1117,6 +1293,8 @@ class Engine:
                 return "cancelled", {"kind": "aborted"}
             s.append("assistant/message", {"turn": turn, "step": step, "text": ans.text, "reasoning": ans.reasoning[:20000] or None,
                                            "tool_calls": ans.tool_calls, "model": ans.model, "route": ans.route,
+                                           **({"poste": ans.poste} if ans.poste else {}),
+                                           **({"reasoning_effort": ans.effort} if ans.effort else {}),
                                            "usage": ans.usage, "finish": ans.finish, "ms": ans.total_ms,
                                            "first_token_ms": ans.first_token_ms})
             try:
@@ -1147,6 +1325,76 @@ class Engine:
             if a.cancel.is_set():
                 return "cancelled", {"kind": "aborted"}
 
+    @staticmethod
+    def _tier(a: Agent) -> str | None:
+        """The tier really serving this turn: its last call's poste, else the plan's. They differ for a sub-agent, whose
+        mission Context asks one tier below what it judged (SUBTASK_TIER): it rises from the one it runs on."""
+        plan = a.plan or {}
+        if not plan.get("raised"):
+            for e in reversed(a.session.events):
+                if e["type"] == "turn/start":
+                    break
+                if e["type"] == "assistant/message":
+                    m = re.search(r"/(L[1-3])\b", str(e["data"].get("poste") or ""))
+                    if m:
+                        return m.group(1)
+                    break
+        return plan.get("model_level")
+
+    def _may_raise(self, a: Agent) -> str | None:
+        """None when this turn's tier may rise, else why not: Monsieur's own choice (a model, a tier) is never changed,
+        a poste named by a parent or a module stays its own, and only his work and its sub-agents rise."""
+        plan = a.plan or {}
+        chosen = plan.get("tier_by") in raise_level.OWNER_SET and plan.get("tier_asked") != "auto"   # « repasse en auto »
+        if a.pick or a.meta.get("level") or a.meta.get("model") or chosen:
+            return "owner"
+        if plan.get("model_level") not in ("L1", "L2", "L3") or a.root().channel() not in ("owner", "test") \
+                or (not plan.get("raised") and self._model_for(a) not in ("auto", "walter", f"general/{a.asked_level}")):
+            return "fixed"
+        return "top" if self._tier(a) == "L3" else None
+
+    async def _raise(self, a: Agent, turn: int, step: int, c: dict) -> bool:
+        """Between two steps (lot 4): one notch up when the work shows it needs it. The plan carries the new tier, so
+        the model asked, the ceilings, Context's card, a wake-up turn and a restart all follow it."""
+        conf, r = (self.s.budget or {}).get("raise"), a.rise
+        asked, r["asked"] = r["asked"], None
+        if self._may_raise(a):
+            return False
+        level, done = self._tier(a), step - 1
+        to = raise_level.UP[level]
+        # at a ceiling, only when the next tier allows more steps: else the turn concludes on the tier it is on
+        more = self._ceilings({**a.plan, "effort": at_least(a.plan.get("effort") or a.plan.get("level"), to)})["max_steps"]
+        over = step >= c["max_steps"]
+        if over and more <= step and not asked:
+            return False
+        stats = {"errors": r["errors"], "steps": done - r["since"], "ceiling": over}
+        cause = raise_level.why(level, stats, asked, conf)
+        if not cause:
+            return False
+        last = next((e["data"] for e in reversed(a.session.events) if e["type"] == "assistant/message"), {})
+        tokens = int((last.get("usage") or {}).get("prompt_tokens") or 0)
+        if to not in r["weight"]:
+            r["weight"][to] = await raise_level.write_factor(f"general/{to}")
+        cost = round(tokens * (r["weight"][to] or 1.0))
+        stats["heavy"] = cost > int(raise_level.limits(conf)["heavy_tokens"])
+        if not raise_level.next_level(level, stats, asked, conf):
+            if not r["hinted"]:
+                r["hinted"] = True
+                a.session.append("user/message", {"text": raise_level.hint(to), "turn": turn, "source": {"kind": "walter-raise"}})
+            return False
+        change = {"model_level": to, "effort": at_least(a.plan.get("effort") or a.plan.get("level"), to), "raised": True}
+        a.plan.update(change)
+        if a.last and a.last.get("plan"):      # what a wake-up turn or a restart of this same work takes over
+            a.last["plan"].update(change)
+        r.update(first=r["first"] or level, count=r["count"] + 1, since=done, errors=0)
+        a.session.append("model/raised", {"turn": turn, "step": step, "from": level, "to": to, "why": cause,
+                                          **({"reason": asked[:500]} if asked else {}),
+                                          "reread_tokens": tokens, "reread_cost": cost})
+        a.session.append("user/message", {"text": raise_level.note(to, cause), "turn": turn, "source": {"kind": "walter-raise"}})
+        self._observe({"kind": "raise", "session": a.key, "turn": turn, "step": step, "from": level, "to": to, "why": cause,
+                       "reread_tokens": tokens, "reread_cost": cost})
+        return True
+
     def _drain_steers(self, a: Agent, turn: int) -> None:
         while a.steers:
             it = a.steers.pop(0)
@@ -1161,24 +1409,97 @@ class Engine:
             if src.get("kind") == "subagent-settled" and not a.pending_trigger:
                 a.pending_trigger = {"kind": "info.arrived", "text": it["text"][:600]}
 
+    @staticmethod
+    def _delegated(a: Agent, plan: dict | None) -> dict | None:
+        """The plan of a sub-agent whose parent named its tier: that tier, at least its effort, and who set it."""
+        level = a.asked_level
+        if not level:
+            return plan
+        plan = plan if plan is not None else {"channel": a.channel()}
+        plan.update(model_level=level, effort=at_least(plan.get("effort") or plan.get("level"), level), tier_by="delegated")
+        return plan
+
     def _model_for(self, a: Agent) -> str:
         """The poste a call asks walter-llm for. A sub-agent follows the same L1/L2/L3 as the main engine (Monsieur,
         06/12/2026: « Une délégation ne doit pas automatiquement mobiliser Opus. Decision évalue la complexité de la
         sous-tâche et Router sélectionne la ressource adaptée. »): its own turn's Decision, read on the mission, gives
-        the level; a specialist poste its parent named (coding…: the best of that board, untiered) serves only a
-        mission judged L3, an L1/L2 one takes the general tier at that level (`auto` = the plan's task and level)."""
+        the level; an L1 mission takes the general tier whatever its parent named (`auto` = the plan's task and level).
+        From L2, a speciality its parent named (medical, legal, frontend…) serves it: since 22/12/2026 (Monsieur) they
+        run on his subscriptions. `coding`, by far the most used, still waits for a mission judged L3.
+        A tier its parent asked for (lot 5, 23/12/2026) replaces the judged one and is served as it is, under the same
+        rules for the specialities."""
         model = a.model or self.s.model
+        plan = (a.last or {}).get("plan") or {}
+        if plan.get("raised"):                 # risen while working (lot 4): that tier, whatever the run asked first
+            return f"general/{plan['model_level']}"
+        asked = a.asked_level if a.parent_sid else None
+        level = asked or plan.get("model_level")
         if a.parent_sid and a.model and "/" not in a.model and a.model not in ("auto", "walter", "general"):
-            if (((a.last or {}).get("plan") or {}).get("model_level")) in ("L1", "L2"):
-                return "auto"
+            if not (level == "L1" or level == "L2" and a.model == "coding"):
+                return f"{model}/{asked}" if asked else model
+            return f"general/{asked}" if asked else "auto"
+        if asked:
+            return f"general/{asked}"
         return model
+
+    def _serving(self, a: Agent, plan: dict | None) -> dict:
+        """The tier about to serve, and the route and tier of the last answer: Context reads the Router's card of the
+        model from them (its cache rules, 22/12/2026). What is not known is left out."""
+        last = next((e["data"] for e in reversed(a.session.events) if e["type"] == "assistant/message"), {})
+        model, level = self._model_for(a), (plan or {}).get("model_level")
+        if a.pick:
+            poste = f"exact:{a.pick['model']}"
+        elif model in ("auto", "walter"):
+            poste = f"{(plan or {}).get('task') or 'general'}/{level}" if level else None
+        else:
+            poste = model
+        out = {"poste": poste, "route": last.get("route"), "route_poste": last.get("poste")}
+        return {k: v for k, v in out.items() if v}
+
+    async def _sibling_cache(self, a: Agent, model: str) -> asyncio.Event | None:
+        """Sub-agents started together on the same model share the start of their context (~21k tokens), but a cache is
+        readable only once the answer that writes it has begun: three at once each paid for it (23/12/2026). The first
+        one goes; its siblings wait for it (WARM_WAIT_S at most) when the model's card says such a start is shared.
+        Returns the event the first one sets, None for the others and for any later call."""
+        if not a.parent_sid or any(e["type"] == "assistant/message" for e in a.session.events):
+            return None
+        key = (a.parent_sid, model)
+        first = self._warming.get(key)
+        if first is None:
+            ev = self._warming[key] = asyncio.Event()
+            return ev
+        shared = ((await raise_level.card(model) or {}).get("cache") or {}).get("shared_prefix")
+        if shared in ("marker", "automatic"):
+            waits = [asyncio.ensure_future(first.wait()), asyncio.ensure_future(a.cancel.wait())]
+            try:
+                await asyncio.wait(waits, timeout=WARM_WAIT_S, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for w in waits:
+                    w.cancel()
+        return None
 
     async def _call_model(self, a: Agent, messages: list[dict], tools: list[dict] | None) -> Answer:
         model = self._model_for(a)
-        extra = {"reasoning_effort": a.effort} if a.effort else None
-        ev = a.notify
+        warm = await self._sibling_cache(a, model)
+        if warm is None:
+            return await self._ask_model(a, model, messages, tools)
+        try:
+            return await self._ask_model(a, model, messages, tools, began=warm.set)
+        finally:
+            warm.set()
+            self._warming.pop((a.parent_sid, model), None)
+
+    async def _ask_model(self, a: Agent, model: str, messages: list[dict], tools: list[dict] | None,
+                         began=None) -> Answer:
+        effort = a.pick["effort"] if a.pick else a.effort
+        extra = {"reasoning_effort": effort} if effort else None
+
+        def ev(event: dict) -> None:
+            if began is not None:
+                began()
+            a.notify(event)
         call = asyncio.ensure_future(self.llm.chat(messages=messages, tools=tools, model=model, run_id=a.run_id,
-                                                   on_delta=lambda t: ev({"type": "message.delta", "text": t}),
+                                                   root_run_id=a.work, on_delta=lambda t: ev({"type": "message.delta", "text": t}),
                                                    on_reasoning=lambda t: ev({"type": "reasoning.delta", "text": t}),
                                                    cancel=a.cancel, extra=extra))
         stop = asyncio.ensure_future(a.cancel.wait())
@@ -1189,7 +1510,10 @@ class Engine:
         if call not in done:
             call.cancel()
             raise asyncio.CancelledError()
-        return call.result()
+        ans = call.result()
+        if a.pick and not ans.effort:          # a named model's route carries no effort of its own: the one sent
+            ans.effort = a.pick["effort"]
+        return ans
 
     # ── tools ──
     async def _run_tools(self, a: Agent, turn: int, step: int, calls: list[dict], stats: dict) -> None:
@@ -1231,6 +1555,10 @@ class Engine:
                                           call_id=call["id"], journal_call=False)
         if res.is_error:
             stats["tool_errors"] += 1
+            if raise_level.counts(res.content, res.meta):
+                a.rise["errors"] += 1
+        else:
+            a.rise["errors"] = 0
         self._result(a, turn, step, call, res)
 
     def _result(self, a: Agent, turn, step, call: dict, res: Result) -> None:
@@ -1471,22 +1799,37 @@ class Engine:
         previous = None if local else ((self._exchange_of(a, reference) if reference else None) or self._last_exchange(a))
         t1 = time.monotonic()
         if not local:
+            # background work prepares its context one at a time (23/12/2026: three preflights in the same second starve
+            # each other and are all degraded); the owner's own message never queues
+            gate = self._machine_intake if channel == "machine" else contextlib.nullcontext()
             try:
-                out = await self.doors.preflight({
-                    "turn_id": f"{a.key}:{journal.now_ms()}", "message": message[:6000], "previous": previous,
-                    "runtime": config.RUNTIME, "session_id": a.key, "privacy_class": "cloud_allowed",
-                    "run_id": (run or {}).get("run_id"), "exclude_blocks": ["capabilities"], "answer_within_ms": 7000,
-                    **({"socle_rules": a._rules["sha"]} if a._rules else {}),   # its pack leaves them out (26/11)
-                    **({"channel": "machine"} if channel == "machine" else {})}, timeout_s=8.0)
+                async with gate:
+                    out = await self.doors.preflight({
+                        "turn_id": f"{a.key}:{journal.now_ms()}", "message": message[:6000], "previous": previous,
+                        "runtime": config.RUNTIME, "session_id": a.key, "privacy_class": "cloud_allowed",
+                        "run_id": (run or {}).get("run_id"), "exclude_blocks": ["capabilities"], "answer_within_ms": 7000,
+                        **({"socle_rules": a._rules["sha"]} if a._rules else {}),   # its pack leaves them out (26/11)
+                        **({"channel": "machine"} if channel == "machine" else {})}, timeout_s=8.0)
                 if out.get("error") or not out.get("plan"):
                     raise RuntimeError(out.get("error") or "no plan")
                 p = out["plan"]
                 degraded = bool(out.get("degraded") or (p.get("decision") or {}).get("degraded"))
                 dec = p.get("decision") or {}
+                asked = dec.get("tier_asked")
+                if asked in ("L1", "L2", "L3", "auto") and channel in ("owner", "test") and a.depth == 0:
+                    # 2026-12-10 (« passe en L3 » ran at L1): a tier the owner asks for holds for the conversation
+                    self.pin_level(a, None if asked == "auto" else asked, by=dec.get("tier_by") or "asked")
                 plan = {"thread": (p.get("thread") or {}).get("id"), "act": p.get("act"), "level": p.get("level"),
                         "task": (p.get("model_profile") or {}).get("task"), "model_level": (p.get("model_profile") or {}).get("level"),
                         "effort": at_least(dec.get("effort") or p.get("level"), a.meta.get("level")) if a.meta.get("level")
-                        else dec.get("effort"), "degraded": degraded, "channel": channel}
+                        else dec.get("effort"), "degraded": degraded, "channel": channel,
+                        # what the Portal's « Décisions » shows (2026-12-10): how this turn's tier was set
+                        "tier_by": "pinned" if a.meta.get("level") and dec.get("tier_by") in (None, "decision", "rule", "inherited")
+                        else dec.get("tier_by"), "tier_judged": dec.get("tier_judged"), "tier_asked": asked,
+                        "pinned": a.meta.get("level"), "fast_path": p.get("fast_path"),
+                        "decision_model": dec.get("model"), "decision_ms": dec.get("ms")}
+                if plan["tier_by"] == "pinned" and a.meta.get("level") in ("L1", "L2", "L3"):
+                    plan["model_level"] = a.meta["level"]           # the gateway serves the pinned tier (run's pinned_level)
                 source = "pack_degraded" if degraded else "pack"
                 mem = out.get("text") or ""
             except Exception as e:  # noqa: BLE001
@@ -1506,6 +1849,7 @@ class Engine:
             sk = await asyncio.wait_for(skills, 5)
         except Exception:  # noqa: BLE001
             sk = ""
+        plan = self._delegated(a, plan)
         a.last = {"run_id": (run or {}).get("run_id"), "key": key, "channel": channel, "plan": plan, "open": True}
         self._observe({"kind": "intake", "session": a.key, "turn": turn, "message_sha": sha16(message[:6000]),
                        "run_id": (run or {}).get("run_id"), "privacy_class": (run or {}).get("privacy_class"),
@@ -1514,7 +1858,18 @@ class Engine:
                        "level": (plan or {}).get("level"), "effort": (plan or {}).get("effort"),
                        "memory_chars": len(mem), "skills_chars": len(sk), "run_ms": run_ms, "memory_ms": memory_ms,
                        "native_ms": int((time.monotonic() - t0) * 1000)})
-        parts = [x for x in (mem, sk) if x]
+        # 2026-12-10: the model knows the tier it runs at when the owner chose it (else it denies the switch)
+        tier_line = ""
+        if a.pick and plan is not None:        # his pick replaces Decision's tier and effort (the plan's context stays)
+            # effort here = Decision's L0–L4 step budget: none, the turn gets the general ceilings
+            plan.update(model_level=None, effort=None, tier_by="chosen", pinned=None)
+            tier_line = (f"Modèle : {a.pick['label']}, effort {a.pick['effort']}, choisi par Monsieur dans le menu du Portal "
+                         "pour ce message ; ni Decision ni le Router ne le changent.")
+        elif plan and plan.get("tier_by") in ("named", "asked", "pinned") and plan.get("model_level"):
+            how = "épinglé sur cette conversation" if plan["tier_by"] == "pinned" else "demandé par Monsieur dans ce message"
+            tier_line = (f"Palier du modèle : {plan['model_level']} ({how}) ; tu tournes déjà sur ce palier, le Router l'applique "
+                         "à chaque appel de cette conversation jusqu'à ce que Monsieur repasse en automatique.")
+        parts = [x for x in (mem, tier_line, sk) if x]
         return (run or {}).get("run_id"), plan, ("<walter-context>\n" + "\n\n".join(parts) + "\n</walter-context>") if parts else ""
 
     async def _legacy(self, a: Agent, message: str, channel: str) -> str:
@@ -1559,7 +1914,14 @@ class Engine:
         if error:
             outcome["error"] = {"kind": str(error.get("kind") or "error")[:80], "message": str(error.get("message") or "")[:500]}
         await self.doors.run_end(run_id, a.key, st, outcome)
-        await self.doors.emit("turn.ended", a.key, {"run_id": run_id, "turn": turn, "status": st, "outcome": outcome["status"]},
+        level = (a.plan or {}).get("model_level")
+        await self.doors.emit("turn.ended", a.key, {
+            "run_id": run_id, "turn": turn, "status": st, "outcome": outcome["status"],
+            # what the Router's usage table reads (22/12/2026, router/plan/work.py): counts only, never a text
+            "root_run_id": a.work or run_id, "depth": a.depth, "channel": (a.plan or {}).get("channel") or a.channel(),
+            "level_first": a.rise["first"] or level, "level_last": level, "raises": a.rise["count"], "tier_by": (a.plan or {}).get("tier_by"),
+            "subagents": a.spawned, **{k: stats.get(k, 0) for k in ("steps", "tool_calls", "tool_errors")},
+            **({"why": outcome["error"]["kind"]} if error else {}), **a.amends},
                               dedupe_key=f"turn.ended/{run_id}")
 
     def _track_run(self, a: Agent, run_id: str | None, turn: int | None, carry: dict | None = None) -> None:
@@ -1575,13 +1937,17 @@ class Engine:
             pass
 
     def _record_run(self, a: Agent, run_id: str | None = None) -> None:
-        """The run record the walter MCP server (a child of this process) reads back (hooks/runctx.py)."""
+        """The run record the walter MCP server (a child of this process) reads back (hooks/runctx.py).
+        Writes both a per-session record (safe under concurrent engine turns) and the process record."""
         rid = run_id or a.run_id or (a.root().run_id)
         if not rid:
             return
         d = config.instance_root() / "state" / "runs" / "current"
+        rec = {"run_id": rid, "session_id": a.key, "runtime": config.RUNTIME, "at": time.time()}
         try:
-            _write_json(d / f"{os.getpid()}.json", {"run_id": rid, "session_id": a.key, "runtime": config.RUNTIME, "at": time.time()})
+            safe_sid = re.sub(r"[^A-Za-z0-9._-]", "_", a.sid)[:64]
+            _write_json(d / f"{os.getpid()}-{safe_sid}.json", rec)
+            _write_json(d / f"{os.getpid()}.json", rec)
         except OSError:
             pass
 
@@ -1659,8 +2025,11 @@ class Engine:
         return out
 
     def _last_exchange(self, a: Agent, limit: int = 1200) -> dict | None:
-        ended, answer, message, thread = None, "", "", None
+        ended, answer, message, thread, tier = None, "", "", None, None
+        gone = journal.superseded(a.session.events)
         for e in reversed(a.session.events):
+            if gone and any(lo <= e["seq"] <= hi for lo, hi in gone):
+                continue                          # a regenerated turn is not the previous exchange
             t = e["type"]
             if ended is None:
                 if t == "turn/end":
@@ -1675,12 +2044,14 @@ class Engine:
                 kind = (d.get("source") or {}).get("kind")
                 if kind == "walter-intake" and d["source"].get("thread"):
                     thread = str(d["source"]["thread"])
+                if kind == "walter-intake" and d["source"].get("model_level"):
+                    tier = d["source"]["model_level"]
                 if kind == "user":
                     message = (d.get("text") or "").strip() + (f"\n{message}" if message else "")
         if ended is None or (not message and not answer):
             return None
         return {"message": message[:limit], "answer": answer[:limit], "age_s": max(0, round((journal.now_ms() - ended) / 1000)),
-                "thread_id": thread}
+                "thread_id": thread, **({"model_level": tier} if tier else {})}
 
     # ── what the model sees ──
     def _exposure(self, a: Agent) -> str:
@@ -1771,6 +2142,9 @@ class Engine:
             out.append(("owner_rules", a._rules["sha"]))
         if self._exposure(a) == "python":      # the capability map follows the registry (a tool added, a description)
             out.append(("capability_map", hashlib.sha256(self._python_note().encode()).hexdigest()[:16]))
+        mcp_ins = getattr(self.mcp, "instructions", "") or ""
+        if mcp_ins:
+            out.append(("mcp_instructions", hashlib.sha256(mcp_ins.encode()).hexdigest()[:16]))
         return tuple(out)
 
     async def _owner_rules(self, a: Agent) -> None:
@@ -1995,7 +2369,9 @@ class Engine:
                                            "model": f"walter/{a.model or self.s.model}", "max_steps": c.get("max_steps") or 0,
                                            "prefix_tokens": int(sum(len(json.dumps(m, ensure_ascii=False))
                                                                     for m in messages[:start]) * self.ratio),
-                                           "ratio": self.ratio, "idle_s": idle_s}, timeout_s=20.0)
+                                           "ratio": self.ratio, "idle_s": idle_s,
+                                           **{k: v for k, v in self._serving(a, a.plan).items() if k == "route"}},
+                                          timeout_s=20.0)
             if res.get("skipped"):
                 return
             self._observe({"kind": "live_window", "session": a.key, "depth": a.depth, "turn": turn, "level": c.get("level"),
@@ -2051,12 +2427,14 @@ class Engine:
                                            "measured_tokens": measured, "now_ms": journal.now_ms(),
                                            "plan": {"thread": plan.get("thread")} if plan and plan.get("thread") else None,
                                            "live_turn": live, "checkpoint_tokens": ck, "force": force,
+                                           **self._serving(a, plan),
                                            "kernel": self._kernel_names(a)})
         except Exception as e:  # noqa: BLE001 — the window is not managed this turn: said in the measurements
             self._observe({"kind": "window", "session": a.key, "turn": live or turn, "applied": False, "reason": "error",
                            "error": f"{type(e).__name__}: {str(e)[:120]}", "window_ms": elapsed_ms(t0)})
             return {"applied": False, "reason": "error"}
         report = {"applied": False, "reason": res.get("reason"), "warm": res.get("warm"), "turns": res.get("turns"),
+                  "card": res.get("card"),
                   "tokens": res.get("tokens"), "measured_tokens": measured}
         if res.get("needed"):
             idx = int(res.get("cut", len(originals)))

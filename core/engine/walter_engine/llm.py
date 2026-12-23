@@ -37,6 +37,8 @@ class Answer:
     usage: dict = field(default_factory=dict)
     model: str | None = None
     route: str | None = None
+    poste: str | None = None          # the Router task that served the call (general/L2…), X-Walter-Task (2026-12-10)
+    effort: str | None = None         # its reasoning effort, X-Walter-Effort
     first_token_ms: int | None = None
     total_ms: int | None = None
 
@@ -76,7 +78,8 @@ class Client:
 
     async def chat(self, *, messages: list[dict], tools: list[dict] | None, model: str, run_id: str | None,
                    task_id: str | None = None, on_delta=None, max_tokens: int | None = None,
-                   cancel: asyncio.Event | None = None, extra: dict | None = None, on_reasoning=None) -> Answer:
+                   cancel: asyncio.Event | None = None, extra: dict | None = None, on_reasoning=None,
+                   root_run_id: str | None = None) -> Answer:
         body: dict = {"model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
         if extra:                                  # e.g. reasoning_effort for a sub-agent: walter-llm maps it per provider
             body.update({k: v for k, v in extra.items() if k not in ("model", "messages", "stream", "tools")})
@@ -88,6 +91,8 @@ class Client:
         headers = {"Authorization": f"Bearer {self.token()}", "Content-Type": "application/json"}
         if run_id:
             headers["X-Walter-Run-Id"] = run_id
+            if root_run_id and root_run_id != run_id:      # the owner's turn a sub-agent works for (Router usage table)
+                headers["X-Walter-Root-Run-Id"] = root_run_id
         if task_id:
             headers["X-Walter-Task-Id"] = task_id
         attempt = 0
@@ -112,6 +117,7 @@ class Client:
         try:
             async with self.http.stream("POST", f"{config.LLM_URL}/v1/chat/completions", json=body, headers=headers) as r:
                 ans.route = r.headers.get("X-Walter-Route")
+                ans.poste, ans.effort = r.headers.get("X-Walter-Task"), r.headers.get("X-Walter-Effort")
                 if r.status_code != 200:
                     raw = (await r.aread())[:600].decode("utf-8", "replace")
                     try:

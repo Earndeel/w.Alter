@@ -140,6 +140,7 @@ NATIVE_SPECS = {
     "present": {"effects": ["record"], "concurrency": "serial", "consumes": ["file"], "idempotency": "none"},
     "ask_user_question": {"effects": ["none"], "concurrency": "parallel"},
     "context_recover": {"effects": ["none"], "concurrency": "parallel", "consumes": ["call"]},
+    "raise_level": {"effects": ["cost"], "concurrency": "serial", "idempotency": "natural"},
     "subagent": {"effects": ["cost"], "concurrency": "serial", "produces": ["agent", "job"], "idempotency": "none"},
     "send_message": {"effects": ["cost"], "concurrency": {"resource": "agent", "key": "agent_id"},
                      "consumes": ["agent"], "idempotency": "none"},

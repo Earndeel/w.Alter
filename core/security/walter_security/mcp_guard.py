@@ -18,6 +18,29 @@ from . import policy as _policy
 
 log = logging.getLogger("walter.security")
 
+_FALLBACK_READ_EXACT = frozenset({
+    "memory_recall",
+    "memory_reflect",
+    "memory_search",
+    "memory_events",
+    "memory_context",
+    "memory_view",
+    "person_lookup",
+    "skills_search",
+    "skills_index",
+    "skills_manifest",
+    "skill_read",
+    "walter_health",
+    "walter_profile",
+    "beeper_read",
+    "vault_search",
+})
+_FALLBACK_READ_PREFIXES = ("logs_", "module_")
+
+
+def _fallback_allowed(name: str) -> bool:
+    return name in _FALLBACK_READ_EXACT or name.startswith(_FALLBACK_READ_PREFIXES)
+
 
 def interface_of(p: dict, client: str) -> str:
     kind = p.get("mcp_clients", {}).get(client, "api")
@@ -83,7 +106,7 @@ def install(mcp, client: str) -> None:
         if p is None:
             out = {"decision": "deny", "rule": "fallback", "class": "unknown", "tool": name,
                    "reason": "politique Walter illisible : seules les lectures restent ouvertes"}
-            if not os.environ.get("WALTER_EXTERNAL_LOG_SESSION") and name.startswith(("memory_", "logs_", "skills_", "skill_read", "module_", "walter_health", "walter_profile")):
+            if not os.environ.get("WALTER_EXTERNAL_LOG_SESSION") and _fallback_allowed(name):
                 out["decision"] = "allow"
         else:
             out = check(p, client, name, arguments)

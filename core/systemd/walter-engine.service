@@ -1,0 +1,23 @@
+[Unit]
+Description=Walter Engine — moteur natif de production (core/engine/walter_engine : boucle, sessions, outils, Python, sous-agents, tâches, Engine API :8895, porte web :3080)
+Documentation=file:///walter/core/engine/README.md
+After=network-online.target walter-llm.service walter-context-preflight.service walter-memory-gateway.service
+Wants=network-online.target
+# Remplace dsh-web (2026-11-17, mission « Walter Native Engine ») : aucun processus ni paquet DSH/Cordis.
+# Retour arrière : /user/Lucas/backups/changes/2026-11-17-native-engine/README.md
+Conflicts=dsh-web.service
+
+[Service]
+Type=simple
+# root : droits complets de Walter sur ses portes (décision du 15/11), HOME pour les commandes qu'il lance
+User=root
+WorkingDirectory=/walter/core/engine
+ExecStart=/usr/local/bin/walter-python -m walter_engine serve
+Restart=on-failure
+RestartSec=5
+# SIGTERM au moteur seul : il interrompt lui-même ses commandes et noyaux, journalise, puis sort
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

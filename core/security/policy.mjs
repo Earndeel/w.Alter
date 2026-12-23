@@ -1,7 +1,7 @@
 // Walter's one execution policy — JS twin of walter_security/policy.py (lot E3). Same policy.json, same decisions:
 // both are run against tests/vectors.json. Used by the engine's policy plugin (core/engine/plugins/policy).
 import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const POLICY = join(dirname(fileURLToPath(import.meta.url)), 'policy.json');
@@ -41,14 +41,46 @@ const strings = (v) => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatM
   : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
 const TOKEN = /[\s'"`;|&<>()=,]+/;
 
-function candidates(text, home) {
+function effectiveCwd(args, cwd) {
+  if (typeof cwd === 'string' && cwd.trim()) return cwd.trim();
+  for (const k of ['cwd', 'workdir', 'directory']) {
+    if (typeof args[k] === 'string' && args[k].trim()) return args[k].trim();
+  }
+  try { return process.cwd(); } catch { return '/'; }
+}
+
+function expandPath(tok, home, cwd, realCwd) {
   const out = [];
-  for (let tok of text.split(TOKEN)) {
-    if (!tok || (!tok.includes('/') && !tok.startsWith('.'))) continue;
-    if (tok.startsWith('~/')) tok = home.replace(/\/$/, '') + tok.slice(1);
-    out.push(tok);
-    if (tok.startsWith('/')) {
-      try { const real = realpathSync(tok); if (real !== tok) out.push(real); } catch { /* not there: the literal path is judged */ }
+  if (tok.startsWith('~/')) tok = home.replace(/\/$/, '') + tok.slice(1);
+  out.push(tok);
+  if (tok.startsWith('/')) {
+    const norm = normalize(tok);
+    if (norm !== tok) out.push(norm);
+    try { const real = realpathSync(tok); if (!out.includes(real)) out.push(real); } catch { /* not there */ }
+  } else {
+    const bases = realCwd !== cwd ? [cwd, realCwd] : [cwd];
+    for (const base of bases) {
+      const joined = resolve(base, tok);
+      if (!out.includes(joined)) out.push(joined);
+      try { const real = realpathSync(joined); if (!out.includes(real)) out.push(real); } catch { /* not there */ }
+    }
+  }
+  return out;
+}
+
+function candidates(text, home, cwd = '/', wholePath = false) {
+  let realCwd = cwd || '/';
+  try { realCwd = realpathSync(realCwd); } catch { /* not there */ }
+  if (wholePath) {
+    const tok = text.trim();
+    return tok ? expandPath(tok, home, cwd, realCwd) : [];
+  }
+  const out = [];
+  for (const tok of text.split(TOKEN)) {
+    if (!tok || tok.includes('://')) continue;
+    if (tok.startsWith('-') && !tok.includes('/')) continue;
+    for (const c of expandPath(tok, home, cwd, realCwd)) {
+      if (!out.includes(c)) out.push(c);
     }
   }
   return out;
@@ -68,7 +100,7 @@ export function classify(p, tool) {
 const REASONS = { allow: '', check: "contrôle de divulgation avant l'envoi",
   ask: 'action sensible : accord de Monsieur requis', deny: 'refusé par la politique de cette porte' };
 
-export function decide(p, { tool, args, iface = 'api', depth = 0, home = '/root' }) {
+export function decide(p, { tool, args, iface = 'api', depth = 0, home = '/root', cwd = null }) {
   args = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   // the generic door is judged as what it opens; listing what it holds or reading a tool's description opens nothing
   const looking = tool === 'mcp__walter__walter_call' && (!args.tool || args.describe === true);
@@ -79,9 +111,10 @@ export function decide(p, { tool, args, iface = 'api', depth = 0, home = '/root'
   if (cls === 'delegate' && depth >= maxDepth) {
     return { ...base, decision: 'deny', rule: 'never.max_depth', reason: `délégation refusée : profondeur maximale (${maxDepth}) atteinte` };
   }
+  const effCwd = effectiveCwd(args, cwd);
   const texts = cls === 'shell' ? strings(args) : (p.path_keys || []).flatMap((k) => strings(args[k]));
   for (const text of texts) {
-    for (const cand of candidates(text, home)) {
+    for (const cand of candidates(text, home, effCwd, cls !== 'shell')) {
       const g = prot(p, cand);
       if (g) return { ...base, decision: 'deny', rule: `never.paths:${g}`,
         reason: "refusé : fichier de secrets ou d'accès (jamais lu ni écrit par un agent ; passer par walter-secret exec)" };

@@ -210,6 +210,23 @@ def inject_mode(runtime: str) -> str:
 PREFLIGHT_WAIT_S = 7        # how long the hook waits for the pack; sent with the request, the preflight answers inside it
 
 
+def _context_preflight_headers() -> dict[str, str]:
+    hdr = {"Content-Type": "application/json"}
+    tok = (os.environ.get("WALTER_CONTEXT_TOKEN") or "").strip()
+    if not tok:
+        try:
+            inst = subprocess.run(["walter", "instance", "path"], capture_output=True, text=True, timeout=5).stdout.strip()
+            if inst:
+                p = Path(inst) / "bootstrap" / "context-preflight.token"
+                if p.is_file():
+                    tok = p.read_text(encoding="utf-8").strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if tok:
+        hdr["Authorization"] = f"Bearer {tok}"
+    return hdr
+
+
 def context_pack(prompt: str, runtime: str, session_id: str, transcript: str | None, run_id: str | None) -> str:
     """walter-context's pack for this message (plan → retrieval → assembly), through the warm preflight service.
     Raises on any failure: the caller falls back to the legacy memory block."""
@@ -223,7 +240,7 @@ def context_pack(prompt: str, runtime: str, session_id: str, transcript: str | N
            "exclude_blocks": ["capabilities"]}           # DSH's profile already carries the modules' presentation
     port = os.environ.get("WALTER_CONTEXT_PREFLIGHT_PORT", "8897")
     r = urllib.request.Request(f"http://127.0.0.1:{port}/preflight?inject=1", data=json.dumps(req).encode(),
-                               headers={"Content-Type": "application/json"})
+                               headers=_context_preflight_headers())
     with urllib.request.urlopen(r, timeout=PREFLIGHT_WAIT_S) as resp:
         out = json.loads(resp.read())
     if out.get("error") or not out.get("plan"):
@@ -244,7 +261,7 @@ def preflight_plan(prompt: str, runtime: str, session_id: str, transcript: str |
            "privacy_class": "local_only" if secret else "cloud_allowed", "run_id": run_id}
     port = os.environ.get("WALTER_CONTEXT_PREFLIGHT_PORT", "8897")
     r = urllib.request.Request(f"http://127.0.0.1:{port}/preflight", data=json.dumps(req).encode(),
-                               headers={"Content-Type": "application/json"})
+                               headers=_context_preflight_headers())
     with urllib.request.urlopen(r, timeout=7) as resp:
         return json.loads(resp.read())
 

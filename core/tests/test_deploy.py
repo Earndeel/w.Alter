@@ -151,7 +151,7 @@ class RepairTests(Tree):
         self.assertTrue(deploy.call_in_progress(lambda *a, **k: R('not json')))
 
     def test_decide_gates(self):
-        stale = {'unit': 'walter-llm', 'stale': True}
+        stale = {'unit': 'walter-skills', 'stale': True}
         self.assertEqual(deploy.decide({'unit': 'x', 'stale': False}), 'none:fresh')
         self.assertEqual(deploy.decide(stale, now=T0), 'restart')
         self.assertEqual(deploy.decide(stale, last_restart=T0 - 600, now=T0), 'defer:rate_limited')
@@ -164,7 +164,60 @@ class RepairTests(Tree):
         self.assertEqual(deploy.decide({'unit': 'walter-engine', 'stale': True}, busy=1, now=T0), 'defer:turn_in_flight')
         self.assertEqual(deploy.decide(stale, now=T0, enabled=False), 'defer:repair_disabled')
         self.assertEqual(deploy.plan({'services': [stale]}, history={}, now=T0, enabled=False),
-                         {'walter-llm': 'defer:repair_disabled'})
+                         {'walter-skills': 'defer:repair_disabled'})
+
+    def test_safeguards_before_the_switch_is_opened(self):
+        """2026-12-10: code still being written, changed code that no longer compiles, model calls open on the gateway."""
+        from unittest import mock
+        # a stale row says which changed files a restart would load for the first time
+        f = facts(['/usr/local/bin/walter-python', '-m', 'uvicorn', 'mem_lib.gateway:app', '--port', '1'])
+        write(self.root / 'mem' / 'mem_lib' / 'llm.py', 'import json\n', T0 + 600)
+        write(self.root / 'mem' / 'mem_lib' / 'db.py', 'import os\n', T0 + 300)
+        row = self.assess(f)
+        self.assertEqual([Path(x).name for x in row['changed']], ['llm.py', 'db.py'])
+        row['unit'] = 'walter-skills'
+        # an editor wrote the newest file 60 s ago: wait; 11 minutes later: restart; a future mtime does not hold it
+        self.assertEqual(deploy.decide(row, now=T0 + 660), 'defer:code_settling')
+        self.assertEqual(deploy.decide(row, now=T0 + 600 + deploy.SETTLE_S + 60), 'restart')
+        self.assertEqual(deploy.decide(row, now=T0), 'restart')
+        # the new code does not compile: the restart would crash the service; the guardian is told which file
+        broken = write(self.root / 'mem' / 'mem_lib' / 'llm.py', 'def f(:\n', T0 + 600)
+        later = T0 + 600 + deploy.SETTLE_S + 60
+        self.assertEqual(deploy.decide(row, now=later), 'defer:code_broken')
+        self.assertEqual(deploy.broken_code(row['changed']), str(broken))
+        self.assertIsNone(deploy.broken_code([str(self.root / 'engine' / 'missing.py'), '/x/a.mjs']))
+        write(broken, 'import json\n', T0 + 600)
+        self.assertEqual(deploy.decide(row, now=later), 'restart')
+        # the model gateway: never while a call is open, nor when that cannot be known
+        llm = {'unit': 'walter-llm', 'stale': True}
+        for seen, action in ((2, 'defer:model_call_in_flight'), (None, 'defer:model_call_in_flight'), (0, 'restart')):
+            with mock.patch.object(deploy, 'model_calls_in_flight', return_value=seen):
+                self.assertEqual(deploy.decide(llm, now=T0), action)
+        with mock.patch.object(deploy, 'model_calls_in_flight', side_effect=AssertionError('only the gateway')):
+            self.assertEqual(deploy.decide({'unit': 'walter-skills', 'stale': True}, now=T0), 'restart')
+
+    def test_model_calls_in_flight_counts_client_connections(self):
+        class R:
+            def __init__(self, out):
+                self.stdout = out
+        listen = ('LISTEN 0 2048 127.0.0.1:8894 0.0.0.0:* users:(("python",pid=4242,fd=7))\n'
+                  'LISTEN 0 4096 127.0.0.1:9999 0.0.0.0:* users:(("other",pid=7,fd=3))\n')
+        quiet = '0 0 127.0.0.1:1082 127.0.0.1:38302\n0 0 127.0.0.1:43062 127.0.0.1:8894\n'   # outbound to it ≠ in
+        busy = quiet + '0 0 127.0.0.1:8894 127.0.0.1:51000\n0 0 127.0.0.1:8894 127.0.0.1:51002\n'
+        established = iter([quiet, busy, quiet])
+
+        def runner(cmd, **k):
+            if cmd[0] == 'systemctl':
+                return R('4242\n')
+            return R(listen if '-Htlnp' in cmd else next(established))
+        slept = []
+        self.assertEqual(deploy.model_calls_in_flight('walter-llm', runner, samples=3, every=2, sleep=slept.append), 2)
+        self.assertEqual(slept, [2, 2])
+        self.assertEqual(deploy.model_calls_in_flight('walter-llm', lambda c, **k: R('0\n'), sleep=slept.append), None)
+        self.assertIsNone(deploy.model_calls_in_flight(
+            'walter-llm', lambda c, **k: R('4242\n' if c[0] == 'systemctl' else ''), sleep=slept.append))
+        self.assertIsNone(deploy.model_calls_in_flight(
+            'walter-llm', lambda c, **k: (_ for _ in ()).throw(OSError()), sleep=slept.append))
 
     def test_turns_in_flight_reads_open_engine_runs(self):
         class R:

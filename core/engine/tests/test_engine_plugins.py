@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-SUITES = [HERE / "plugins.test.mjs", HERE / "policy.test.mjs", HERE.parents[1] / "security" / "tests" / "policy.test.mjs",
+# engine/plugins.test.mjs and engine/policy.test.mjs tested DSH's JS plugins (loaded from /opt/dsh): archived 2026-12-10
+# with DSH gone (uninstalled 2026-11-18), in /root/archive/2026/retired-dsh-plugin-tests-20261210/
+SUITES = [HERE.parents[1] / "security" / "tests" / "policy.test.mjs",
           HERE.parents[1] / "interfaces" / "api" / "tests" / "api.test.mjs"]
 
 

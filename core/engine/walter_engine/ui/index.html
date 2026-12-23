@@ -7,7 +7,8 @@
 <title>W.Alter</title>
 <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
 <!-- ?v= = 10 premiers caractères du sha256 du fichier : Cloudflare impose 4 h de cache navigateur aux .css/.js (browser_cache_ttl), une nouvelle version doit changer d'adresse. -->
-<link rel="stylesheet" href="/ui/style.css?v=7f6605d829">
+<link rel="stylesheet" href="/ui/style.css?v=0f56831857">
+<link rel="stylesheet" href="/ui/tools.css?v=eafa02ab5d">
 </head>
 <body>
 <div id="app">
@@ -22,6 +23,10 @@
   <nav id="rail" aria-label="Sections">
     <button id="rail-chat" class="rail-btn" type="button" aria-label="Conversations">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 1 3.2 6.4L4 19.5l1.1-3.1A7.9 7.9 0 0 1 4 12z"/></svg>
+    </button>
+    <!-- Dot (Monsieur 16/12) : son agent ChatGPT dans son propre onglet ; la pastille = ce que Dot a écrit pendant son absence -->
+    <button id="rail-dot" class="rail-btn" type="button" aria-label="Dot" hidden>
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.00 3.70 A3.6 3.6 0 0 1 17.87 6.13 A3.6 3.6 0 0 1 20.30 12.00 A3.6 3.6 0 0 1 17.87 17.87 A3.6 3.6 0 0 1 12.00 20.30 A3.6 3.6 0 0 1 6.13 17.87 A3.6 3.6 0 0 1 3.70 12.00 A3.6 3.6 0 0 1 6.13 6.13 A3.6 3.6 0 0 1 12.00 3.70z"/><path d="M8.7 11.2q1.15-1.3 2.3 0M13 11.2q1.15-1.3 2.3 0M9.7 14.1q2.3 1.9 4.6 0"/></svg><span class="rail-badge" id="dot-badge" hidden></span>
     </button>
     <div id="rail-panels"></div>
     <div class="rail-spacer"></div>
@@ -39,7 +44,7 @@
       </button>
       <label class="side-search" id="side-search" hidden>
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
-        <input id="portal-search" type="search" aria-label="Rechercher une conversation" placeholder="Rechercher" autocomplete="off">
+        <input id="portal-search" type="search" aria-label="Rechercher une conversation" placeholder="Rechercher" autocomplete="off" data-bwignore="true" data-1p-ignore data-lpignore="true" data-form-type="other">
       </label>
       <button id="portal-toggle-side" class="icon-btn" type="button" aria-label="Masquer la barre latérale" title="Masquer la barre latérale" aria-controls="sidebar" aria-expanded="true">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M9.5 4v16"/></svg>
@@ -56,11 +61,20 @@
         <div class="tab-title">Récents</div>
         <ul id="sessions" class="list"></ul>
       </div>
+      <!-- Sections du panneau ouvert (bibliothèque des modèles, Monsieur 01/12) : sa barre du haut vit ici, comme les
+           conversations ; portal.js la remplit d'après ce que la page du panneau annonce. -->
+      <div class="tab-group" id="group-panel">
+        <ul class="list" id="panel-back-list"><li id="panel-back">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 1 3.2 6.4L4 19.5l1.1-3.1A7.9 7.9 0 0 1 4 12z"/></svg>
+          <span class="t">Conversations</span></li></ul>
+        <ul id="panel-nav" class="list" aria-label="Sections"></ul>
+      </div>
       <div class="tab-group" id="panels-wrap" hidden>
         <div class="tab-title">Panneaux</div>
         <ul id="panels" class="list"></ul>
       </div>
     </nav>
+    <div class="side-foot" id="panel-foot"><ul class="list" id="panel-run-list"></ul></div>
     <div class="side-foot" id="links-wrap" hidden>
       <div id="links"></div>
     </div>
@@ -79,6 +93,32 @@
       <span class="top-sep top-only" aria-hidden="true"></span>
       <div id="title" class="title">Nouvelle conversation</div>
       <span id="busy-dot" class="busy-dot" hidden title="En cours"></span>
+      <!-- Bibliothèque des modèles (Monsieur 01/12) : filtre « Mes choix ≠ n°1 » et notifications du Router, en haut à droite. -->
+      <div id="panel-top">
+        <button id="panel-filter" class="icon-btn" type="button" aria-pressed="false" aria-label="Mes choix ≠ n°1">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16l-6 7v5l-4 1.5v-6.5z"/></svg>
+          <span class="n" id="panel-filter-n"></span>
+        </button>
+        <button id="panel-bell" class="icon-btn" type="button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notif-menu">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>
+          <span class="badge" id="panel-bell-n" hidden></span>
+        </button>
+      </div>
+      <!-- Outils (Monsieur 01/12) : fichiers de la VM, terminal, navigateur — ouvrent la carte grise de droite (tools.js). -->
+      <div id="tools-btns">
+        <button id="tools-chat" class="icon-btn" type="button" aria-pressed="false" aria-controls="tools-pane" aria-label="Conversation à droite" title="Une 2e conversation, à droite">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-8.5L6 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/></svg>
+        </button>
+        <button id="tools-files" class="icon-btn" type="button" aria-pressed="false" aria-controls="tools-pane" aria-label="Fichiers" title="Fichiers de la VM">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>
+        </button>
+        <button id="tools-term" class="icon-btn" type="button" aria-pressed="false" aria-controls="tools-pane" aria-label="Terminal" title="Terminal">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4"/></svg>
+        </button>
+        <button id="tools-browser" class="icon-btn" type="button" aria-pressed="false" aria-controls="tools-pane" aria-label="Navigateur" title="Navigateur">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5S9.7 5.9 12 3.5z"/></svg>
+        </button>
+      </div>
       <button id="portal-toggle-documents" class="docs-btn" type="button" aria-label="Documents" title="Documents" aria-controls="portal-inspector" aria-expanded="false">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M14.5 4v16"/></svg>
       </button>
@@ -89,18 +129,45 @@
       <section id="chat">
         <div id="messages" aria-live="polite">
           <div id="welcome" class="welcome">
+            <canvas id="welcome-orb" aria-hidden="true"></canvas>
             <div class="welcome-name" id="welcome-name">W.Alter</div>
             <div class="welcome-tag" id="welcome-tag">Bonjour Monsieur. Que puis-je faire pour vous ?</div>
           </div>
           <div id="thread"></div>
-          <div id="working" class="working" hidden><span class="spinner"></span> W.Alter travaille…</div>
+          <div id="working" class="working" role="status" aria-label="W.Alter réfléchit" hidden><canvas id="working-orb" aria-hidden="true"></canvas></div>
         </div>
         <form id="composer" autocomplete="off">
-          <textarea id="input" rows="1" placeholder="Écrivez à W.Alter…" enterkeyhint="send"></textarea>
+          <!-- Fichiers du message (Monsieur 02/12) : bouton +, collage ou glisser-déposer ; app.js remplit #attached. -->
+          <div id="attached" aria-label="Fichiers joints" hidden></div>
+          <!-- Citations (Monsieur 16/12) : le passage surligné ou le message auquel il répond, envoyés en tête du message -->
+          <div id="quote-bar" aria-label="Citations" hidden></div>
+          <button id="attach-btn" type="button" aria-label="Ajouter des fichiers" title="Ajouter des fichiers (ou les coller, ou les glisser ici)">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <input id="attach-file" type="file" multiple hidden>
+          <!-- data-bwignore & co : les gestionnaires de mots de passe (Bitwarden…) laissent la saisie tranquille (02/12). -->
+          <textarea id="input" name="walter-message" rows="1" placeholder="Écrivez à W.Alter…" aria-label="Message" enterkeyhint="send" autocomplete="off" data-bwignore="true" data-1p-ignore data-lpignore="true" data-form-type="other"></textarea>
           <div class="composer-row">
             <button id="route-chip" class="route-chip" type="button" aria-haspopup="menu" title="Choisir le modèle">Auto</button>
             <span class="hint">Entrée pour envoyer · Maj + Entrée pour aller à la ligne</span>
             <button id="stop" class="btn danger" type="button" aria-label="Arrêter" title="Arrêter" hidden>Arrêter</button>
+            <!-- Choix du modèle à côté du bouton d'envoi (Monsieur 01/12 : plus de bande noire en bas). -->
+            <button id="model-name" type="button" aria-haspopup="menu" aria-expanded="false" title="Modèle de la dernière réponse"></button>
+            <!-- Dictée (Monsieur 12/12, « à la Claude ») : l'onde de la voix dans cette partie de la barre, le texte s'écrit
+                 en direct dans la saisie (poste stt_live) ; ✕ retire cette dictée, ✓ la garde ; une nouvelle dictée s'ajoute à la suite. -->
+            <div id="dictation" role="status" aria-live="polite" hidden>
+              <canvas id="dict-wave" aria-hidden="true"></canvas>
+              <span id="dict-state"></span>
+            </div>
+            <button id="mic" class="icon-round" type="button" aria-label="Dicter" title="Dicter">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+            </button>
+            <button id="dict-cancel" class="icon-round" type="button" aria-label="Annuler la dictée" title="Annuler (Échap)" hidden>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
+            </button>
+            <button id="dict-ok" class="icon-round fill" type="button" aria-label="Terminer la dictée" title="Terminer (Entrée)" hidden>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+            </button>
             <button id="send" class="send" type="submit" aria-label="Envoyer" title="Envoyer">Envoyer</button>
           </div>
         </form>
@@ -109,22 +176,45 @@
         <iframe id="panel-frame" title="Panneau" referrerpolicy="same-origin"></iframe>
       </section>
 
-      <aside id="portal-inspector" aria-label="Documents de la conversation" hidden>
-        <section class="insp-sec"><h2>Livrables</h2><div id="portal-deliverables"></div><p id="portal-deliverables-empty">Les fichiers produits dans cette conversation apparaîtront ici.</p></section>
-        <section class="insp-sec"><h2>Sources</h2><div id="portal-sources"></div><p id="portal-sources-empty">Les liens cités dans les réponses apparaîtront ici.</p></section>
+      <!-- Volet de la conversation (Monsieur 01/12) : Contexte, Sous-tâches, Livrables, Sources ; une zone vide est masquée,
+           chaque zone se replie (clic sur son titre, mémorisé) -->
+      <aside id="portal-inspector" aria-label="Contexte et documents de la conversation" hidden>
+        <!-- Décisions (Monsieur 10/12 : « sur la droite je veux voir quelles sont les Décisions, quel modèle tourne ») :
+             par tour, ce que Decision a choisi et le modèle qui a répondu ; le niveau de la conversation se règle ici -->
+        <section class="insp-sec" id="insp-context" data-sec="context" hidden><h2><button type="button" class="insp-h">Contexte<span class="insp-meta" id="ctx-meta"></span></button></h2><div class="insp-body" id="ctx-body"></div></section>
+        <section class="insp-sec" id="insp-tasks" data-sec="tasks" hidden><h2><button type="button" class="insp-h">Sous-tâches<span class="insp-meta" id="tasks-meta"></span></button></h2><div class="insp-body" id="tasks-body"></div></section>
+        <section class="insp-sec" id="insp-deliv" data-sec="deliv" hidden><h2><button type="button" class="insp-h">Livrables<span class="insp-meta"></span></button></h2><div class="insp-body"><div id="portal-deliverables"></div><p id="portal-deliverables-empty" hidden></p></div></section>
+        <section class="insp-sec" id="insp-sources" data-sec="sources" hidden><h2><button type="button" class="insp-h">Sources<span class="insp-meta"></span></button></h2><div class="insp-body"><div id="portal-sources"></div><p id="portal-sources-empty" hidden></p></div></section>
+        <p id="insp-none">Rien à afficher pour cette conversation pour l’instant.</p>
       </aside>
+      <!-- Fiche d'un élément souligné d'une réponse GPT web (Monsieur 30/11) : le panneau latéral de ChatGPT, dessiné ici. -->
+      <aside id="gpt-entity" aria-label="Fiche" hidden></aside>
     </div>
   </main>
   </div>
-  <!-- Bande noire du bas (ordinateur) : le modèle de la dernière réponse, aligné sous le bord droit de la saisie. -->
-  <div id="model-bar"><button id="model-name" type="button" aria-haspopup="menu" aria-expanded="false" title="Modèle de la dernière réponse"></button></div>
+  <!-- Volet Outils : sa propre carte grise, hors de la carte de la conversation (Monsieur 01/12). -->
+  <!-- En-tête du volet Outils (onglets, plein écran, fermer), monté dans la bande noire du haut (Monsieur 01/12). -->
+  <div id="tp-top" class="tp-head" hidden><div class="tp-title" id="tp-title">Outils</div><div id="tp-actions" style="display:flex;gap:2px"></div>
+      <button id="tp-full" class="icon-btn" type="button" aria-pressed="false" aria-label="Plein écran" title="Plein écran"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4.5h5.5V10M19.5 4.5 13.5 10.5M10 19.5H4.5V14M4.5 19.5l6-6"/></svg></button>
+      <button id="tp-close" class="icon-btn" type="button" aria-label="Fermer" title="Fermer"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <aside id="tools-pane" aria-label="Outils" hidden>
+    <div class="tp-resize" title="Glisser pour élargir · double-clic : largeur d'origine"></div>
+    <div class="tp-body" id="tp-body"></div>
+  </aside>
   <!-- Choix du modèle (Monsieur 29/11) : Auto = W.Alter et le Router ; GPT web = votre message tel quel à ChatGPT. -->
+  <div id="notif-menu" role="dialog" aria-label="Notifications" hidden>
+    <div class="nm-head"><b>Notifications</b><span id="notif-count"></span><button id="notif-clear" type="button" hidden>Effacer les lus</button></div>
+    <div id="notif-list"></div>
+  </div>
   <div id="model-menu" role="menu" aria-label="Modèle" hidden>
     <button type="button" role="menuitemradio" data-route=""><span class="mm-t">Auto</span><span class="mm-d">W.Alter répond, le Router choisit le modèle</span></button>
+    <button type="button" role="menuitemradio" data-route="opus"><span class="mm-t">Opus 5.5</span><span class="mm-d">W.Alter répond sur Opus 5.5 High, sans passer par Decision</span></button>
     <button type="button" role="menuitemradio" data-route="gpt-web"><span class="mm-t">GPT web</span><span class="mm-d">ChatGPT 6.2 High reçoit exactement ce que vous écrivez</span></button>
+    <button type="button" role="menuitemradio" data-route="dot"><span class="mm-t">Dot</span><span class="mm-d">Votre agent ChatGPT : sa conversation, ses réponses et ses autorisations ici</span></button>
   </div>
 </div>
-<script type="module" src="/ui/app.js?v=981c398d33"></script>
-<script type="module" src="/ui/portal.js?v=31479af973"></script>
+<script type="module" src="/ui/app.js?v=31ffacd230"></script>
+<script type="module" src="/ui/portal.js?v=af921bde6f"></script>
+<script type="module" src="/ui/tools.js?v=5f190b4ca7"></script>
 </body>
 </html>

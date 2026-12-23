@@ -61,6 +61,14 @@ async def serve(settings: config.Settings) -> int:
         s.should_exit = True
     await engine.stop()
     await asyncio.wait(tasks, timeout=5)
+    for s in servers:
+        proxy = getattr(getattr(getattr(s, "config", None), "app", None), "state", None)
+        client = getattr(proxy, "proxy", None)
+        if client is not None and hasattr(client, "aclose"):
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001
+                pass
     waiter.cancel()
     if failed:
         log.error("a server stopped: %s", failed[0].exception())

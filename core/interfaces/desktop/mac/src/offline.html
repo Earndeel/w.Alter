@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>W.Alter</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;color:#ececec;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}
+  body{display:flex;align-items:center;justify-content:center;-webkit-app-region:drag}
+  .box{text-align:center;max-width:420px;padding:24px}
+  h1{font-size:20px;font-weight:600;margin:0 0 8px}
+  p{color:#9b9b9b;margin:0 0 20px}
+  button{-webkit-app-region:no-drag;border:0;border-radius:18px;padding:8px 18px;background:#01B7FF;color:#000;font:inherit;font-weight:600;cursor:pointer}
+</style></head>
+<body><div class="box">
+  <h1>Walter est injoignable</h1>
+  <p id="why">Pas de connexion au Portal pour l'instant. Nouvel essai automatique dans <span id="s">10</span> s.</p>
+  <button id="retry" type="button">Réessayer</button>
+</div>
+<script>
+  const url = new URLSearchParams(location.search).get('url') || 'https://portal.walter-ai.cloud';
+  const go = () => location.replace(url);
+  document.getElementById('retry').onclick = go;
+  let n = 10; const s = document.getElementById('s');
+  setInterval(() => { n -= 1; s.textContent = Math.max(n, 0); if (n <= 0) { if (navigator.onLine) go(); else n = 10; } }, 1000);
+  addEventListener('online', go);
+</script>
+</body></html>

@@ -497,6 +497,12 @@ class Bot:
             except TelegramError:
                 pass
 
+    def _typing_once(self, chat: int) -> None:
+        try:
+            self.tg.call("sendChatAction", {"chat_id": chat, "action": "typing"}, timeout=10)
+        except TelegramError:
+            pass
+
     def _typing(self, chat: int, turn: Turn) -> None:
         """« écrit… » while nothing else shows the turn; once a native draft is on screen, that draft is kept alive
         instead (a 30-second preview, refreshed before it fades)."""
@@ -974,28 +980,31 @@ class Bot:
 
     def voice_text(self, chat: int, m: dict) -> str | None:
         """A voice note (or audio, video note) → its transcript by the Router's `stt` poste through walter-llm (lot E7,
-        2026-11-10: no longer Hermes' STT plugin). Echoed silently so the owner sees what was understood; a failure
-        is said and nothing is sent to the engine (never a guess)."""
+        2026-11-10: no longer Hermes' STT plugin). Not echoed back (owner 2026-11-30: he does not want his transcript
+        sent to him); a failure is said and nothing is sent to the engine (never a guess)."""
         f = m.get("voice") or m.get("audio") or m.get("video_note")
         if (f.get("file_size") or 0) > 20 << 20:
             self.send(chat, "⚠️ Note vocale trop lourde pour le bot Telegram (> 20 Mo) : non transcrite.")
             return None
         t0 = time.time()
         try:
-            self.tg.call("sendChatAction", {"chat_id": chat, "action": "typing"})
+            # the typing signal is its own Telegram round trip (~0.5 s, a new TLS connection): never wait for it
+            threading.Thread(target=self._typing_once, args=(chat,), daemon=True).start()
             info = self.tg.call("getFile", {"file_id": f["file_id"]})
             inbox = self.state.dir / "inbox" / str(chat)
             inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
             ext = Path(info.get("file_path") or "").suffix or ".ogg"
             path = self.tg.download(info["file_path"], inbox / f"{m['message_id']}-voice{ext}")
+            t1 = time.time()
             heard = transcribe(self.s["stt"], path)
         except (TelegramError, OSError, ValueError, KeyError) as e:
             log.warning("voice note not transcribed: %s", type(e).__name__)
             self.send(chat, f"⚠️ Je n'ai pas pu transcrire ta note vocale ({type(e).__name__}). Réessaie ou écris-moi.")
             return None
+        t2 = time.time()
         log.info("WALTER_VOICE %s", json.dumps({"seconds": f.get("duration"), "chars": len(heard),
-                                                  "ms": int((time.time() - t0) * 1000)}))
-        self.send(chat, f"🎤 « {heard} »", disable_notification=True)
+                                                  "ms": int((t2 - t0) * 1000), "fetch_ms": int((t1 - t0) * 1000),
+                                                  "stt_ms": int((t2 - t1) * 1000)}))
         # the file's path rides in the marker (18/11): the preflight's decision model reads the voice note itself
         # beside its transcript (walter_context.media, [media] audio); the main model reads the transcript
         return f"[note vocale de Telegram, transcrite ; audio : {path}] {heard}"

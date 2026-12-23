@@ -142,6 +142,7 @@ class Kernel:
         self.lane = asyncio.Lock()
         self.stderr = ""
         self.restored: dict | None = None
+        self.ended: str | None = None              # how the last cell ended (ok | error | interrupted)
         self.idle: asyncio.TimerHandle | None = None
         self.names: list[str] = []
         self.started_ms: int | None = None
@@ -421,6 +422,7 @@ class Kernel:
 
     def render(self, cell: dict, done: dict, timeout_s: float) -> tuple[str, str]:
         """(what the model sees, the whole output)."""
+        self.ended = done.get("status")            # ok | error | interrupted: the kernel's own word on this cell
         parts = []
         out = "".join(cell["out"])
         if out:
@@ -535,7 +537,9 @@ class PythonHost:
         timeout = max(1.0, min(timeout, 6 * 3600.0))
         k = await self.kernel(ex.agent)
         text, full = await k.cell(code, ex, timeout)
-        failed = full.startswith("Traceback") or "\n[interrupted" in full or full.startswith("[interrupted")
+        # said by the kernel, not guessed from the text (23/12/2026: a traceback opens on `File "<cell 1>"`, or follows
+        # what the cell printed: 77 failed cells of 30 days had been recorded as successes)
+        failed = k.ended != "ok"
         # the whole output stays in the journal (context_recover) under the same masking as the shown part
         return Result(text, failed, value=text, meta={"full": full[:FULL_KEPT], "full_chars": len(full)} if full != text else None)
 

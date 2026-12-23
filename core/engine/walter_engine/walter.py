@@ -27,10 +27,25 @@ class Doors:
         self.s = settings
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=3.0))
         self._memory_token = None
+        self._context_token = None
         self._context_root: Path | None = None
 
     async def close(self) -> None:
         await self.http.aclose()
+
+    def context_token(self) -> str | None:
+        """Dedicated Bearer token for walter-context-preflight (:8897) from @instance/bootstrap/context-preflight.token."""
+        if self._context_token is None:
+            tok = (os.environ.get("WALTER_CONTEXT_TOKEN") or "").strip()
+            if not tok:
+                p = config.instance_root() / "bootstrap" / "context-preflight.token"
+                try:
+                    if p.is_file():
+                        tok = p.read_text(encoding="utf-8").strip()
+                except OSError:
+                    tok = ""
+            self._context_token = tok
+        return self._context_token or None
 
     # ── Memory gateway ──
     def memory_token(self) -> str | None:
@@ -72,7 +87,7 @@ class Doors:
 
     # ── Context ──
     async def preflight(self, body: dict, timeout_s: float) -> dict:
-        tok = self.memory_token()
+        tok = self.context_token()
         r = await self.http.post(f"{config.PREFLIGHT_URL}/preflight?inject=1", json=body, timeout=timeout_s,
                                  headers={"Authorization": f"Bearer {tok}"} if tok else {})
         r.raise_for_status()
@@ -88,7 +103,7 @@ class Doors:
     async def state_event(self, session_key: str, kind: str, payload: dict, *, thread_id: str | None = None,
                           run_id: str | None = None) -> None:
         """The living working state (Context): an event of the session. Fire and forget, bounded."""
-        tok = self.memory_token()
+        tok = self.context_token()
         try:
             await self.http.post(f"{config.PREFLIGHT_URL}/v1/state/event", timeout=1.5,
                                  headers={"Authorization": f"Bearer {tok}"} if tok else {},
@@ -99,7 +114,7 @@ class Doors:
             pass
 
     async def state(self, session_key: str) -> dict:
-        tok = self.memory_token()
+        tok = self.context_token()
         try:
             r = await self.http.get(f"{config.PREFLIGHT_URL}/v1/state", params={"session_id": session_key}, timeout=2.0,
                                     headers={"Authorization": f"Bearer {tok}"} if tok else {})
@@ -108,7 +123,7 @@ class Doors:
             return {}
 
     async def reassess(self, body: dict) -> dict:
-        tok = self.memory_token()
+        tok = self.context_token()
         try:
             r = await self.http.post(f"{config.PREFLIGHT_URL}/v1/reassess", json=body, timeout=4.0,
                                      headers={"Authorization": f"Bearer {tok}"} if tok else {})
@@ -122,7 +137,20 @@ class Doors:
         return self._context_root
 
     async def bridge(self, request: dict, timeout_s: float = 30.0) -> dict:
-        """walter-context's compaction bridge: one JSON in, one JSON out, in a bounded subprocess."""
+        """walter-context's compaction bridge: warm HTTP (:8897/v1/window|/v1/live-observe) first, subprocess fallback."""
+        op = request.get("op")
+        http_path = {"window": "/v1/window", "live_observe": "/v1/live-observe"}.get(op)
+        if http_path:
+            tok = self.context_token()
+            try:
+                r = await self.http.post(f"{config.PREFLIGHT_URL}{http_path}", json={"version": 1, **request},
+                                         timeout=timeout_s, headers={"Authorization": f"Bearer {tok}"} if tok else {})
+                if r.status_code == 200:
+                    res = r.json()
+                    if isinstance(res, dict) and res.get("version") == 1 and res.get("engine") == "walter-context":
+                        return res
+            except Exception:  # noqa: BLE001 — fall back to CLI bridge seamlessly
+                pass
         root = self.context_root()
         if root is None:
             raise RuntimeError("walter-context unavailable: `walter path context` gave no root")

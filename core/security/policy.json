@@ -25,6 +25,10 @@
     "commands": [
       "\\bbw\\s+(unlock|get|export|list|login|serve)\\b",
       "\\bwalter-secret\\s+(get|file|grant\\s+access)\\b",
+      "\\bwalter-secret\\s+grant\\s+env\\b",
+      "\\bbw-unlock\\b[^;&|\\n]*--print\\b",
+      "(?:^|[^\\w-])vault\\s+(get|decrypt|export)\\b",
+      "\\b(?:walter-secret\\s+(?:grant\\s+)?exec|walter-cloudflare)\\b[^;&|\\n]*\\s--\\s+(?:(?:/usr/bin/|/bin/)?(?:printenv|env)|export|set)\\b",
       "\\bBW_SESSION=",
       "/user/[^/\\s]+/bootstrap\\b"
     ],
@@ -51,6 +55,7 @@
       "mcp__walter__memory_reflect",
       "mcp__walter__memory_view",
       "mcp__walter__finance_query",
+      "mcp__walter__finance_totals",
       "mcp__walter__person_lookup",
       "mcp__walter__logs_*",
       "mcp__walter__vault_search",
@@ -85,6 +90,8 @@
       "team_task_create",
       "team_task_update",
       "mcp__walter__memory_retain",
+      "mcp__walter__memory_learn",
+      "mcp__walter__memory_correct",
       "mcp__walter__vault_put",
       "mcp__walter__skill_propose",
       "mcp__walter__skill_patch",

@@ -1,0 +1,13 @@
+{
+  "name": "walter-mac",
+  "productName": "W.Alter",
+  "version": "1.3.0",
+  "description": "W.Alter pour le Mac : le Portal dans une fenêtre native (raccourcis globaux, barre des menus, notifications, fichiers).",
+  "main": "src/main.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "45.7.0",
+    "@electron/packager": "20.3.1"
+  }
+}

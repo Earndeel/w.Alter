@@ -41,6 +41,9 @@ RESTART_EVERY_S = 3600              # one restart per service per hour
 TURN_MAX_S = 1800                   # an open engine run older than this is not a turn in flight
 ENGINE_UNITS = {'walter-engine', 'dsh-web', 'walter-telegram'}   # interrupting them drops a running owner turn
 CALL_UNITS = {'walter-voice'}   # interrupting it cuts a live Telegram call (2026-11-29)
+MODEL_UNITS = {'walter-llm'}    # interrupting it fails every model call in flight: engine turns, long memory runs
+SETTLE_S = 600                  # code changed less than this ago may still be mid-edit: let the editor finish
+MODEL_SAMPLES, MODEL_SAMPLE_S = 5, 2.0   # a long run calls the gateway one call after another: watch ~10 s for a gap
 ENGINE_RUNTIMES = {'walter', 'dsh'}   # Memory run plane: native engine (17/11) and the DSH rollback
 PYTHON = re.compile(r'(^|/)(python3?(\.\d+)?|walter-python)$')
 
@@ -375,7 +378,21 @@ def assess(unit, facts, declared=None, **kw):
         row['stale'] = mtime > facts['started_at'] + TOLERANCE_S
         if row['stale']:
             row['behind_s'] = int(mtime - facts['started_at'])
+            row['changed'] = changed_since(code['files'], facts['started_at'] + TOLERANCE_S)
     return row
+
+
+def changed_since(files, ts, limit=50):
+    """Code files modified after ``ts``, newest first: what a restart would load for the first time."""
+    out = []
+    for f in files:
+        try:
+            m = os.stat(f).st_mtime
+        except OSError:
+            continue
+        if m > ts:
+            out.append((m, f))
+    return [f for _, f in sorted(out, reverse=True)[:limit]]
 
 
 # ---- registry ---------------------------------------------------------------------------------------------------
@@ -439,8 +456,18 @@ def repair_enabled():
         return False
 
 
+def _ts(iso):
+    try:
+        return datetime.fromisoformat(iso).timestamp() if iso else None
+    except (TypeError, ValueError):
+        return None
+
+
 def decide(row, last_restart=None, busy=None, now=None, enabled=True):
-    """What the repair would do for one service: restart | defer:<reason> | none:<reason>."""
+    """What the repair would do for one service: restart | defer:<reason> | none:<reason>.
+    Safeguards before the switch is opened (2026-12-10): code still being written (changed < SETTLE_S ago; a mtime in
+    the future, clock skew, does not hold it), changed Python that no longer compiles (the restart would crash the
+    service: the guardian sees which file), model calls open on the gateway."""
     now = now or _now()
     if not row.get('stale'):
         return 'none:fresh'
@@ -448,11 +475,63 @@ def decide(row, last_restart=None, busy=None, now=None, enabled=True):
         return 'defer:repair_disabled'
     if last_restart and now - last_restart < RESTART_EVERY_S:
         return 'defer:rate_limited'
+    newest = _ts(row.get('newest_mtime'))
+    if newest is not None and 0 <= now - newest < SETTLE_S:
+        return 'defer:code_settling'
+    if broken_code(row.get('changed')):
+        return 'defer:code_broken'
     if row['unit'] in ENGINE_UNITS and busy != 0:
         return 'defer:turn_in_flight' if busy else 'defer:engine_state_unknown'
+    if row['unit'] in MODEL_UNITS and model_calls_in_flight(row['unit']) != 0:
+        return 'defer:model_call_in_flight'
     if row['unit'] in CALL_UNITS and call_in_progress():
         return 'defer:call_in_progress'
     return 'restart'
+
+
+def broken_code(files):
+    """First changed Python file that no longer compiles (a restart would load it and crash), else None."""
+    for f in files or ():
+        if not f.endswith('.py'):
+            continue
+        try:
+            compile(Path(f).read_bytes(), f, 'exec', dont_inherit=True)
+        except (SyntaxError, ValueError):
+            return f
+        except OSError:
+            continue
+    return None
+
+
+def model_calls_in_flight(unit, runner=subprocess.run, samples=None, every=None, sleep=time.sleep):
+    """Client connections open on the ports the unit listens on, watched MODEL_SAMPLES times (a model call holds its
+    connection until the answer ends; a run's calls follow one another). Highest count seen; None when unknown: the
+    caller then treats the gateway as busy."""
+    samples = samples or MODEL_SAMPLES
+    every = MODEL_SAMPLE_S if every is None else every
+    try:
+        pid = runner(['systemctl', 'show', '-p', 'MainPID', '--value', unit + '.service'],
+                     capture_output=True, text=True, timeout=15).stdout.strip()
+        listen = runner(['ss', '-Htlnp'], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired, AttributeError):
+        return None
+    if not pid.isdigit() or pid == '0':
+        return None
+    ports = {line.split()[3].rsplit(':', 1)[-1] for line in listen.splitlines()
+             if f'pid={pid},' in line and len(line.split()) > 3}
+    if not ports:
+        return None
+    seen = 0
+    for i in range(samples):
+        if i:
+            sleep(every)
+        try:
+            est = runner(['ss', '-Htn', 'state', 'established'], capture_output=True, text=True, timeout=15).stdout
+        except (OSError, subprocess.TimeoutExpired, AttributeError):
+            return None
+        seen = max(seen, sum(1 for cols in (line.split() for line in est.splitlines())
+                             if len(cols) > 2 and cols[2].rsplit(':', 1)[-1] in ports))
+    return seen
 
 
 def call_in_progress(runner=subprocess.run):
@@ -500,6 +579,8 @@ def restart(unit, *, dry_run=False, settle=10.0, facts=unit_facts, runner=subpro
                     enabled=enabled)
     out = {'unit': unit, 'stale': row.get('stale'), 'newest': row.get('newest'), 'started_at': row.get('started_at'),
            'action': action, 'dry_run': dry_run, 'repair_enabled': enabled}
+    if action == 'defer:code_broken':
+        out['broken'] = broken_code(row.get('changed'))
     if require_stale and action in ('none:fresh', 'defer:repair_disabled'):
         return {**out, 'ok': False, 'rc': 3}
     if action != 'restart' or dry_run:
