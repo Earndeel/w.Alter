@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from datetime import datetime, timezone
 from typing import Any
 
 from walter_router.analysis import catalog
@@ -22,8 +23,39 @@ TIE_MARGIN = {"AA Intelligence Index": 1.0, "Composite /100": 1.5}   # score poi
 ELO_TIE = 10.0                                  # Elo boards (Arena, AA arenas, Design Arena)
 
 
-def load() -> dict:
-    return json.loads(KNOWLEDGE.read_text())
+def load(now: datetime | None = None) -> dict:
+    """The owner's declarations, dated tiers applied (docs/PLAN.md lot 3, 2026-12-22): `levels.<task>.<Lx>.next` = {at,
+    pin, provider, fallbacks, description} replaces the tier from `at` on, at reading: no timer, and no writer can put
+    the old tier back. An unreadable date leaves the tier as it is (guardian: `dated_tiers`)."""
+    doc = json.loads(KNOWLEDGE.read_text())
+    now = now or datetime.now(timezone.utc)
+    for task, level, lv in _dated(doc):
+        at = _date(lv["next"].get("at"))
+        if at and now >= at and "/" in str(lv["next"].get("pin")):
+            new = {key: value for key, value in lv.pop("next").items() if key != "at"}
+            first = next(iter(new.get("fallbacks") or lv.get("fallbacks") or []), None)
+            lv.update({"provider": None, **new, "fallback": first, "when_quota_spent": first})
+    return doc
+
+
+def _dated(doc: dict) -> list[tuple[str, str, dict]]:
+    return [(task, level, lv) for task, levels in (doc.get("levels") or {}).items() if isinstance(levels, dict)
+            for level, lv in levels.items() if isinstance(lv, dict) and isinstance(lv.get("next"), dict)]
+
+
+def _date(text) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def unreadable_dates() -> list[dict]:
+    """Dated tiers that will never apply: a date that is not one, or a pin without its reasoning."""
+    return [{"tier": f"{task}/{level}", "at": lv["next"].get("at"), "pin": lv["next"].get("pin")}
+            for task, level, lv in _dated(json.loads(KNOWLEDGE.read_text()))
+            if not _date(lv["next"].get("at")) or "/" not in str(lv["next"].get("pin"))]
 
 
 KEEP = object()
@@ -36,13 +68,13 @@ def set_level(task: str, level: str, pin: str, why: str, provider: str | None = 
     Writes the instance's own copy and keeps the previous file in config/router/history/."""
     import os
     import tempfile
-    from datetime import datetime, timezone
     doc = load()
     lv = ((doc.get("levels") or {}).get(task) or {}).get(level)
     if not isinstance(lv, dict):
         raise KeyError(f"no declared level {task}/{level}")
     if "/" not in pin:
         raise ValueError("pin must be model_id/variant")
+    lv.pop("next", None)          # a tier chosen now replaces the change that was planned for it
     lv.update({"pin": pin, "provider": provider})
     if not provider:
         lv.pop("provider")
@@ -57,6 +89,10 @@ def set_level(task: str, level: str, pin: str, why: str, provider: str | None = 
         lv.pop("when_quota_spent", None)
         if when_quota_spent:
             lv["when_quota_spent"] = when_quota_spent
+    if lv.get("fallbacks"):   # the ordered list stays true: a chosen relay leads it, the tier's own model leaves it
+        lead = fallback if fallback is not KEEP and fallback else when_quota_spent if when_quota_spent is not KEEP else None
+        lv["fallbacks"] = [f for f in dict.fromkeys([lead, *lv["fallbacks"]] if lead else lv["fallbacks"])
+                           if f.partition("/")[0] != pin.partition("/")[0]]
     doc.setdefault("changes", []).append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                           "level": f"{task}/{level}", "pin": pin, "why": why})
     target = instance.own_file("knowledge.json")
@@ -183,16 +219,30 @@ def tie_break(conn, task: str, rows: list[dict], score="quality", unit="quality_
 
 # --- decision -------------------------------------------------------------------------------------------
 
+def level_chain(task: str, level: str | None) -> list[str]:
+    """The owner's ordered fallbacks of a text tier (22/12/2026): « model_id/variant », one per subscription. One list for
+    every case: the tier's quota spent, a refused call, a failing provider."""
+    lv = ((load().get("levels") or {}).get(task) or {}).get(level or "")
+    return [p for p in (lv.get("fallbacks") or []) if "/" in p] if isinstance(lv, dict) else []
+
+
+def specialists() -> dict:
+    """The owner's rule for specialised text tasks (22/12/2026), or {} when none is declared: `included_bonus` (points of
+    100 a model gets when a subscription serves it), `fallback_level` (tier tried before any paid route), `reasoning`."""
+    rule = load().get("specialists") or {}
+    return rule if rule.get("enabled") else {}
+
+
 def level_fallback(task: str, level: str | None) -> str | None:
     """Declared fallback (model_id/variant) of a text tier, used when every route of the pinned model fails."""
     lv = ((load().get("levels") or {}).get(task) or {}).get(level or "")
-    return lv.get("fallback") if isinstance(lv, dict) else None
+    return (next(iter(level_chain(task, level)), None) or lv.get("fallback")) if isinstance(lv, dict) else None
 
 
 def level_when_quota_spent(task: str, level: str | None) -> str | None:
     """Declared model (model_id/variant) of a text tier once every account of its model's subscription is spent."""
     lv = ((load().get("levels") or {}).get(task) or {}).get(level or "")
-    pin = lv.get("when_quota_spent") if isinstance(lv, dict) else None
+    pin = (next(iter(level_chain(task, level)), None) or lv.get("when_quota_spent")) if isinstance(lv, dict) else None
     return pin if pin and "/" in pin else None
 
 

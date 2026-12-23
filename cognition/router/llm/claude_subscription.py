@@ -77,6 +77,12 @@ def owned_payload(payload: dict, native: dict, model: str) -> dict:
     if not isinstance(system, list):
         raise TransportError("invalid_system")
     out["system"] = [{"type": "text", "text": blocks[0]["text"]}, *system]
+    # Opus 4.7+ / 5.x return thinking blocks with empty text unless asked (default display "omitted"); LiteLLM maps
+    # reasoning_effort to {type: adaptive} only. Ask for the readable summary: the engine shows it as the model's
+    # reasoning steps (Monsieur 16/12/2026). Same thinking and billing either way; the raw chain is never exposed.
+    thinking = out.get("thinking")
+    if isinstance(thinking, dict) and thinking.get("type") == "adaptive" and "display" not in thinking:
+        out["thinking"] = {**thinking, "display": "summarized"}
     return out
 
 

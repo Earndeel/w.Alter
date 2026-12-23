@@ -125,8 +125,9 @@ def test_unranked_releases_are_never_sent(conn):
     assert not [a for a in alerts.pending(conn) if a["kind"] == "unranked"]
 
 
-def test_new_best_for_a_specialised_task_is_the_only_kind_of_news(conn):
+def test_new_best_for_a_specialised_task_is_the_only_kind_of_news(conn, monkeypatch):
     from walter_router.serve import choose
+    monkeypatch.setattr(alerts, "buyable", lambda *a, **k: True)   # the fictitious newcomer has no offer (2026-12-03)
     prev = choose.latest_run(conn)
     old = conn.execute("""select model_id from models.selection where run_id = %s and task = 'coding' and level = 'best'
                           and rank = 1""", (prev,)).fetchone()["model_id"]
@@ -148,7 +149,7 @@ def test_new_best_for_a_specialised_task_is_the_only_kind_of_news(conn):
     # live alerts of the other kinds may be pending in the real catalog (pareto, nerf, plan changes, outages)
     assert {a["kind"] for a in pend} - {"board_down", "pareto", "nerf", "plan_change"} <= {"challenger", "tier", "new_best"}
     a = next(a for a in pend if a["kind"] == "new_best" and a.get("subject") == "zz-newcomer")   # not a live one
-    assert "proposé" in telegram.render([a], conn)
+    assert "à la place de" in telegram.render([a], conn)
     assert conn.execute("select pinned_model_id from models.preferences where task = 'coding'").fetchone()[
         "pinned_model_id"] == old                       # proposed, not switched
     alerts.verdict(conn, a["alert_id"], "adopted")      # « Passer au nouveau » pins the newcomer

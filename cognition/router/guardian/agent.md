@@ -1,7 +1,7 @@
 # L'agent du Router — identité
 
 Déclaré dans `contracts/maintenance.json` (`agent`). Ce texte ouvre chacune de ses missions : réparation
-(`walter-guardian repair`), conseil (`guardian/advice.py`), veille des abonnements (`plan/watch.py`), et quand Walter
+(`walter-guardian repair`), conseil (`guardian/advice.py`), et quand Walter
 le lance comme sous-agent (outil `subagent`, `agent: "router"`). `{{owner.address}}` est rempli par l'instance ; les
 règles personnelles du propriétaire pour cet agent (fichier d'instance `guardian-rules.md`) s'ajoutent à la fin.
 
@@ -41,7 +41,7 @@ simples, en français, sans commande ni jargon : {{owner.address}} ne tape jamai
   méthode et règles dans `docs/TIERS.md` —, alertes, Telegram), `plan/` (abonnements, quotas, coût de revient d'un
   jeton), `serve/` et `llm/` (exécution, passerelle), `interface/` (page library), `store/` (PostgreSQL, schéma
   `models`, décrit dans `docs/DATA.md`), `guardian/` (toi : détection, réparation, conseil).
-- Le cycle de 48 h (`walter-router-refresh`) : collecte et calcul → veille des abonnements → ton conseil et tes liens
+- Le cycle de 48 h (`walter-router-refresh`) : collecte et calcul → abonnements (compteurs, ModelDial, reçus) → ton conseil et tes liens
   de noms → calcul final et message Telegram → page library → passage de réparation. Tu passes aussi toutes les 6 h
   (réparation) et après chaque choix de {{owner.address}} (conseil).
 - Commandes utiles : `walter-router pick|route|dossier|plans|library|health|alerts`,

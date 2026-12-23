@@ -77,7 +77,7 @@ def state(conn, trigger: str = "manual", extra: dict | None = None) -> dict:
     declared = {}
     for lv in LEVELS:
         d = levels.get(lv) or {}
-        entry = {k: d.get(k) for k in ("pin", "provider", "fallback", "when_quota_spent", "evidence") if d.get(k)}
+        entry = {k: d.get(k) for k in ("pin", "provider", "fallback", "fallbacks", "when_quota_spent", "evidence") if d.get(k)}
         for key in ("pin", "fallback", "when_quota_spent"):
             if d.get(key):
                 mid, _, var = d[key].partition("/")
@@ -188,7 +188,8 @@ def _cycle_facts(conn) -> dict:
         h = health()
     except Exception as exc:  # noqa: BLE001 — the health check is a fact among others
         h = {"error": f"{type(exc).__name__}: {exc}"[:200]}
-    return {"review": d, "health": h,
+    from walter_router.plan import promotions
+    return {"review": d, "health": h, "temporary_offers": promotions.load(),
             "name_links_already_made": {k: v.get("model_id") for k, v in (aliases_admin.listing() or {}).items()}}
 
 
@@ -346,6 +347,14 @@ def _log(entry: dict) -> None:
         pass
 
 
+def temporary_offers(v: dict | None) -> list[dict]:
+    """The offers the agent read on the vendors' pages, recorded in the register once checked (plan/promotions.py)."""
+    from walter_router.plan import promotions, subscriptions
+    known = {s["id"] for s in subscriptions.load() if not s.get("retired")}
+    return [{"id": o.get("id"), "refused": promotions.add(o, known)}
+            for o in ((v or {}).get("offers") or [])[:5] if isinstance(o, dict)]
+
+
 def cycle_report(conn, v: dict | None, ran: dict, *, add=None, log_dir: Path | None = None,
                  now: datetime | None = None) -> dict:
     """The cycle's part of the verdict: name links applied through the validated add, report written."""
@@ -392,6 +401,7 @@ def run(trigger: str = "manual", extra: dict | None = None, dry_run: bool = Fals
         if trigger == "cycle":
             entry["cycle"] = cycle_report(conn, v, ran)
             entry["cycle"]["challenger_notes"] = notes_to_alerts(conn, v)
+            entry["cycle"]["offers"] = temporary_offers(v)
         sent = telegram.notify(conn) if notify and any(k.get("new") for k in kept) else {"sent": 0}
         conn.commit()
     if not v:

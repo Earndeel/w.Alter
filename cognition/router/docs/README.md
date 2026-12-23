@@ -22,6 +22,7 @@ référence technique et ne contient ni catalogue de modèles choisis, ni prix, 
 | Référence exploitable par des outils et empreintes des sources | [reference/catalog.json](reference/catalog.json) |
 | Vue générale du stockage, de sa provenance et des responsabilités | [DATA.md](DATA.md) |
 | Méthode de calcul des trois niveaux texte | [TIERS.md](TIERS.md) |
+| État du chantier et travail prévu (22/12/2026) | [PLAN.md](PLAN.md) |
 
 Le guide [CLAUDE-SUBSCRIPTION.md](CLAUDE-SUBSCRIPTION.md) décrit la route optionnelle d’abonnement Claude et la propriété du contexte/outillage par Walter.
 

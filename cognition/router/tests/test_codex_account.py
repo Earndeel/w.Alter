@@ -12,6 +12,9 @@ def test_windows_named_by_duration_not_position():
         "used_percent": 69, "limit_window_seconds": 604800, "reset_at": 0}}})
     assert w == [{"window": "weekly", "used_percent": 69.0, "resets_at": "1970-01-01T00:00:00+00:00",
                   "detail": {"plan": "plus"}}]
+    w = c.windows({"plan_type": "plus", "rate_limit_reset_credits": {"available_count": 0}, "rate_limit": {
+        "primary_window": {"used_percent": 1, "limit_window_seconds": 604800, "reset_at": 0}}})
+    assert w[0]["detail"]["reset_credits"] == 0        # « none left » is said, not guessed
 
 
 def test_headers_never_fail_on_an_opaque_token():

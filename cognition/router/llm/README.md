@@ -58,6 +58,20 @@ Live API ; un choix de Router qu'aucun adaptateur ne parle passe à la route sui
 (fatal) — jamais de bascule silencieuse vers STT → LLM → TTS. Les fermetures amont (~10 min chez Gemini) sont reprises
 avec le jeton de reprise du fournisseur. Journal sans contenu : une ligne `models.exec_log` par session.
 
+**Dictée par ChatGPT (Monsieur, 14/12/2026 : « directement connecté à ChatGPT », pas Gemini).** Règle de l'instance
+`web_services.chatgpt.dictation = true` (`@instance/config/llm/gateway.json`) : le poste `stt_live` (dictée du Portal,
+`/stt/live` du moteur) passe par la transcription de ChatGPT dans le compte de Monsieur (`web_dictation_rule` /
+`realtime_pick`, fournisseur `chatgpt-web`, adaptateur `WebDictation`), sans route Router derrière ; retirer la clé rend
+le poste au Router. La page chatgpt.com n'a pas de flux en direct (sondé le 14/12 : elle enregistre tout puis envoie une
+fois à `/backend-api/transcribe`). L'adaptateur découpe donc la voix aux pauses (VAD d'énergie sur le PCM 16 kHz, pause
+600 ms, coupe forcée à 25 s), encode chaque phrase en WebM/Opus (ffmpeg) et la fait transcrire par Browse
+(`walter_browse.converse.transcribe`, onglet léger connecté) dès qu'elle finit : finals dans l'ordre parlé, et pendant
+une phrase un aperçu toutes les 2 s. Après `audio.end`, le reste part en aperçus puis en UN seul final (le Portal se
+pose sur le premier final après `audio.end`). Mesuré le 14/12 : ~1,3 s par phrase, final 0,7–1,2 s après la fin de la
+parole ; rien n'est envoyé sans voix. ChatGPT garde l'audio 30 jours dans le compte (`asset_ttl`). Le filet du Portal
+(enregistrement entier → `POST /stt`, poste `stt`) reste celui du Router. Retour arrière :
+`/user/Lucas/backups/changes/2026-12-14-dictee-chatgpt/`.
+
 ## Abonnement Google AI Pro : transport OAuth (16/12/2026)
 
 La route `antigravity` sert les modèles Gemini par la connexion de la CLI officielle (grant `antigravity-subscription`)
@@ -74,6 +88,9 @@ pour tout appel fournisseur, adapte ensuite la mise en page au protocole de la r
 - **Claude** (`anthropic_protocol` : abonnement, Kie /claude, OpenRouter `anthropic/*`) : cache seulement jusqu'aux
   marqueurs (4 au plus). Le marqueur système de l'appelant est gardé (sinon un sur le texte système) ; un marqueur sur
   le dernier message seulement pour une conversation (plusieurs messages ou des outils), jamais sur un appel ponctuel.
+  Dès que l'appelant a marqué quelque chose, LiteLLM retire tous les points d'injection configurés : le marqueur du
+  dernier message est donc écrit par la passerelle elle-même, sur une copie (18/12 ; du 24/11 au 18/12 il manquait, et
+  chaque étape d'une conversation Claude repayait tout). Le gardien du Router surveille la relecture (`cache_drop`).
 - **Protocoles OpenAI** (Codex, Kie GPT, autres) : cache automatique de tout début répété ; marqueurs retirés, blocs
   système recollés avec une ligne vide en l'exact texte d'avant.
 - Codex : texte système en 1er message `developer` et clé `prompt_cache_key` = session hachée (`codex_prompt_cache`).

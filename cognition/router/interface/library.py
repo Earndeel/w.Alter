@@ -15,9 +15,10 @@ from walter_router.analysis import scoring
 from walter_router.analysis import select as sel
 from walter_router import instance
 
-PROV = {"openai-codex": "Codex (abonnement)", "codex": "Codex (abonnement)", "kie-codex": "Kie", "kie": "Kie",
-        "openrouter": "OpenRouter", "arnict": "Arnict", "venice": "Venice", "google-flow": "Flow", "claude-pro": "Claude Pro",
-        "antigravity": "Antigravity (AI Pro)"}
+PROV = {"openai-codex": "Codex (abonnement)", "codex": "Codex (abonnement)", "kie-codex": "Kie", "kie-gemini": "Kie", "kie": "Kie",
+        "openrouter": "OpenRouter", "nanogpt": "NanoGPT", "arnict": "Arnict", "venice": "Venice", "google-flow": "Flow",
+        "claude-pro": "Claude Pro", "antigravity": "Antigravity (AI Pro)", "google-ai-studio": "Google AI Studio",
+        "liquidai": "Liquid", "nace": "Nace"}
 MODES = {"text_to_video": "t2v", "image_to_video": "i2v", "text_to_image": "t2i", "image_edit": "i2i", "logo": "t2i",
          "graphic_design": "t2i", "music": "music", "tts": "tts", "video_edit": "v2v"}
 IMAGE_TOKENS = (1056, 4160)   # medium / high 1024x1024 output tokens (OpenAI gpt-image token tables)
@@ -60,7 +61,7 @@ def best_hosts(conn) -> dict[str, dict[str, dict]]:
 
 
 def _chat_price(offers: dict, mid: str, prov: str, hosts: dict | None = None) -> str:
-    key = {"kie-codex": "kie", "openai-codex": "codex"}.get(prov, prov)
+    key = {"kie-codex": "kie", "kie-gemini": "kie", "openai-codex": "codex"}.get(prov, prov)
     if key == "codex":
         return "inclus"
     best = (hosts or {}).get(mid) or {}
@@ -177,6 +178,24 @@ def boards_of(conn, task: str) -> tuple[str, str]:
     return " · ".join(fr), " · ".join(en)
 
 
+def _decision_route(conn, mid: str, price: str, provider: str) -> tuple[str, str]:
+    """(providers of the decision model in use, models tried after it), read from the chain the calls really follow."""
+    from walter_router.serve import intent
+    hosts = {"liquidai": "Liquid", "nace": "Nace", "cloudflare": "Cloudflare"}
+    same, after = [], []
+    for key in intent.chain(conn):
+        vendor, _, model = key.lstrip("~").partition("/")
+        host = hosts.get(vendor, "OpenRouter")
+        if model.replace(".", "-") == mid.replace(".", "-"):
+            same.append(f"{host} {price}".strip() if host == "OpenRouter" else host)
+        else:
+            canon = model.replace(".", "-")
+            name = _name(conn, canon)
+            name = (name if name != canon else model.replace("-", " ").title()).removeprefix(f"{host} ")
+            after.append(f"{name} ({host})")
+    return " → ".join(dict.fromkeys(same)) or provider, " → ".join(dict.fromkeys(after)) or "—"
+
+
 def rows(conn) -> list[dict]:
     from walter_router.serve.routes import with_execution   # late import (cli -> library)
     offers = sel.load_offers(conn, sel.latest_snapshots(conn))
@@ -213,9 +232,15 @@ def rows(conn) -> list[dict]:
             row["score_raw"] = round(raw["s"], 1) if raw and raw["s"] else None
         if iface == "decisions":   # the AA Decision Index also lists LLMs: compare decision models only
             need = set(e["modes"] or [])
+            measured = comp
             comp = [c for c in comp if any(o["interface"] == "decisions" and need <= set(o.get("modes") or [])
                                            for o in offers.get(c["model_id"], []))]
         top = comp[0] if comp else None
+        # the cards' rivals (portal_view.py), plus the model in use when it is measured but filtered above: a pin served
+        # outside the catalogue of offers (Liquid's own API) is written d1.2 there and d1-2 on the board
+        kept = {c["model_id"] for c in comp}
+        row["ranking"] = [(c["model_id"], round(c["composite"])) for c in (measured if iface == "decisions" else comp)
+                          if c["model_id"] in kept or c["model_id"] == mid.replace(".", "-")]
         row.update(model=_name(conn, mid) + (f' ({d["variant"]})' if d.get("variant") else ""), model_id=mid,
                    chosen_by="méthode des niveaux" if task == "general" else
                    ("toi" if e["pinned_model_id"] else "calcul"),
@@ -252,7 +277,9 @@ def rows(conn) -> list[dict]:
                                                media_exec.openrouter_id(conn, mid)) if cfg else []
             provs = " → ".join(f'{PROV.get(p, p)} {_media_price(offers, mid, p, iface)}'.strip() for p in order)
             flow = d.get("mode") == "manual_ui" or d.get("provider") == "google-flow"
-            row["providers"] = (f"Flow à la main → {provs} (si payant)" if flow else provs) or "pas de fournisseur branché"
+            # a service called outside media_exec (live voice, dictation) has its provider in the pick, not in the media map
+            direct = PROV.get(d.get("provider") or "") if (d.get("route") or {}).get("callable") else None
+            row["providers"] = (f"Flow à la main → {provs} (si payant)" if flow else provs) or direct or "pas de fournisseur branché"
             fb = media_exec.fallback_models(conn, task, role, mid, mode, n=1) if cfg else []
             # 2026-10-22: the fallback is the same model on its next provider, another model only when declared
             nxt = [PROV.get(p, p) for p in order[1:]] + (["Kie (payant)"] if flow and "kie" in order[:1] else [])
@@ -269,8 +296,8 @@ def rows(conn) -> list[dict]:
             row["subscription"] = "—"
         else:   # decisions
             o = [x for x in offers.get(mid, []) if x["interface"] == "decisions" and x.get("price_in_1m") is not None]
-            row["providers"] = f'OpenRouter {catalog.money(o[0]["price_in_1m"])} $/M' if o else "OpenRouter"
-            row["fallback"] = "Mercury Decide (gratuit) → Clef"
+            row["providers"], row["fallback"] = _decision_route(
+                conn, mid, f'{catalog.money(o[0]["price_in_1m"])} $/M' if o else "", PROV.get(d.get("provider") or "", "OpenRouter"))
             row["subscription"] = "—"
         if row.get("score_raw") is not None:
             row["score"] = row.pop("score_raw")
@@ -438,6 +465,23 @@ CF = instance.host().get("cloudflare_cli", "")   # the instance's Cloudflare hel
 _STAMP = re.compile(r"Page générée le [^.<]*")
 
 
+def portal_page():
+    """The library drawn for Walter's Portal (« Modèles » panel, 2026-12-01), next to the site build, never deployed to
+    Cloudflare Pages; served by walter-router-control on its Portal loopback listener."""
+    return (instance.host_path("site_build") or SITE).parent / "portal" / "index.html"
+
+
+def write_portal(conn, rs: list[dict] | None = None, ctx: dict | None = None) -> int:
+    from walter_router.interface import page
+    out = portal_page()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    html = page.render(conn, rows(conn) if rs is None else rs, _context(conn) if ctx is None else ctx, portal=True)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(html)
+    tmp.replace(out)
+    return len(html)
+
+
 def differs(new_html: str, published_html: str | None) -> bool:
     """The page says something new (its generation time aside)."""
     return published_html is None or _STAMP.sub("", new_html) != _STAMP.sub("", published_html)
@@ -452,7 +496,9 @@ def follow(conn) -> dict:
         published = (build / "fr" / "index.html").read_text()
     except OSError:
         published = None
-    if not differs(page.render(conn, rows(conn), _context(conn)), published):
+    rs, ctx = rows(conn), _context(conn)
+    write_portal(conn, rs, ctx)   # the Portal copy follows every pass (it shows the same live state)
+    if not differs(page.render(conn, rs, ctx), published):
         return {"changed": False}
     return {"changed": True, **publish(conn)}
 
@@ -477,7 +523,9 @@ def publish(conn, deploy: bool = True) -> dict:
         for k, v in fill.items():
             text = text.replace(k, v)
         dest.write_text(text)
-    html = page.render(conn, rows(conn), _context(conn))   # French page; v2 (Muse Wonder) rejected 2026-10-14
+    rs, ctx = rows(conn), _context(conn)
+    html = page.render(conn, rs, ctx)   # French page; v2 (Muse Wonder) rejected 2026-10-14
+    write_portal(conn, rs, ctx)         # Portal « Modèles » panel (2026-12-01)
     (build / "index.html").write_text(translate.to_english(html))   # English by default (2026-10-14)
     (build / "fr").mkdir(exist_ok=True)                                  # French page at /fr/, same layout
     (build / "fr" / "index.html").write_text(html)

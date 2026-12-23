@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from walter_router.analysis import identity
 from walter_router.analysis import select as sel
 from walter_router import instance
-from walter_router.plan import declared
+from walter_router.plan import declared, spend
 
 CONFIG = instance.config_path("subscriptions.json")
 CLAUDE_PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS") or Path.home() / ".claude" / "projects")
@@ -59,8 +61,8 @@ def _add(acc: dict, model: str, **kinds: float) -> None:
         row[k] += v or 0
 
 
-def claude_code_usage(since: datetime | None, root: Path = CLAUDE_PROJECTS) -> dict:
-    """Tokens per Claude model in the Claude Code transcripts (each API call once)."""
+def claude_code_usage(since: datetime | None, root: Path = CLAUDE_PROJECTS, until: datetime | None = None) -> dict:
+    """Tokens per Claude model in the Claude Code transcripts (each API call once), between `since` and `until`."""
     acc: dict = {}
     seen: set = set()
     floor = since.timestamp() - 3600 if since else 0
@@ -79,7 +81,8 @@ def claude_code_usage(since: datetime | None, root: Path = CLAUDE_PROJECTS) -> d
                 if not isinstance(m, dict) or not m.get("usage") or not str(m.get("model", "")).startswith("claude"):
                     continue
                 key, ts = (m.get("id"), d.get("requestId")), d.get("timestamp")
-                if key in seen or not ts or (since and datetime.fromisoformat(ts.replace("Z", "+00:00")) < since):
+                at = datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else None
+                if key in seen or not at or (since and at < since) or (until and at > until):
                     continue
                 seen.add(key)
                 u = m["usage"]
@@ -91,35 +94,120 @@ def claude_code_usage(since: datetime | None, root: Path = CLAUDE_PROJECTS) -> d
     return acc
 
 
-def codex_cli_usage(since: datetime | None, root: Path = CODEX_SESSIONS) -> dict:
-    """Tokens per model of Codex CLI / Codex Desktop sessions (last cumulative token_count of each session)."""
+@contextmanager
+def _rollout(path: Path):
+    if path.suffix == ".zst":
+        with subprocess.Popen(["zstd", "-dc", "--", str(path)], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, errors="replace") as reader:
+            yield reader.stdout
+            if reader.wait():
+                raise OSError("Codex archive could not be read")
+    else:
+        with path.open(errors="replace") as reader:
+            yield reader
+
+
+def codex_cli_usage(since: datetime | None, root: Path = CODEX_SESSIONS, until: datetime | None = None) -> dict:
+    """Per-model deltas in persisted Codex rollouts, including resumed threads and archives."""
     acc: dict = {}
+    seen: set = set()
     floor = since.timestamp() if since else 0
-    for path in root.glob("**/*.jsonl"):
-        if path.stat().st_mtime < floor:
-            continue
-        total, model = None, None
-        with path.open(errors="ignore") as fh:
-            for line in fh:
-                if '"total_token_usage"' in line or '"model"' in line:
+    archives = root.parent / "archived_sessions"
+    paths = [*root.rglob("*.jsonl"), *archives.glob("rollout-*.jsonl"),
+             *archives.glob("rollout-*.jsonl.zst")]
+    fields = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+    for path in paths:
+        key = path.name.removesuffix(".zst")
+        try:
+            if key in seen or path.stat().st_mtime < floor:
+                continue
+            with _rollout(path) as fh:
+                previous = (0, 0, 0, 0)
+                model = forked_at = None
+                eligible = True
+                for line in fh:
+                    if not eligible or not any(marker in line for marker in
+                                               ('"session_meta"', '"turn_context"', '"total_token_usage"')):
+                        continue
                     try:
                         d = json.loads(line)
                     except ValueError:
                         continue
                     p = d.get("payload") or {}
-                    info = p.get("info") if isinstance(p, dict) else None
-                    if isinstance(info, dict) and info.get("total_token_usage"):
-                        total = info["total_token_usage"]
-                    if isinstance(p, dict) and isinstance(p.get("model"), str):
-                        model = p["model"]
-        if total and model:
-            cached = total.get("cached_input_tokens") or 0
-            _add(acc, identity.normalize("codex", model)[0], input=(total.get("input_tokens") or 0) - cached,
-                 cache_read=cached, cache_write=total.get("cache_write_input_tokens"), output=total.get("output_tokens"))
+                    if not isinstance(p, dict):
+                        continue
+                    if d.get("type") == "session_meta":
+                        eligible = p.get("model_provider") in (None, "openai", "codex")
+                        if p.get("forked_from_id") and d.get("timestamp"):
+                            forked_at = datetime.fromisoformat(d["timestamp"])
+                    elif d.get("type") == "turn_context":
+                        model = p.get("model") or model
+                    total = (p.get("info") or {}).get("total_token_usage")
+                    if p.get("type") != "token_count" or not total:
+                        continue
+                    current = tuple(int(total.get(field) or 0) for field in fields)
+                    if current[0] + current[3] < previous[0] + previous[3]:
+                        previous = (0, 0, 0, 0)
+                    inp, cached, written, out = (max(0, a - b) for a, b in zip(current, previous))
+                    previous = current
+                    at = datetime.fromisoformat(d["timestamp"]) if d.get("timestamp") else None
+                    if ((since and (at is None or at < since)) or (until and (at is None or at >= until))
+                            or (forked_at and at and at < forked_at) or model == "codex-auto-review"
+                            or not model or not (inp or out or written)):
+                        continue
+                    cached = min(inp, cached)
+                    _add(acc, identity.normalize("codex", model)[0], input=inp - cached,
+                         cache_read=cached, cache_write=written, output=out)
+            seen.add(key)
+        except FileNotFoundError:
+            continue  # a thread can be archived while the report is running
     return acc
 
 
-def walter_claude_usage(since: datetime | None, sub: dict | None = None) -> dict:
+def codex_activity(since: datetime, until: datetime, *, journal: Path | None = None,
+                   root: Path = CODEX_SESSIONS, prices: dict | None = None) -> tuple[dict, dict]:
+    """Combine disjoint observations from the gateway and persistent Codex sessions."""
+    by_source = {"walter_memory": {}, "codex_sessions": codex_cli_usage(since, root, until),
+                 "other_walter": {}}
+    counts = {key: {"completed_calls": 0, "failed_calls": 0, "calls_without_tokens": 0}
+              for key in ("walter_memory", "other_walter")}
+    path = journal if journal is not None else instance.gateway_journal()
+    try:
+        calls, _ = spend.read(path, since)
+        gateway_available = True
+    except FileNotFoundError:
+        calls = []
+        gateway_available = False
+    for call in calls:
+        if call["provider"].split(":", 1)[0] != "codex" or call["_t"] >= until:
+            continue
+        source = "walter_memory" if call.get("agent") == "walter-memory" else "other_walter"
+        row = counts[source]
+        if not call["ok"]:
+            row["failed_calls"] += 1
+            continue
+        row["completed_calls"] += 1
+        if not (u := call.get("usage")):
+            row["calls_without_tokens"] += 1
+            continue
+        model = call.get("observed_model") or call.get("model") or call.get("model_id") or "unknown"
+        inp, out = int(u.get("in") or 0), int(u.get("out") or 0)
+        cached = min(inp, int(u.get("cached") or 0))
+        _add(by_source[source], identity.normalize("codex", model)[0],
+             input=inp - cached, cache_read=cached, output=out)
+    totals: dict = {}
+    sources = {}
+    for source, models in by_source.items():
+        for model, kinds in models.items():
+            _add(totals, model, **kinds)
+        stat = priced(models, prices or {})
+        sources[source] = {"tokens": stat["tokens"], "total_tokens": stat["total_tokens"], **counts.get(source, {})}
+        if source != "codex_sessions" and not gateway_available:
+            sources[source] = None
+    return totals, {"since": since.isoformat(), "until": until.isoformat(), "sources": sources}
+
+
+def walter_claude_usage(since: datetime | None, sub: dict | None = None, until: datetime | None = None) -> dict:
     """Actual model usage of the subscription bridge (not the CLI's synthetic acknowledgement), for one account:
     rows carry the subscription id that served them; rows from before accounts existed belong to `anthropic-pro`."""
     from walter_router.research.prices.claude_pro import settings
@@ -134,7 +222,8 @@ def walter_claude_usage(since: datetime | None, sub: dict | None = None) -> dict
         for line in source:
             try:
                 row = json.loads(line)
-                if row.get("id") in seen or (since and datetime.fromisoformat(row["at"]) < since):
+                at = datetime.fromisoformat(row["at"])
+                if row.get("id") in seen or (since and at < since) or (until and at > until):
                     continue
                 if sub and row.get("account", "anthropic-pro") != sub["id"]:
                     continue
@@ -149,12 +238,62 @@ USAGE = {"claude_code": claude_code_usage, "codex_cli": codex_cli_usage,   # her
          "walter_claude": walter_claude_usage}
 
 
-def usage(sub: dict, since: datetime | None) -> dict:
+def usage(sub: dict, since: datetime | None, until: datetime | None = None) -> dict:
     acc: dict = {}
     for src in sub["usage_sources"]:
-        for model, row in (USAGE[src](since, sub) if src == "walter_claude" else USAGE[src](since)).items():
+        rows = USAGE[src](since, sub, until=until) if src == "walter_claude" else USAGE[src](since, until=until)
+        for model, row in rows.items():
             _add(acc, model, **row)
     return acc
+
+
+POOL_DAYS = 28
+
+
+def _points_moved(readings: list[dict]) -> float:
+    """Meter points one account consumed over a run of readings: the rises inside a window, and the new window's
+    level after each reset (its reported reset drifts by a second between readings, hence the hour of tolerance)."""
+    total, prev = 0.0, None
+    for r in readings:
+        if prev is not None:
+            same = abs((r["resets_at"] - prev["resets_at"]).total_seconds()) < 3600
+            total += max(float(r["used_percent"]) - (float(prev["used_percent"]) if same else 0.0), 0.0)
+        prev = r
+    return total
+
+
+def measured_claude(conn, subs: list[dict], prices: dict, now: datetime | None = None) -> dict | None:
+    """Real capacity of ONE Claude subscription (Monsieur, 2026-12-14: « le calcul en parallèle » of ModelDial's
+    published figure), measured on the accounts together: the Claude Code transcripts do not say which account served
+    a call, and both accounts are emptied by them every week (2026-12-14: account 1 at 100 % with 2-48 $ of gateway
+    calls), so the API value of every Claude token this VM sent over the last four weeks is divided by the meter points
+    all accounts moved; 100 points = one subscription-week. Use outside the VM (claude.ai, phone) moves the meters
+    without tokens here: a floor. `uncached` values the same work without cache reads (which the Claude meter barely
+    counts): the capacity for work that cannot reuse a cache (an AA task, a memory read)."""
+    end = now or datetime.now(timezone.utc)
+    start = end - timedelta(days=POOL_DAYS)
+    points = 0.0
+    for sub in subs:
+        points += _points_moved(conn.execute(
+            """select used_percent, resets_at, read_at from models.subscription_usage where sub_id = %s
+               and window_name = 'weekly' and source = 'claude_usage_api' and resets_at is not null
+               and read_at between %s and %s order by read_at""", (sub["id"], start, end)).fetchall())
+    if points < MIN_POINTS:
+        return None
+    acc: dict = {}
+    for rows in (claude_code_usage(start, until=end), walter_claude_usage(start, None, until=end)):
+        for model, row in rows.items():
+            _add(acc, model, **row)
+    used = priced(acc, prices)
+    if used["api_value_usd"] <= 0:
+        return None
+    dv = used["api_value_usd"]
+    du = priced({m: {**r, "cache_read": 0} for m, r in acc.items()}, prices)["api_value_usd"]
+    return {"points": round(points, 1), "api_value_usd": dv, "usd_per_point": round(dv / points, 3),
+            "week_usd": round(100 * dv / points, 0), "month_usd": round(100 * dv / points * MONTH_WEEKS, 0),
+            "cache_read_share": round(used["tokens"]["cache_read"] / (used["total_tokens"] or 1), 3),
+            "uncached": {"api_value_usd": du, "month_usd": round(100 * du / points * MONTH_WEEKS, 0)},
+            "accounts": [x["id"] for x in subs], "from": start, "to": end, "floor": True}
 
 
 def list_prices(conn) -> dict:
@@ -242,11 +381,22 @@ def refresh(conn, only: str | None = None, min_age_s: float = 0) -> dict:
         try:
             if source == "codex_usage_api":
                 windows = read_codex()
-                prices = prices or list_prices(conn)
-                cumul = priced(usage(sub, None), prices)
                 for w in windows:
-                    w["detail"]["cumulative_api_value_usd"] = cumul["api_value_usd"]
-                    w["detail"]["cumulative_tokens"] = cumul["total_tokens"]
+                    if w["window"] == "weekly" and w["resets_at"]:
+                        ends = datetime.fromisoformat(w["resets_at"])
+                        try:
+                            models, observed = codex_activity(ends - WEEK, datetime.now(timezone.utc))
+                        except OSError:
+                            continue
+                        if observed["sources"]["walter_memory"] is None:
+                            continue
+                        prices = prices or list_prices(conn)
+                        cumul = priced(models, prices)
+                        w["detail"].update(cumulative_api_value_usd=cumul["api_value_usd"],
+                                           cumulative_tokens=cumul["total_tokens"], accounting="gateway_and_cli")
+            elif source == "antigravity_usage_cli":   # Google AI Pro, official Antigravity CLI (2026-12-04)
+                from walter_router.research.prices.antigravity import read_usage as read_antigravity
+                windows = read_antigravity()
             elif source == "claude_usage_api":
                 from walter_router.research.prices.claude_pro import read_usage
                 windows = read_usage(sub["id"])
@@ -296,9 +446,9 @@ def measured_point_value(readings: list[dict]) -> dict | None:
     by_window: dict = {}
     for r in readings:
         if r["detail"].get("cumulative_api_value_usd") is not None and r["resets_at"]:
-            by_window.setdefault(r["resets_at"], []).append(r)
+            by_window.setdefault((r["resets_at"], r["detail"].get("accounting")), []).append(r)
     best = None
-    for resets, rs in by_window.items():
+    for rs in by_window.values():
         rs = sorted(rs, key=lambda r: r["read_at"])
         dp = float(rs[-1]["used_percent"]) - float(rs[0]["used_percent"])
         dv = rs[-1]["detail"]["cumulative_api_value_usd"] - rs[0]["detail"]["cumulative_api_value_usd"]
@@ -316,11 +466,19 @@ def state(conn) -> list[dict]:
     prices = list_prices(conn)
     latest = conn.execute("""select * , extract(epoch from now() - read_at) as age_s
                              from models.latest_subscription_usage where source <> 'calibration'""").fetchall()
-    week_ago = datetime.now(timezone.utc) - WEEK
+    now = datetime.now(timezone.utc)
+    week_ago = now - WEEK
     out = []
+    pooled: dict = {}
     for sub in d["subscriptions"]:
         meter = next((r for r in latest if r["sub_id"] == sub["id"] and r["window_name"] == "weekly"), None)
-        used = priced(usage(sub, week_ago), prices)
+        codex = sub["meter"]["source"] == "codex_usage_api"
+        breakdown = None
+        if codex:
+            models, breakdown = codex_activity(week_ago, now)
+        else:
+            models = usage(sub, week_ago)
+        used = priced(models, prices)
         weekly_price = sub["price_usd_month"] / MONTH_WEEKS
         semi = []
         for v in sub.get("semianalysis_values", []):
@@ -330,11 +488,18 @@ def state(conn) -> list[dict]:
             semi.append({**v, "multiple": round(v["usd_month"] / sub["price_usd_month"], 1),
                          "tokens_month": tokens, "usd_per_m_full": sub["price_usd_month"] / tokens * 1e6 if tokens else None})
         mine = None
-        if sub["meter"]["source"] == "codex_usage_api":
+        if codex:
             rs = conn.execute("""select used_percent, resets_at, read_at, detail from models.subscription_usage
                                  where sub_id = %s and window_name = 'weekly' and source = 'codex_usage_api'
+                                 and detail->>'accounting' = 'gateway_and_cli'
                                  and read_at > now() - interval '35 days' order by read_at""", (sub["id"],)).fetchall()
             mine = measured_point_value(rs)
+        elif sub["meter"]["source"] == "claude_usage_api":
+            if "claude" not in pooled:     # one measure for all Claude accounts (see measured_claude)
+                pooled["claude"] = measured_claude(conn, [x for x in d["subscriptions"] if not x.get("retired")
+                                                          and (x.get("meter") or {}).get("source") == "claude_usage_api"],
+                                                   prices)
+            mine = dict(pooled["claude"]) if pooled["claude"] else None
         elif sub["meter"].get("calibrated") and meter and float(meter["used_percent"]) > 0:
             pct = float(meter["used_percent"])
             mine = {"week_usd": round(used["api_value_usd"] * 100 / pct, 0),
@@ -354,6 +519,7 @@ def state(conn) -> list[dict]:
                            if (short := next((r for r in latest if r["sub_id"] == sub["id"] and r["window_name"] == "session"), None))
                            else {})},
                     "usage_7d": {k: used[k] for k in ("tokens", "total_tokens", "api_value_usd", "unpriced_models")},
+                    **({"observed_usage_7d": breakdown} if breakdown else {}),
                     "usd_per_m_at_pace": weekly_price / used["total_tokens"] * 1e6 if used["total_tokens"] else None,
                     "measured_capacity": mine, "semianalysis": semi})
     return out

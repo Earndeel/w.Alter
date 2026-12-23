@@ -147,7 +147,8 @@ def _dispatch(conn, d: dict, spec: dict) -> dict[str, Any]:
         return {"ok": False, "error": "goal required: complete instructions for the sub-agent (it does not see the conversation)"}
     from walter_router.serve import engine
     if engine.enabled(d):   # lot E5: the loop is Walter Engine's; the Router decided and keeps the task record
-        return engine.run_text(d, spec, memory=_memory, persist=_persist_observations)
+        return engine.run_text({**d, "speciality": engine.speciality(conn, d.get("task"))}, spec, memory=_memory,
+                               persist=_persist_observations)
     return engine.unavailable(d, "engine_not_bound")   # SOCLE A6: never a second loop in the Router
 
 

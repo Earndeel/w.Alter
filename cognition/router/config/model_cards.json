@@ -1,0 +1,63 @@
+{
+ "_doc": "How to use each model (docs/PLAN.md lot 2, 22/12/2026), read by serve/cards.py. A field comes from the most specific entry that gives it: models (model@provider) > providers > families (first match) > default. Every entry says where its values come from: status documented | measured | assumed | conflict. read_factor / write_factor = API price of a cached / newly cached token against a plain one; quota_* = the same in a subscription's quota. mode: prefix (automatic), breakpoints (markers), none. shared_prefix = how the same long text followed by different questions is reused: marker, anchor (a fixed first exchange after it), automatic, none. context.effective = where quality starts to suffer, hard = never exceed. changes = values that apply from a date.",
+ "default": {
+  "source": "prudent default: no cache expected", "at": "2026-12-22", "status": "assumed",
+  "cache": {"mode": "none", "ttl_s": 0, "min_tokens": 1024, "read_factor": 1.0, "write_factor": 1.0, "shared_prefix": "none"},
+  "context": {"effective": 64000, "hard": 100000}
+ },
+ "families": [
+  {"match": ["claude-opus-5*", "claude-sonnet-5-5", "claude-sonnet-5-6"],
+   "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching", "at": "2026-12-22", "status": "documented",
+   "cache": {"mode": "breakpoints", "ttl_s": 300, "ttl_1h_s": 3600, "min_tokens": 512, "read_factor": 0.05, "write_factor": 1.25, "write_factor_1h": 2.0, "shared_prefix": "marker", "max_markers": 4, "lookback_blocks": 20, "broken_by": ["reasoning", "tools", "system"]},
+   "context": {"effective": 120000, "hard": 180000},
+   "facts": {"context.effective": {"source": "context/config/walter-context.toml", "status": "assumed"}, "context.hard": {"source": "context/config/walter-context.toml", "status": "assumed"}}},
+  {"match": ["claude-*"],
+   "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching", "at": "2026-12-22", "status": "documented",
+   "cache": {"mode": "breakpoints", "ttl_s": 300, "ttl_1h_s": 3600, "min_tokens": 1024, "read_factor": 0.1, "write_factor": 1.25, "write_factor_1h": 2.0, "shared_prefix": "marker", "max_markers": 4, "lookback_blocks": 20, "broken_by": ["reasoning", "tools", "system"]},
+   "context": {"effective": 120000, "hard": 180000},
+   "facts": {"cache.min_tokens": {"source": "512 to 4 096 by model, see the page's table", "status": "assumed"}, "context.effective": {"source": "context/config/walter-context.toml", "status": "assumed"}, "context.hard": {"source": "context/config/walter-context.toml", "status": "assumed"}}},
+  {"match": ["gpt-6-1-sol", "gpt-6-1-terra", "gpt-6-2-sol", "gpt-6-2-astra", "gpt-6-3-astra"],
+   "source": "https://developers.openai.com/api/docs/guides/prompt-caching", "at": "2026-12-22", "status": "documented",
+   "cache": {"mode": "prefix", "ttl_s": 1800, "min_tokens": 1024, "read_factor": 0.05, "write_factor": 1.25, "shared_prefix": "marker", "broken_by": ["reasoning", "tools", "system"]},
+   "context": {"effective": 96000, "hard": 160000},
+   "facts": {"context.effective": {"source": "context/config/walter-context.toml", "status": "assumed"}, "context.hard": {"source": "context/config/walter-context.toml", "status": "assumed"}}},
+  {"match": ["gpt-6*"],
+   "source": "https://developers.openai.com/api/docs/guides/prompt-caching", "at": "2026-12-22", "status": "documented",
+   "cache": {"mode": "prefix", "ttl_s": 1800, "min_tokens": 1024, "read_factor": 0.1, "write_factor": 1.25, "shared_prefix": "marker", "broken_by": ["reasoning", "tools", "system"]},
+   "context": {"effective": 96000, "hard": 160000},
+   "facts": {"context.effective": {"source": "context/config/walter-context.toml", "status": "assumed"}, "context.hard": {"source": "context/config/walter-context.toml", "status": "assumed"}}},
+  {"match": ["gemini-4*", "gemini-helium", "gemini-hydrogen"],
+   "source": "https://ai.google.dev/gemini-api/docs/caching", "at": "2026-12-22", "status": "documented",
+   "cache": {"mode": "prefix", "ttl_s": 300, "min_tokens": 4096, "read_factor": 0.05, "write_factor": 1.0, "shared_prefix": "automatic", "broken_by": ["reasoning", "tools", "system"]},
+   "changes": [{"at": "2027-01-12T00:00:00Z", "cache": {"write_factor": 1.25}}],
+   "context": {"effective": 64000, "hard": 200000},
+   "facts": {"cache.ttl_s": {"source": "no guaranteed duration before 12/01/2027, 5 min after", "status": "assumed"}, "context.effective": {"source": "context/config/walter-context.toml", "status": "assumed"}, "context.hard": {"source": "context/config/walter-context.toml", "status": "assumed"}}},
+  {"match": ["gemini-*"],
+   "source": "https://ai.google.dev/gemini-api/docs/caching", "at": "2026-12-22", "status": "documented",
+   "cache": {"mode": "prefix", "ttl_s": 300, "min_tokens": 4096, "read_factor": 0.1, "write_factor": 1.0, "shared_prefix": "automatic", "broken_by": ["reasoning", "tools", "system"]},
+   "context": {"effective": 64000, "hard": 200000},
+   "facts": {"cache.ttl_s": {"source": "no guaranteed duration", "status": "assumed"}, "context.effective": {"source": "context/config/walter-context.toml", "status": "assumed"}, "context.hard": {"source": "context/config/walter-context.toml", "status": "assumed"}}},
+  {"match": ["deepseek*"], "source": "context/config/walter-context.toml", "at": "2026-12-22", "status": "assumed",
+   "cache": {"mode": "prefix", "ttl_s": 3600, "min_tokens": 1024, "read_factor": 0.1, "write_factor": 1.0, "shared_prefix": "automatic"},
+   "context": {"effective": 64000, "hard": 110000},
+   "facts": {"cache.shared_prefix": {"source": "https://api-docs.deepseek.com/guides/kv_cache", "status": "documented"}}},
+  {"match": ["glm*"], "source": "context/config/walter-context.toml", "at": "2026-12-22", "status": "assumed",
+   "cache": {"mode": "prefix", "ttl_s": 600, "min_tokens": 1024, "read_factor": 0.2, "write_factor": 1.0, "shared_prefix": "automatic"},
+   "context": {"effective": 64000, "hard": 160000}}
+ ],
+ "providers": {
+  "claude-pro": {
+   "source": "serve/allocation.py (17/12/2026), measurement not kept", "at": "2026-12-22", "status": "assumed",
+   "cache": {"ttl_s": 290, "ttl_1h_s": 3540, "quota_read_factor": 0.05, "quota_write_factor": 1.25},
+   "facts": {"cache.ttl_s": {"source": "5 min documented, 10 s of margin", "status": "documented"}}},
+  "codex": {
+   "source": "serve/allocation.py (17/12/2026), measurement not kept", "at": "2026-12-22", "status": "assumed",
+   "cache": {"ttl_s": 1500, "quota_read_factor": 0.15, "quota_write_factor": 1.0, "shared_prefix": "anchor"},
+   "facts": {"cache.ttl_s": {"source": "22/12/2026, Sol: 3 641 of 3 667 tokens read again after 1500 s without any call (longer: not measured)", "status": "measured"},
+             "cache.shared_prefix": {"source": "22/12/2026, Sol and Astra: the subscription refuses markers; the same text followed by different questions = 0 %, with a fixed first exchange after it = 99 %", "status": "measured"}}},
+  "antigravity": {
+   "source": "gateway journal, 14 days to 22/12/2026: 0 % read on 144 calls", "at": "2026-12-22", "status": "measured",
+   "cache": {"mode": "none", "ttl_s": 0, "min_tokens": 1000000, "read_factor": 1.0, "write_factor": 1.0, "quota_read_factor": 1.0, "quota_write_factor": 1.0, "shared_prefix": "none"}}
+ },
+ "models": {}
+}

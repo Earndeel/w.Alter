@@ -11,11 +11,11 @@ import logging
 from walter_memory import bus
 
 from walter_router.store import db
-from walter_router.plan import subscriptions
+from walter_router.plan import promotions, subscriptions, work
 
 # Which subscription a runtime's turns spend: Codex CLI runs on ChatGPT (Codex), Claude Code on Claude Pro.
 SOURCE_SUBS = {"codex": "openai-plus", "claude_code": "anthropic-pro"}
-MIN_AGE_S = {"openai-plus": 120, "anthropic-pro": 300}
+MIN_AGE_S = {"openai-plus": 120, "anthropic-pro": 300, "google-ai-pro": 60}
 log = logging.getLogger("walter.router.quota")
 
 
@@ -26,6 +26,12 @@ def react(events: list[dict]) -> dict:
         for sub_id in subs:
             out.update(subscriptions.refresh(conn, sub_id, min_age_s=MIN_AGE_S.get(sub_id, 120)))
         conn.commit()
+        try:   # what became of the engine's works (never blocks the meters)
+            out["works"] = work.sync(conn)
+            conn.commit()
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+            log.exception("works")
     log.info("quota after %d events: %s", len(events), out)
     return out
 
@@ -34,6 +40,12 @@ def sweep() -> None:
     with db.connect() as conn:
         log.info("quota sweep: %s", subscriptions.refresh(conn, min_age_s=600))
         conn.commit()
+        try:   # a vendor reset worth pressing: one message to the owner (never blocks the meters)
+            said = promotions.watch(conn)
+            if said:
+                log.info("promotions: %s", said)
+        except Exception:  # noqa: BLE001
+            log.exception("promotions")
 
 
 def main() -> int:

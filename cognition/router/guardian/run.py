@@ -107,6 +107,14 @@ def reread_source(kind: str) -> dict:
     return {"ok": proc.returncode == 0 and "snapshot_id" in out and "error" not in out, **out}
 
 
+def board_still_empty(conn, inc: dict) -> bool:
+    """Read the board's source again (a fixed reader re-derives the same page too), then look at the board itself."""
+    source = (inc["detail"] or {}).get("source")
+    again = reread_source(source) if source else {"ok": False}
+    inc["detail"] = {**(inc["detail"] or {}), "reread": {k: again.get(k) for k in ("ok", "snapshot_id", "error")}}
+    return any(p["key"] == inc["key"] for p in checks.boards(conn))
+
+
 def _needs_agent(inc: dict) -> bool:
     if inc["attempts"] >= MAX_ATTEMPTS or _age_h(inc["last_attempt_at"]) < RETRY_AFTER_H:
         return False
@@ -125,6 +133,8 @@ def still_broken(conn, inc: dict) -> bool:
     kind, subject = inc["kind"], inc["subject"]
     if kind in ("source_stale", "source_error"):
         return not reread_source(subject)["ok"]
+    if kind == "board_empty":
+        return board_still_empty(conn, inc)
     if kind == "test_failure":
         if subject == checks.REFERENCE_TEST and checks.docs():   # the `docs` incident follows a stale reference
             return False
@@ -216,6 +226,10 @@ def handle(conn, inc: dict, budget: list[int], dry_run: bool = False) -> None:
         if again["ok"]:
             return _set(conn, inc, "resolved", {"outcome": "resolved", "reread": again})
         inc["detail"] = {**(inc["detail"] or {}), "reread_error": again.get("error")}
+    # An empty board: the page may already be back to its usual format; read it once more before the agent.
+    if kind == "board_empty" and inc["status"] == "open" and inc["attempts"] == 0 and not dry_run:
+        if not board_still_empty(conn, inc):
+            return _set(conn, inc, "resolved", {"outcome": "resolved", "reread": inc["detail"].get("reread")})
     if inc["status"] == "open" and inc["attempts"] >= MAX_ATTEMPTS:   # out of agent runs: the owner decides
         return _set(conn, inc, "needs_owner", {**(inc.get("verdict") or {}), "outcome": "needs_owner"})
     if inc["status"] in ("external", "needs_owner") or not _needs_agent(inc) or budget[0] <= 0:
@@ -236,9 +250,10 @@ def _message(inc: dict) -> str | None:
         q = v.get("question_fr")
         return f'{head} — besoin de vous\n\n{v.get("summary_fr") or inc["subject"]}' + (f"\n\n{q}" if q else "")
     if inc["status"] == "external" and _age_h(inc["opened_at"]) >= EXTERNAL_NOTICE_H:
-        if inc["kind"] in ("source_stale", "source_error"):    # a benchmark, not a provider (2026-11-22, owner)
+        if inc["kind"] in ("source_stale", "source_error", "board_empty"):  # a benchmark, not a provider (2026-11-22, owner)
             why = v.get("cause") or (inc["detail"] or {}).get("reread_error") or (inc["detail"] or {}).get("error")
-            return (f'{head} — benchmark illisible\n\nLe classement {SOURCE_NAMES.get(inc["subject"], inc["subject"])} '
+            src = (inc["detail"] or {}).get("source") if inc["kind"] == "board_empty" else inc["subject"]
+            return (f'{head} — benchmark illisible\n\nLe classement {SOURCE_NAMES.get(src, src)} '
                     f'ne se lit plus depuis {_age_h(inc["opened_at"]):.0f} h'
                     + (f' : {str(why)[:200]}' if why else '') + '. Le Router garde ses dernières données de ce '
                     "classement et réessaie à chaque passage ; aucun appel de modèle n'est touché.")

@@ -12,9 +12,10 @@ LEVELS = ("L1", "L2", "L3")
 # lenient, unverified) answer an unrestricted request only after every truly unrestricted one, flagged.
 POLICY = "coalesce(pr.content_policy, c.content_policy)"
 REQUIREMENTS = {"unrestricted": f"{POLICY} in ('unrestricted', 'permissive')", "open_weights": "c.open_weights",
-                # the model reads a video (OpenRouter input_modalities): image analysis of a video, its review
-                "video_input": "'video' = any(o.modes)"}
-INPUTS = {"video_input": ["video"]}   # requirement -> inputs every route of the choice must read
+                # the model reads a video or image (OpenRouter input_modalities)
+                "video_input": "'video' = any(o.modes)",
+                "vision": "'image' = any(o.modes)"}
+INPUTS = {"video_input": ["video"], "vision": ["image"]}   # requirement -> inputs every route of the choice must read
 
 
 def latest_run(conn) -> int | None:
@@ -132,6 +133,13 @@ def pick(conn, task: str, level: str | None = None, role: str | None = None,
     if task == "general" and not role and (level or "L1") in prefs:
         role = level or "L1"  # the owner's declared text tiers (knowledge.json "levels")
     pref = prefs.get(role or "default")
+    if task == "general" and pref:   # a dated tier counts from its minute, not from the next cycle's `declare`
+        from walter_router.analysis import knowledge   # late import (knowledge imports this module)
+        lv = ((knowledge.load().get("levels") or {}).get("general") or {}).get(pref["role"]) or {}
+        if "/" in (lv.get("pin") or ""):
+            model_id, variant = lv["pin"].split("/", 1)
+            pref = {**pref, "pinned_model_id": model_id, "pinned_variant": variant, "pinned_provider": lv.get("provider"),
+                    "note": lv.get("description") or pref["note"]}
     others = {r: {"model_id": p["pinned_model_id"], "note": p["note"]} for r, p in prefs.items()
               if r != (role or "default") and p["pinned_model_id"]}
     if pref and pref["pinned_model_id"]:

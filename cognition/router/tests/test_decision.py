@@ -33,6 +33,14 @@ def test_rows_identities_and_costs():
     assert rows["anthropic_claude-opus-5-5"]["variant"] == "max"
 
 
+def test_renamed_slug_field_still_read():
+    """AA 2026-11-27: `slug` became `contestantSlug` (+ `modelSlug`); the board went empty while only `slug` was read."""
+    renamed = [{**{k: v for k, v in r.items() if k != "slug"}, "contestantSlug": r["slug"],
+                "modelSlug": r["slug"].split("_", 1)[1]} for r in ROWS]
+    keys = [r["external_key"] for r in parse.parse_benchmarks("aa_decision", {"rows": renamed})]
+    assert keys == [r["slug"] for r in ROWS]
+
+
 def test_namespace_registered():
     assert "aa_decision" in identity.BENCHMARK_NAMESPACES
 

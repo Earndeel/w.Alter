@@ -12,15 +12,18 @@ import html
 import json
 import math
 import re
+import sys
 from datetime import datetime, timezone
 
 from walter_router.analysis import catalog
 from walter_router.analysis import select as sel
+from walter_router.interface import portal_view
 
 esc = html.escape
+_SELF = sys.modules[__name__]   # handed to portal_view, which reuses the helpers below (no circular import)
 TABS = [("home", "🏠", "Vue d'ensemble"), ("chat", "💬", "Texte"), ("image", "🖼️", "Image"), ("video", "🎬", "Vidéo"),
         ("audio", "🎧", "Audio & musique"), ("memory", "🔎", "Mémoire & recherche"), ("decisions", "🧭", "Décision"),
-        ("subs", "💳", "Abonnements")]
+        ("subs", "💳", "Abonnements"), ("providers", "🔌", "Fournisseurs")]
 TAB_OF = {"chat": "chat", "image": "image", "video": "video", "audio": "audio", "music": "audio", "decisions": "decisions",
           "transcription": "audio", "embedding": "memory", "rerank": "memory"}   # services (2026-10-17)
 LEVELS = {"L1": ("Économique", "Quotidien : réponses courtes, résumés, petites rédactions"),
@@ -28,14 +31,55 @@ LEVELS = {"L1": ("Économique", "Quotidien : réponses courtes, résumés, petit
           "L3": ("Haut de gamme", "Raisonnement profond, synthèse, enjeu important")}
 EFFORT = {"low": "faible", "medium": "moyenne", "high": "élevée", "xhigh": "très élevée", "max": "maximale"}
 ORIGIN = {"toi": "Ton choix", "calcul": "Calculé", "méthode des niveaux": "Méthode Pareto"}
-LOCK_SVG = ('<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" '
-            'stroke-linecap="round" aria-hidden="true"><rect x="3" y="7.2" width="10" height="7" rx="1.3"/>'
-            '<path class="shut" d="M5.2 7.2V5.2a2.8 2.8 0 0 1 5.6 0v2"/><path class="open" d="M5.2 7.2V5.2a2.8 2.8 0 0 1 5.5-.7"/></svg>')
+LOCK_SVG = ('<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" '
+            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect class="body" x="4" y="11" width="16" '
+            'height="10" rx="2.5"/><path class="shut" d="M7.5 11V7.5a4.5 4.5 0 0 1 9 0V11"/>'
+            '<path class="open" d="M7.5 11V6.5a4.5 4.5 0 0 1 8.6-1.9"/></svg>')
 LOCK_TITLE = {True: "Verrouillé : s’il est dépassé dans sa catégorie, le changement attend ta validation sur Telegram. "
                     "Cliquer pour déverrouiller.",
               False: "Déverrouillé : le router passe seul au modèle qui le dépasse et te prévient sur Telegram. "
                      "Cliquer pour verrouiller."}
 
+
+# The page's own header (site only): in the Portal the title is the Portal's top strip (« Bibliothèque des modèles »,
+# Monsieur 01/12) and the cycle button sits at the end of the tools row.
+RUN_HTML = ('<div class="run"><button id="runbtn" type="button">▶ Lancer le cycle complet</button>'
+            '<div id="runstate" class="mute small"></div></div>')
+HEADER_HTML = ('<div class="wrap"><header><div class="headrow"><div><div class="kicker">Walter Router</div>'
+               '<h1>Bibliothèque des modèles</h1></div>\n' + RUN_HTML + '</div>\n</header></div>')
+
+LANG_HTML = ('<div class="lang"><a href="/" data-lang="en">English</a><span class="sep">·</span>'
+             '<a href="/fr/" data-lang="fr" class="on">Français</a></div>')
+LANG_JS = """(function(){const want=localStorage.getItem('walterLang'),here=document.documentElement.lang;
+if(want&&want!==here){location.replace((want==='fr'?'/fr/':'/')+location.hash);return}
+document.querySelectorAll('.lang a').forEach(a=>a.addEventListener('click',()=>localStorage.setItem('walterLang',a.dataset.lang)))})();"""
+_EMOJI_H = re.compile(r"(<h[23][^>]*>)[^\w<«(]+\s")
+
+
+def _portalize(page: str) -> str:
+    """Portal variant: headings without their leading emoji (the Portal draws no emoji in its chrome)."""
+    page = re.sub(r'<section class="pane" data-pane="home" hidden data-off=1>.*?</section>', "", page, count=1, flags=re.S)
+    page = re.sub(r'(<button type="button" class="lock"[^>]*?) title="[^"]*"', r"\1", page)
+    return _EMOJI_H.sub(r"\1", page)
+
+
+# The Portal's panes and style live in portal_view.py (2026-12-23). Portal side card ↔ this page (same origin, through the
+# Portal's panel relay): the page announces its sections, the active one, the « Mes choix ≠ n°1 » filter and the cycle
+# state; the Portal sends back go / search / filter / run.
+PORTAL_BRIDGE = r"""if(window.parent!==window){const O=location.origin,lab=document.querySelector('label.f .mute');
+function navPost(){parent.postMessage({type:'walter-panel-nav',items:[...links].map(a=>({id:a.dataset.tab,label:a.dataset.label,count:a.dataset.count||''})),
+active:cur,filter:{label:'Mes choix ≠ n°1',count:lab?lab.textContent.replace(/[()]/g,''):'',on:d.checked},
+run:{label:'Lancer le cycle complet',disabled:rb.disabled,state:rs.textContent}},O)}
+const show0=show;show=t=>{show0(t);navPost()};
+new MutationObserver(navPost).observe(rs,{childList:true,characterData:true,subtree:true});
+new MutationObserver(navPost).observe(rb,{attributes:true,attributeFilter:['disabled']});
+window.addEventListener('message',e=>{if(e.origin!==O||e.source!==parent)return;const m=e.data||{};
+if(m.type==='walter-panel-go'&&m.id){show(m.id);history.replaceState(null,'','#'+m.id);scrollTo(0,0)}
+else if(m.type==='walter-panel-search'){q.value=m.q||'';filter()}
+else if(m.type==='walter-panel-filter'){d.checked=!!m.on;filter();navPost()}
+else if(m.type==='walter-panel-run'){if(!rb.disabled)rb.click()}
+else if(m.type==='walter-panel-hello')navPost()});
+navPost()}"""
 
 def _lock(task: str, role: str | None, locked: bool) -> str:
     """Padlock of one active model (owner 2026-11-16), sent to /api/lock (Access + HMAC), applied by walter-router lock."""
@@ -206,6 +250,21 @@ def _usd(x: float | None) -> str:
     return "—" if x is None else (f"{x:,.0f} $".replace(",", " ") if x >= 100 else f"{catalog.money(x)} $")
 
 
+def _codex_observed(usage: dict | None) -> str:
+    """Visible token totals by caller, within the same window as the global quota."""
+    sources = (usage or {}).get("sources") or {}
+    lines = []
+    for key, label in (("walter_memory", "Walter Memory"), ("codex_sessions", "Sessions Codex"),
+                       ("other_walter", "Autres appels W.Alter")):
+        entry = sources.get(key)
+        n = entry["total_tokens"] if entry is not None else None
+        count = f"{n:,}".replace(",", "\u202f") if n is not None else "—"
+        lines.append(f'<div>{label} · <b data-usage-source="{key}">{count}</b> tokens</div>')
+    return ('<div class="mute small" title="Tokens des journaux W.Alter et Codex de la VM. '
+            'Les usages hors VM et les sessions éphémères sans trace sont hors couverture.">'
+            f'{"".join(lines)}</div>')
+
+
 def _subscriptions(conn) -> tuple[str, int]:
     """Subscriptions pane (information only): our measurement on the owner's account + SemiAnalysis' plan values."""
     from walter_router.plan import subscriptions
@@ -234,7 +293,8 @@ def _subscriptions(conn) -> tuple[str, int]:
             f'<tr><td class="model">{esc(s["name"])}<div class="mute small">{esc(s["vendor"])}</div></td>'
             f'<td class="num">{s["price_usd_month"]} $<div class="mute small">par mois</div></td>'
             f'<td>{esc(s["execution"])}</td><td class="num">{meter}</td><td class="nw">{reset}</td>'
-            f'<td class="num">{_tok(u["total_tokens"])}</td>'
+            f'<td class="num">{_tok(u["total_tokens"])}'
+            f'{_codex_observed(s["observed_usage_7d"]) if "observed_usage_7d" in s else ""}</td>'
             f'<td class="num">{"—" if cached is None else f"{cached:.0f} %"}</td>'
             f'<td class="num">{_usd(u["api_value_usd"])}</td>'
             f'<td class="num strong">{_usd(s["usd_per_m_at_pace"])}</td></tr>')
@@ -286,7 +346,7 @@ def _subscriptions(conn) -> tuple[str, int]:
         '<th class="num">Valeur API par mois</th><th class="num">× le prix</th><th class="num">Tokens par mois</th>'
         f'<th class="num">Coût du million</th></tr></thead><tbody>{"".join(cap_rows)}</tbody></table></div>'
         '<p class="mute small note">Valeur API = tokens réellement consommés, au prix catalogue de l’éditeur. '
-        'Tokens vus sur la VM : Hermes et Codex pour ChatGPT Plus, Claude Code pour Claude Pro. '
+        'Pour ChatGPT Plus, les tokens observés proviennent des sessions Codex de la VM et du journal de Walter Router. '
         'Coût du million à ton rythme = prix de la semaine ÷ tokens de la semaine. '
         'Notre mesure ChatGPT = valeur API consommée entre deux lectures du compteur ÷ points gagnés, ramenée à 100 % '
         '(un plancher : l’usage hors de la VM fait monter le compteur sans tokens vus ici). '
@@ -326,7 +386,8 @@ def _consumption(conn) -> str:
         trs.append(
             f'<tr data-sub="{esc(r["id"])}"><td class="model">{esc(r["name"])}<div class="mute small">{price}</div></td>'
             f'<td class="num"><b data-k="used">{_pct(c.get("used_percent"))}</b>'
-            f'<div class="qbar"><i data-k="bar" style="width:{bar:.0f}%"></i></div></td>'
+            f'<div class="qbar"><i data-k="bar" style="width:{bar:.0f}%"></i></div>'
+            f'{_codex_observed(c.get("observed_usage")) if r["id"] == "openai-plus" else ""}</td>'
             f'<td class="num"><b data-k="value">{_usd(c.get("api_value_usd"))}</b><div class="mute small">'
             f'<span data-k="multiple">{"—" if c.get("multiple") is None else f"{c["multiple"]:g}".replace(".", ",")}</span> × le prix de la semaine</div></td>'
             f'<td class="num"><b data-k="left">{_tok(c.get("tokens_left"))}</b> tokens<div class="mute small">'
@@ -345,6 +406,31 @@ def _consumption(conn) -> str:
         '<p class="mute small note">Conversion sur ModelDial : quota mesuré du forfait sur le modèle de référence (celui des '
         'niveaux L1 à L3 quand le forfait les sert). Le compteur est commun à tous les modèles du forfait : la valeur '
         'est une lecture sur ce modèle, pas une somme. Compteurs relus après chaque tour d’agent et toutes les 30 minutes.</p></div>')
+
+
+def _providers(conn) -> tuple[str, int]:
+    """« Fournisseurs » pane (Monsieur 01/12): balance left on each prepaid provider, 7-day spend and how long it lasts,
+    then this week's share of each subscription (interface/providers.py). Built from the last stored check at publish
+    time, then drawn again from /api/providers (read live, free) as soon as the page opens; one renderer, in the page."""
+    from walter_router.interface import providers
+    try:
+        data = providers.items(conn, live=False)
+    except Exception as exc:  # noqa: BLE001 — the page must still publish
+        return f'<p class="notice">Soldes indisponibles : {esc(type(exc).__name__)}</p>', 0
+    blob = json.dumps(data, ensure_ascii=False, default=str).replace("</", "<\\/")
+    html_ = (
+        '<div class="block" id="prov"><h2>🔌 Fournisseurs</h2><p class="dek">Ce qu’il reste sur chaque compte prépayé, '
+        f'ce que Walter y a dépensé ces {data["spend_days"]} derniers jours et combien de temps le solde tient à ce rythme. '
+        'Soldes lus en direct sur le compte de chaque fournisseur (lecture gratuite) à l’ouverture de cet onglet.</p>'
+        '<div class="tw"><table class="pv"><thead><tr><th>Fournisseur</th><th class="num">Reste</th><th>État</th>'
+        f'<th class="num">Dépensé ({data["spend_days"]} j)</th><th class="num">Au rythme actuel</th></tr></thead>'
+        '<tbody id="pv-rows"></tbody></table></div>'
+        '<h2 class="pv-h">Abonnements cette semaine</h2><div class="tw"><table class="pv"><thead><tr><th>Abonnement</th>'
+        '<th class="num">Reste cette semaine</th><th class="num">Valeur API restante</th><th class="num">Remise à zéro</th>'
+        '</tr></thead><tbody id="pv-subs"></tbody></table></div>'
+        '<p class="mute small pv-foot" id="pv-at"></p>'
+        f'<script type="application/json" id="pv-data">{blob}</script></div>')
+    return html_, len(data["providers"])
 
 
 ORIGIN_ICON = {"web": "🌐 web", "email": "📧 mail", "owner": "✍️ toi", "measure": "📏 mesure"}
@@ -427,7 +513,10 @@ def _plan_forms(subs: list[dict]) -> str:
 EXCLUDED = {"not included in Pro (usage credits at API price)": "non inclus dans Pro (crédits payés au prix API)"}
 
 
-def render(conn, rs: list[dict], ctx: dict) -> str:
+def render(conn, rs: list[dict], ctx: dict, portal: bool = False) -> str:
+    """The library page; `portal=True` = the same page drawn for Walter's Portal (« Modèles » panel, 2026-12-01): Portal
+    look (ChatGPT greys, no frames, sans-serif, no emoji), no language switch, actions on the relative `api/` of the
+    Portal panel (relayed behind the Portal sign-in) instead of the Cloudflare functions."""
     from walter_router.interface.library import _name
     from walter_router.analysis.telegram import _board_fr
     pts = sel.general_points(conn)
@@ -449,7 +538,7 @@ def render(conn, rs: list[dict], ctx: dict) -> str:
         mid, _, var = (pin or "").partition("/")
         return (f'{_name(conn, mid)}, réflexion {EFFORT.get(var, var)}' if var else _name(conn, mid)) if mid else "—"
 
-    levels, lrows = {}, []
+    levels, lrows, lvdata = {}, [], []
     for lvl in ("L1", "L2", "L3"):
         # the ACTIVE tier (the owner's declared pin), not the nightly proposal (2026-11-16)
         lv = declared.get(lvl) or {}
@@ -483,8 +572,12 @@ def render(conn, rs: list[dict], ctx: dict) -> str:
             + "</div>"
             + (f'<div class="amber">Proposition du dernier calcul : {esc(pin_name(f"{s["model_id"]}/{s["variant"]}"))}</div>'
                if proposal else "") + "</article>")
-    da_rows = []
-    for r in _da(conn, rs):
+        lvdata.append({"lvl": lvl, "id": mid, "name": LEVELS[lvl][0], "model": _name(conn, mid), "var": var, "score": p.get("score"),
+                       "cost": p.get("cost"), "steps": _steps(card.get("providers")), "locked": card.get("locked", True),
+                       "spent": pin_name(spent) if spent else None,
+                       "proposal": pin_name(f'{s["model_id"]}/{s["variant"]}') if proposal else None})
+    da_rows, da = [], _da(conn, rs)
+    for r in da:
         lead = r["leader"]
         lead_txt = "" if not lead or lead["model_id"] == r.get("model_id") else \
             f'{esc(_name(conn, lead["model_id"]))} <span class="mute">({lead["score"]:.0f})</span>'
@@ -504,16 +597,22 @@ def render(conn, rs: list[dict], ctx: dict) -> str:
     down = ctx.get("down") or []
     down_txt = "; ".join(_board_fr(f'{catalog.BOARDS.get(d["subject"].split(":")[0], d["subject"].split(":")[0])} '
                                    f'{d["subject"].partition(":")[2]}') for d in down)
-    subs_html, n_subs = _subscriptions(conn)
-    conso_html = _consumption(conn)
-    nav ="".join(f'<a href="#{k}" data-tab="{k}"{" class=on" if k == "home" else ""}><span class="ic">{i}</span>{n}'
-                  + (f'<span class="ct">{n_subs if k == "subs" else len(panes[k])}</span>' if k != "home" else "")
+    subs_html, n_subs = portal_view.subscriptions(conn, _SELF) if portal else _subscriptions(conn)
+    prov_html, n_prov = portal_view.providers(conn, _SELF) if portal else _providers(conn)
+    conso_html = "" if portal else _consumption(conn)
+    tab_count = {k: len(v) for k, v in panes.items()} | {"subs": n_subs, "providers": n_prov}
+    nav ="".join(f'<a href="#{k}" data-tab="{k}" data-label="{esc(n)}"'
+                  + (f' data-count="{tab_count[k]}"' if k != "home" else "")
+                  + f'{" class=on" if k == "home" else ""}><span class="ic">{i}</span>{n}'
+                  + (f'<span class="ct">{tab_count[k]}</span>' if k != "home" else "")
                   + "</a>" for k, i, n in TABS)
-    tab_html = "".join(f'<section class="pane" data-pane="{k}" hidden><h2>{i} {n}</h2>{_tasks(panes[k])}</section>'
-                       for k, i, n in TABS if k not in ("home", "subs"))
+    tab_html = "".join(f'<section class="pane" data-pane="{k}" hidden>'
+                       + (portal_view.tasks(k, n, panes[k], _SELF, lambda mid: _name(conn, mid)) if portal else f'<h2>{i} {n}</h2>{_tasks(panes[k])}') + "</section>"
+                       for k, i, n in TABS if k not in ("home", "subs", "providers"))
     tab_html += f'<section class="pane" data-pane="subs" hidden>{subs_html}</section>'
+    tab_html += f'<section class="pane" data-pane="providers" hidden>{prov_html}</section>'
     generated = datetime.now(timezone.utc).strftime("%d/%m/%Y, %H:%M UTC")
-    return f"""<!DOCTYPE html>
+    out = f"""<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><title>Bibliothèque des modèles — Walter Router</title>
 <style>
@@ -610,6 +709,12 @@ figcaption i{{display:inline-block;width:8px;height:8px;border-radius:50%;margin
 font-size:12px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.08)}}
 .block{{margin-top:44px}}h3{{font:600 15px/1.3 Georgia,"Times New Roman",serif;margin:18px 0 8px}}h3.block{{margin-top:36px}}
 .note{{max-width:900px;margin-top:18px;line-height:1.6}}.qbar{{height:4px;background:var(--rule);margin-top:6px;min-width:80px}}
+.pv td{{vertical-align:top}}.pv .qbar{{width:120px;margin-left:auto}}.pane h2.pv-h{{margin-top:40px}}.pv-foot{{margin-top:12px}}
+.pv-st{{font-size:12.5px;font-weight:600;color:var(--ink2)}}.pv-low{{color:var(--amber)}}.pv-empty{{color:var(--red)}}
+.pv-unreadable,.pv-unknown{{color:var(--mute);font-weight:500}}
+@media (max-width:640px){{.pv{{min-width:0!important;width:100%!important;display:block}}.pv tbody{{display:block}}.pv thead{{display:none}}.pv tr{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 14px;padding:14px 0;border-bottom:1px solid var(--rule)}}
+.pv tr:last-child{{border-bottom:0}}.pv td{{display:block;padding:0!important;border:0!important;text-align:left!important}}.pv td.model,.pv td[colspan]{{grid-column:1/-1}}
+.pv td[data-l]::before{{content:attr(data-l);display:block;color:var(--mute);font-size:11px;font-weight:400;margin-bottom:2px}}.pv .qbar{{margin-left:0}}}}
 .qbar i{{display:block;height:4px;background:var(--c1)}}.conso b{{font-weight:600}}[hidden]{{display:none!important}}.hide{{display:none!important}}
 footer{{border-top:1px solid var(--rule2);color:var(--mute);font-size:12px;padding:16px 0 40px;line-height:1.6}}
 .lang{{margin-top:14px;font-size:13px}}.lang a{{color:var(--ink2);text-decoration:none;padding:2px 0}}.lang a:hover{{color:var(--ink)}}
@@ -622,16 +727,14 @@ footer{{border-top:1px solid var(--rule2);color:var(--mute);font-size:12px;paddi
 .grp .bench{{display:block;margin:3px 0 0}}}}
 @media (max-width:600px){{.wrap{{padding:0 16px}}.figures{{grid-template-columns:repeat(2,1fr)}}
 .figures div{{border-left:0!important;padding-left:0!important}}}}
-</style></head><body>
-<div class="wrap"><header><div class="headrow"><div><div class="kicker">Walter Router</div><h1>Bibliothèque des modèles</h1></div>
-<div class="run"><button id="runbtn" type="button">▶ Lancer le cycle complet</button><div id="runstate" class="mute small"></div></div></div>
-</header></div>
+</style>{portal_view.CSS if portal else ''}</head><body{' class=portal' if portal else ''}>
+{"" if portal else HEADER_HTML}
 <nav><div class="wrap navin"><div class="seg" role="tablist">{nav}</div><div class="tools"><input type="search" id="q" placeholder="Rechercher">
-<label class="f"><input type="checkbox" id="diff"> Mes choix ≠ n°1 <span class="mute">({n_diff})</span></label></div></div></nav>
+<label class="f"><input type="checkbox" id="diff"> Mes choix ≠ n°1 <span class="mute">({n_diff})</span></label>{RUN_HTML if portal else ""}</div></div></nav>
 <main class="wrap">
 {(f'<details class="notice"><summary>{len(down)} {"classements inaccessibles" if len(down) > 1 else "classement inaccessible"}. '
-   f'Le router conserve sa dernière lecture valable pendant 21 jours.</summary><p>Classement inaccessible : {esc(down_txt)}.</p></details>') if down else ''}
-<section class="pane" data-pane="home">
+   f'Le router conserve sa dernière lecture valable pendant 21 jours.</summary><p>Classement inaccessible : {esc(down_txt)}.</p></details>') if down and not portal else ''}
+{portal_view.home(conn, lvdata, da, pts, _SELF) if portal else ""}<section class="pane" data-pane="home"{" hidden data-off=1" if portal else ""}>
 <h2>🧠 Niveaux de réflexion</h2><p class="dek">Niveaux actifs : ta méthode sur la frontière AA, abonnements à leur prix de revient ModelDial</p>
 <div class="lvcards">{"".join(lrows)}</div>
 {conso_html}
@@ -643,24 +746,22 @@ footer{{border-top:1px solid var(--rule2);color:var(--mute);font-size:12px;paddi
 </section>
 {tab_html}
 </main>
-<div class="wrap"><footer><div class="foot-figs">{" · ".join(f"{esc(lbl)} {v}" for lbl, v in figures if not lbl.startswith("Tes"))}.
-Classements recalculés le {esc(when)} ; cycle complet automatique toutes les 48 heures, page republiée après chacune de tes réponses.</div>Origine : « Ton choix » = modèle fixé par toi ; « Calculé » = meilleur modèle exécutable selon les classements
+<div class="wrap"><footer>{f'<div class="foot-figs">Classements du {esc(when)} · page du {generated}</div>' if portal else ""}<div class="foot-figs"{" hidden" if portal else ""}>{" · ".join(f"{esc(lbl)} {v}" for lbl, v in figures if not lbl.startswith("Tes"))}.
+Classements recalculés le {esc(when)} ; cycle complet automatique toutes les 48 heures, page republiée après chacune de tes réponses.</div><div{" hidden" if portal else ""}>Origine : « Ton choix » = modèle fixé par toi ; « Calculé » = meilleur modèle exécutable selon les classements
 pondérés ; « Méthode Pareto » = niveaux L1, L2, L3. Un trait orange en marge signale un choix de ta part différent du n°1 mesuré, avec la raison.
 Cadenas fermé = s’il est dépassé dans sa catégorie, le changement attend ta validation sur Telegram ; ouvert = le router passe seul au meilleur et te prévient.
 Prix : texte en dollars par million de tokens (entrée/sortie), image par image, vidéo par seconde (plage selon la résolution) ;
-« estimé » lorsque le fournisseur facture au token. Page générée le {generated}.
-<div class="lang"><a href="/" data-lang="en">English</a><span class="sep">·</span><a href="/fr/" data-lang="fr" class="on">Français</a></div></footer></div>
+« estimé » lorsque le fournisseur facture au token. Page générée le {generated}.</div>
+{"" if portal else LANG_HTML}</footer></div>
 <div id="locknote" role="status" hidden></div>
 <template id="locktitles"><span data-s="1">{LOCK_TITLE[True]}</span><span data-s="0">{LOCK_TITLE[False]}</span></template>
 <script>
-(function(){{const want=localStorage.getItem('walterLang'),here=document.documentElement.lang;
-if(want&&want!==here){{location.replace((want==='fr'?'/fr/':'/')+location.hash);return}}
-document.querySelectorAll('.lang a').forEach(a=>a.addEventListener('click',()=>localStorage.setItem('walterLang',a.dataset.lang)))}})();
+const API={json.dumps('api/' if portal else '/api/')};{'' if portal else LANG_JS}
 const links=document.querySelectorAll('nav a[data-tab]'),panes=document.querySelectorAll('.pane'),q=document.getElementById('q'),
 d=document.getElementById('diff');let cur='home';
 function show(t){{cur=t;links.forEach(a=>{{a.classList.toggle('on',a.dataset.tab===t);if(a.dataset.tab===t)a.scrollIntoView({{block:'nearest',inline:'nearest'}})}});panes.forEach(p=>p.hidden=p.dataset.pane!==t);filter()}}
 function filter(){{const s=(q.value||'').trim().toLowerCase();if((s||d.checked)&&cur==='home'){{show(d.checked?'video':'chat');return}}
-document.querySelectorAll('[data-search]').forEach(r=>r.classList.toggle('hide',!((!s||(r.dataset.search+' '+r.textContent.toLowerCase()).includes(s))&&(!d.checked||r.dataset.differs==='1'))))}}
+document.querySelectorAll('[data-search]').forEach(r=>r.classList.toggle('hide',!((!s||(r.dataset.search+' '+('own' in r.dataset?'':r.textContent.toLowerCase())).includes(s))&&(!d.checked||r.dataset.differs==='1'))))}}
 links.forEach(a=>a.onclick=e=>{{e.preventDefault();show(a.dataset.tab);history.replaceState(null,'','#'+a.dataset.tab)}});
 q.oninput=filter;d.onchange=filter;
 document.querySelectorAll('#costseg button').forEach(b=>b.onclick=()=>{{
@@ -674,39 +775,64 @@ show((location.hash||'#home').slice(1)||'home');
 window.addEventListener('hashchange',()=>show((location.hash||'#home').slice(1)||'home'));
 const rb=document.getElementById('runbtn'),rs=document.getElementById('runstate');let poll=null;
 function fmt(t){{if(!t)return'';const d=new Date(t.replace(/^\\w+ /,''));return isNaN(d)?t:d.toLocaleString('fr-FR',{{dateStyle:'short',timeStyle:'short'}})}}
-async function state(){{try{{const r=await fetch('/api/status',{{cache:'no-store'}});const o=await r.json();
+async function state(){{try{{const r=await fetch(API+'status',{{cache:'no-store'}});const o=await r.json();
 if(o.running){{rb.disabled=true;rs.textContent='Cycle en cours — '+(o.step||'démarrage')}}
 else{{rb.disabled=false;rs.textContent=o.finished?('Dernier cycle complet : '+fmt(o.finished)+(o.result&&o.result!=='success'?' (échec)':'')):''; if(poll){{clearInterval(poll);poll=null;if(o.result==='success')setTimeout(()=>location.reload(),20000)}}}}
 if(o.running&&!poll)poll=setInterval(state,15000)}}catch(e){{rs.textContent='Statut indisponible'}}}}
 rb.onclick=async()=>{{if(!confirm('Lancer maintenant le cycle complet ? Collecte des classements, recalcul, analyse par le modèle économique, notifications et republication de cette page (20 à 60 minutes).'))return;
-rb.disabled=true;rs.textContent='Lancement…';try{{const r=await fetch('/api/run',{{method:'POST'}});const o=await r.json();rs.textContent=o.message||'';}}catch(e){{rs.textContent='Échec du lancement'}}setTimeout(state,1500)}};
+rb.disabled=true;rs.textContent='Lancement…';try{{const r=await fetch(API+'run',{{method:'POST'}});const o=await r.json();rs.textContent=o.message||'';}}catch(e){{rs.textContent='Échec du lancement'}}setTimeout(state,1500)}};
 state();
+{PORTAL_BRIDGE if portal else ''}
 const LOC=document.documentElement.lang==='fr'?'fr-FR':'en-US';
 function usd(x){{return x==null?'—':(x>=100?Math.round(x).toLocaleString(LOC):x.toLocaleString(LOC,{{maximumFractionDigits:2}}))+' $'}}
 function tok(n){{return !n?'—':(n>=1e9?(n/1e9).toLocaleString(LOC,{{maximumFractionDigits:2}})+' Md':Math.round(n/1e6)+' M')}}
 function pct(x){{return x==null?'—':Math.round(x)+'\u202f%'}}
-async function conso(){{try{{const r=await fetch('/api/consumption',{{cache:'no-store'}});if(!r.ok)return;const o=await r.json();if(!o.plans)return;
-const box=document.getElementById('conso');if(!box)return;const set=(el,k,v)=>{{const e=el.querySelector('[data-k="'+k+'"]');if(e)e.textContent=v}};
+async function conso(){{try{{const r=await fetch(API+'consumption',{{cache:'no-store'}});if(!r.ok)return;const o=await r.json();if(!o.plans)return;
+document.querySelectorAll('#conso,[data-conso]').forEach(box=>{{const set=(el,k,v)=>{{const e=el.querySelector('[data-k="'+k+'"]');if(e)e.textContent=v}};
 set(box,'totvalue',usd(o.week.api_value_used_usd));set(box,'totleft',usd(o.week.api_value_left_usd));
-o.plans.forEach(p=>{{const tr=box.querySelector('tr[data-sub="'+p.id+'"]'),c=p.current;if(!tr||!c)return;
+o.plans.forEach(p=>{{const tr=box.querySelector('[data-sub="'+p.id+'"]'),c=p.current;if(!tr||!c)return;
 set(tr,'used',pct(c.used_percent));set(tr,'value',usd(c.api_value_usd));set(tr,'multiple',c.multiple==null?'—':c.multiple.toLocaleString(LOC));
+tr.querySelectorAll('[data-usage-source]').forEach(el=>{{const n=c.observed_usage?.sources?.[el.dataset.usageSource]?.total_tokens;el.textContent=n==null?'—':n.toLocaleString(LOC)}});
 set(tr,'left',tok(c.tokens_left));set(tr,'leftvalue',usd(c.api_value_left_usd));set(tr,'days',c.days_to_reset==null?'—':c.days_to_reset.toLocaleString(LOC,{{maximumFractionDigits:1}}));
-set(tr,'past',p.past.map(w=>pct(w.used_percent)).join(' · ')||'—');const b=tr.querySelector('[data-k="bar"]');if(b)b.style.width=Math.min(100,c.used_percent||0)+'%'}})}}catch(e){{}}}}
+set(tr,'past',p.past.map(w=>pct(w.used_percent)).join(' · ')||'—');const b=tr.querySelector('[data-k="bar"]');if(b)b.style.width=Math.min(100,c.used_percent||0)+'%';const g=tr.querySelector('[data-k="ring"]');if(g)g.style.setProperty('--p',Math.min(100,c.used_percent||0));if(window.RS_CARD)RS_CARD(tr,p)}})}})}}catch(e){{}}}}
 conso();setInterval(conso,300000);
+const PVST={{ok:'Correct',low:'Bas',empty:'Épuisé',unreadable:'Non lisible',unknown:'Lecture impossible'}};
+function pvE(t){{return String(t==null?'':t).replace(/[&<>"]/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]))}}
+function pvDays(d){{return d==null?'—':(d>=366?'plus d’un an':(d<1?'moins d’un jour':Math.round(d).toLocaleString(LOC)+' jours'))}}
+function pvDraw(o,live){{const tb=document.getElementById('pv-rows'),sb=document.getElementById('pv-subs');if(!tb||!o||!o.providers)return;if(window.PV_HOME)PV_HOME(o);
+tb.innerHTML=o.providers.map(window.PV_CARD||(p=>{{const sub=p.readable?[p.left_native,p.note].filter(Boolean).join(' · '):'';
+const why=p.error?('lecture impossible ('+p.error+')'):(p.readable?'':(p.note||''));
+const tip=p.state==='low'?' title="Moins de '+o.low_usd+' $ et ne tient pas deux mois au rythme actuel"':'';
+return '<tr><td class="model">'+pvE(p.name)+'<div class="mute small">'+pvE(p.role)+'</div></td>'
++'<td class="num" data-l="Reste"><b>'+(p.left_usd==null?'—':usd(p.left_usd))+'</b>'+(sub?'<div class="mute small">'+pvE(sub)+'</div>':'')+'</td>'
++'<td data-l="État"><span class="pv-st pv-'+p.state+'"'+tip+'>'+(PVST[p.state]||p.state)+'</span>'+(why?'<div class="mute small">'+pvE(why)+'</div>':'')+'</td>'
++'<td class="num" data-l="Dépensé (7 j)">'+(p.spent_7d_usd?usd(p.spent_7d_usd):'0 $')+'</td><td class="num" data-l="Au rythme actuel">'+pvDays(p.days_left)+'</td></tr>'}})).join('');
+if(sb)sb.innerHTML=(o.subscriptions||[]).map(x=>{{const name='<td class="model">'+pvE(x.name)+(x.provider?'<div class="mute small">'+pvE(x.provider)+'</div>':'')+'</td>';
+if(!x.measured||x.left_percent==null)return '<tr>'+name+'<td colspan="3" class="mute">compteur non lisible : quota non mesuré</td></tr>';
+const lp=Math.max(0,Math.min(100,x.left_percent));
+return '<tr>'+name+'<td class="num" data-l="Reste cette semaine"><b class="'+(lp<=0?'pv-empty':(lp<15?'pv-low':''))+'">'+pct(lp)+'</b><div class="qbar"><i style="width:'+lp+'%"></i></div></td>'
++'<td class="num" data-l="Valeur API restante">'+usd(x.api_value_left_usd)+'</td><td class="num" data-l="Remise à zéro">'+(x.days_to_reset==null?'—':x.days_to_reset.toLocaleString(LOC,{{maximumFractionDigits:1}})+' jours')+'</td></tr>'}}).join('');
+const at=document.getElementById('pv-at'),d=new Date(o.read_at);if(at)at.textContent=(live?'Soldes lus en direct le ':'Dernière vérification enregistrée ; lecture en direct en cours… ')+(live&&!isNaN(d)?d.toLocaleString(LOC,{{dateStyle:'short',timeStyle:'short'}}):'')}}
+{portal_view.CARD_JS if portal else ''}
+try{{pvDraw(JSON.parse(document.getElementById('pv-data').textContent),false)}}catch(e){{}}
+async function prov(){{try{{const r=await fetch(API+'providers',{{cache:'no-store'}});if(!r.ok)return;const o=await r.json();if(o.providers)pvDraw(o,true)}}catch(e){{}}}}
+prov();setInterval(prov,300000);
 document.querySelectorAll('form.planform').forEach(f=>{{const st=f.querySelector('.pf-state');
-async function send(body){{st.textContent='Envoi…';try{{const r=await fetch('/api/plans',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});
+async function send(body){{st.textContent='Envoi…';try{{const r=await fetch(API+'plans',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});
 const o=await r.json();st.textContent=r.ok?'Enregistré, la page se met à jour…':(o.error||'Refusé');if(r.ok)setTimeout(()=>location.reload(),45000)}}catch(e){{st.textContent='Échec de l’envoi'}}}}
 f.onsubmit=e=>{{e.preventDefault();const d=Object.fromEntries(new FormData(f));const id=f.dataset.id||d.sub_id;delete d.sub_id;
 d.models=(d.models||'').split(',').map(x=>x.trim()).filter(Boolean);send({{action:'set',sub_id:id,fields:d}})}};
 const r=f.querySelector('.pf-retire');if(r)r.onclick=()=>{{if(confirm('Résilier ce plan ? Il sortira de tes abonnements (gardé dans l’historique).'))send({{action:'retire',sub_id:f.dataset.id}})}}}});
 const ln=document.getElementById('locknote'),lt=document.getElementById('locktitles').content;let lnT=null;
-function lnote(t){{ln.textContent=t;ln.hidden=false;clearTimeout(lnT);lnT=setTimeout(()=>{{ln.hidden=true}},9000)}}
+const QUIET=document.body.classList.contains('portal');
+function lnote(t,err){{if(QUIET&&!err)return;ln.textContent=t;ln.hidden=false;clearTimeout(lnT);lnT=setTimeout(()=>{{ln.hidden=true}},9000)}}
 document.querySelectorAll('button.lock').forEach(b=>b.onclick=async()=>{{const want=b.dataset.locked!=='1';
 if(!want&&!confirm('Déverrouiller ce modèle ? Le router passera seul au modèle qui le dépasse dans sa catégorie, sans attendre ta validation ; tu seras prévenu sur Telegram.'))return;
 const same=document.querySelectorAll('button.lock[data-task="'+b.dataset.task+'"][data-role="'+b.dataset.role+'"]');same.forEach(x=>x.disabled=true);
-try{{const r=await fetch('/api/lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{task:b.dataset.task,role:b.dataset.role,locked:want}})}});
-const o=await r.json();if(!r.ok){{lnote(o.error||'Refusé');return}}const t=lt.querySelector('[data-s="'+(want?1:0)+'"]').textContent;
-same.forEach(x=>{{x.dataset.locked=want?'1':'0';x.title=t;x.setAttribute('aria-label',t)}});const moved=(o.changed||[]).length>0;
+try{{const r=await fetch(API+'lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{task:b.dataset.task,role:b.dataset.role,locked:want}})}});
+const o=await r.json();if(!r.ok){{lnote(o.error||'Refusé',1);return}}const t=lt.querySelector('[data-s="'+(want?1:0)+'"]').textContent;
+same.forEach(x=>{{x.dataset.locked=want?'1':'0';if(!QUIET)x.title=t;x.setAttribute('aria-label',t);x.classList.remove('flip');void x.offsetWidth;x.classList.add('flip')}});const moved=(o.changed||[]).length>0;
 lnote(want?'Verrouillé : un changement attendra ta validation sur Telegram.':(moved?'Déverrouillé : le router vient de passer au modèle qui le dépassait. La page se met à jour…':'Déverrouillé : le router suivra seul le meilleur modèle de cette catégorie.'));
-if(moved)setTimeout(()=>location.reload(),45000)}}catch(e){{lnote('Échec de l’envoi')}}finally{{same.forEach(x=>x.disabled=false)}}}});
+if(moved)setTimeout(()=>location.reload(),45000)}}catch(e){{lnote('Échec de l’envoi',1)}}finally{{same.forEach(x=>x.disabled=false)}}}});
 </script></body></html>"""
+    return _portalize(out) if portal else out

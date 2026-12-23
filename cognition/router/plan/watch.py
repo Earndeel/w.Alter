@@ -1,4 +1,6 @@
-"""Plan research on the web (part of `research plans` and of the 48 h cycle): one mission of the Router's agent
+"""RETIRED 2026-12-03 (owner): no longer called — ModelDial measures each plan's quota. Kept for rollback.
+
+Plan research on the web (part of `research plans` and of the 48 h cycle): one mission of the Router's agent
 (guardian/agent.py, Walter Engine, poste general, web tools) looks for what is published about each of the owner's plans — the API value a plan carries
 (SemiAnalysis Tokenomics, other measurements), tokens or messages per 5 h / week window, price and limit changes —
 and answers in JSON. Each fact is stored in models.plan_evidence with its source and date; nothing is applied."""

@@ -32,6 +32,10 @@ from collections import deque
 from typing import Any, Awaitable, Callable
 
 TASK = "speech_to_speech"
+# live dictation (owner 2026-12-12, Portal « à la Claude »): the same session, transcription only — no model reply, no
+# tools, no instructions; the door gets `transcript.in` {text, interim?} while the owner speaks.
+STT_TASK = "stt_live"
+TASKS = (TASK, STT_TASK)
 IN_RATE, OUT_RATE = 16000, 24000
 RESUME_BUFFER_S = 4.0
 SETUP_TIMEOUT_S = 10.0
@@ -87,8 +91,21 @@ class GeminiLive:
         self.setup_msg: dict | None = None
         self.usage = {"prompt": 0, "response": 0, "total": 0}
         self.sync_tools = model.startswith("gemini-3.1") or model.startswith("gemini-2")
+        # "-thinking" Live models refuse a session without a thinking level (low/medium/high; minimal refused), the
+        # others refuse one when it is given (Live API probe 2026-11-30). Voice wants the fastest reply: low by default.
+        self.thinking = model.endswith("-thinking")
+        self.transcribe = False
 
     def setup(self, spec: dict) -> dict:
+        if spec.get("mode") == "transcribe":
+            self.transcribe = True
+            langs = [str(x) for x in spec.get("languages") or [] if isinstance(x, str)][:8]
+            tr: dict = {"languageCodes": langs}
+            vocab = [str(x)[:100] for x in spec.get("vocabulary") or [] if isinstance(x, str)][:1000]
+            if vocab:
+                tr["customVocabulary"] = vocab
+            return {"setup": {"model": f"models/{self.model}", "generationConfig": {"responseModalities": ["TEXT"]},
+                              "inputAudioTranscription": tr}}
         vad = spec.get("vad") or {}
         aad = {"disabled": False,
                "silenceDurationMs": int(vad.get("silence_ms", 500)),
@@ -98,6 +115,9 @@ class GeminiLive:
         if vad.get("end_sensitivity") in ("low", "high"):
             aad["endOfSpeechSensitivity"] = f"END_SENSITIVITY_{vad['end_sensitivity'].upper()}"
         gen: dict = {"responseModalities": ["AUDIO"]}
+        if self.thinking:
+            level = str(spec.get("thinking") or "low").lower()
+            gen["thinkingConfig"] = {"thinkingLevel": level if level in ("low", "medium", "high") else "low"}
         if spec.get("voice"):
             gen["speechConfig"] = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": str(spec["voice"])}}}
         decls = []
@@ -123,7 +143,7 @@ class GeminiLive:
     async def open(self, spec: dict, *, resume: bool = False) -> None:
         msg = self.setup_msg or self.setup(spec)
         self.setup_msg = msg
-        if resume and self.handle:
+        if resume and self.handle and not self.transcribe:
             msg = json.loads(json.dumps(msg))
             msg["setup"]["sessionResumption"] = {"handle": self.handle}
             msg["setup"].pop("historyConfig", None)
@@ -262,7 +282,227 @@ class GeminiLive:
         self._session = None
 
 
-ADAPTERS: dict[str, type] = {"google-ai-studio": GeminiLive}
+WEB_PROVIDER = "chatgpt-web"
+# Set by the gateway (it owns the `web_services` rule and Browse's client): (audio | None, mime, duration_ms) → dict
+# {ok, text, error}; None = warm the service's logged-in tab. Kept out of this module so it never names a Browse path.
+WEB_TRANSCRIBE: Callable[..., dict] | None = None
+
+
+class WebDictation:
+    """Live dictation through a web chat service's own transcription (owner 2026-12-14: ChatGPT, his account, not
+    Gemini). chatgpt.com transcribes a whole recording at once (no live stream), so the voice is cut into utterances
+    at its pauses (energy VAD on the PCM16 16 kHz input) and each utterance is transcribed as soon as it ends
+    (`transcript.in` final, in order); while one goes on, its partial recording is transcribed every INTERIM_S as an
+    interim (owner 2026-12-17 « ça manque de fluidité » : the service answers in ~1 s whatever the length, so up to
+    MAX_INFLIGHT interims overlap, never held back by a phrase still being finalised; an interim carries the text of
+    every phrase not final yet, so nothing vanishes from the screen between a pause and its final). After `audio.end` every remaining text is sent as interims then ONE final: the Portal settles on the
+    first final it sees after audio.end, so nothing may be split there. Nothing is sent when nobody speaks."""
+
+    provider = WEB_PROVIDER
+    key_env = None                       # the owner's logged-in session, no key
+    in_rate, out_rate = IN_RATE, OUT_RATE
+    FRAME = IN_RATE // 10 * 2            # 100 ms of PCM16
+    PAUSE_FRAMES = 5                     # 500 ms of quiet ends an utterance
+    MIN_VOICED = 3                       # 300 ms of voice, else it was a noise
+    PRE_FRAMES = 3                       # kept before the voice starts
+    MAX_FRAMES = 150                     # 15 s: an utterance without a pause is cut at its quietest recent frame
+    INTERIM_S = 0.7
+    MAX_INFLIGHT = 2
+    FLOOR_MIN = 200
+
+    def __init__(self, model: str, key: str = "", connect=None):
+        self.model = model
+        self.handle = None
+        self.transcribe = True
+        self.sync_tools = False
+        self.usage = {"prompt": 0, "response": 0, "total": 0, "utterances": 0, "interims": 0, "failed": 0}
+        self._q: asyncio.Queue = asyncio.Queue()
+        self._buf = b""
+        self._frames: list[tuple[bytes, int]] = []   # (frame, rms) of the current utterance (incl. pre-roll)
+        self._voiced = 0
+        self._quiet = 0
+        self._floor = 60.0
+        self._seq = 0
+        self._next_emit = 0
+        self._done: dict[int, str] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self._interims: set[asyncio.Task] = set()
+        self._shown: dict[int, tuple[int, str]] = {}   # seq → (version, newest interim text) until its final
+        self._iver = 0
+        self._last_interim = 0.0
+        self._ending = False
+        self._tail: list[str] = []
+        self._closed = False
+
+    async def open(self, spec: dict, *, resume: bool = False) -> None:
+        if WEB_TRANSCRIBE is None:
+            raise RealtimeError("route_failed", "no web transcription client", retry_route=True)
+        if resume:
+            return
+        got = await asyncio.to_thread(WEB_TRANSCRIBE, None)
+        if not got.get("ok"):
+            raise RealtimeError("route_failed", str(got.get("error") or "web service unavailable")[:160],
+                                retry_route=True)
+
+    # ── audio in ──
+    async def send_audio(self, pcm: bytes) -> None:
+        self._buf += pcm
+        while len(self._buf) >= self.FRAME:
+            frame, self._buf = self._buf[:self.FRAME], self._buf[self.FRAME:]
+            self._frame(frame)
+
+    @staticmethod
+    def _rms(frame: bytes) -> int:
+        import array
+        a = array.array("h", frame)
+        return int((sum(x * x for x in a) / max(1, len(a))) ** 0.5)
+
+    def _loud(self, rms: int) -> bool:
+        return rms > max(self.FLOOR_MIN, 3 * self._floor)
+
+    def _frame(self, frame: bytes) -> None:
+        rms = self._rms(frame)
+        loud = self._loud(rms)
+        if not loud:
+            self._floor = 0.95 * self._floor + 0.05 * rms
+        self._frames.append((frame, rms))
+        if loud:
+            self._voiced += 1
+            self._quiet = 0
+        else:
+            self._quiet += 1
+        if not self._voiced:                     # nothing said yet: keep only the pre-roll
+            del self._frames[:-self.PRE_FRAMES]
+            return
+        if self._quiet >= self.PAUSE_FRAMES:
+            if self._voiced >= self.MIN_VOICED:
+                self._cut(len(self._frames) - self._quiet + 3)   # keep 300 ms of the pause
+            else:                                # a click or a breath: forget it
+                self._frames = self._frames[-self.PRE_FRAMES:]
+                self._voiced = self._quiet = 0
+            return
+        if len(self._frames) >= self.MAX_FRAMES:
+            recent = range(len(self._frames) - 30, len(self._frames))
+            self._cut(min(recent, key=lambda i: self._frames[i][1]) + 1)
+            return
+        now = time.monotonic()
+        if (self._voiced >= self.MIN_VOICED and now - self._last_interim >= self.INTERIM_S
+                and len(self._interims) < self.MAX_INFLIGHT and not self._ending):
+            self._last_interim = now
+            self._iver += 1
+            t = asyncio.ensure_future(self._run_interim(self._seq, self._iver, b"".join(f for f, _ in self._frames)))
+            self._interims.add(t)
+            t.add_done_callback(self._interims.discard)
+
+    def _cut(self, n: int) -> None:
+        pcm = b"".join(f for f, _ in self._frames[:n])
+        self._frames = self._frames[n:][-self.PRE_FRAMES:]
+        self._voiced = sum(1 for _, r in self._frames if self._loud(r))
+        self._quiet = 0
+        self._last_interim = time.monotonic()
+        seq, self._seq = self._seq, self._seq + 1
+        t = asyncio.ensure_future(self._run_final(seq, pcm))
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    # ── transcription ──
+    @staticmethod
+    def _opus(pcm: bytes) -> bytes:
+        """PCM16 16 kHz mono → WebM/Opus (what the page itself sends; ~10× smaller than WAV)."""
+        import subprocess
+        p = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(IN_RATE), "-ac", "1", "-i",
+                            "pipe:0", "-c:a", "libopus", "-b:a", "24k", "-f", "webm", "pipe:1"],
+                           input=pcm, capture_output=True, timeout=20)
+        if p.returncode or not p.stdout:
+            raise RuntimeError("ffmpeg")
+        return p.stdout
+
+    async def _transcribe(self, pcm: bytes) -> str | None:
+        def run():
+            return WEB_TRANSCRIBE(self._opus(pcm), "audio/webm;codecs=opus", len(pcm) / (2 * IN_RATE) * 1000)
+        try:
+            got = await asyncio.to_thread(run)
+        except Exception:  # noqa: BLE001
+            got = {"ok": False}
+        if not got.get("ok"):
+            self.usage["failed"] += 1
+            return None
+        return str(got.get("text") or "").strip()
+
+    def _pending(self) -> str:
+        """Every phrase said but not final on screen yet, in order: its final if it came back early, else its newest
+        interim."""
+        parts = (self._done.get(s) or self._shown.get(s, (0, ""))[1] for s in range(self._next_emit, self._seq + 1))
+        return " ".join(p for p in parts if p)
+
+    async def _run_interim(self, seq: int, ver: int, pcm: bytes) -> None:
+        text = await self._transcribe(pcm)
+        self.usage["interims"] += 1
+        if (not text or self._ending or self._closed or seq < self._next_emit or seq in self._done
+                or ver <= self._shown.get(seq, (0, ""))[0]):       # final already there, or an older answer
+            return
+        self._shown[seq] = (ver, text)
+        await self._q.put(([{"type": "transcript.in", "text": self._pending(), "interim": True}], [], {}))
+
+    async def _run_final(self, seq: int, pcm: bytes) -> None:
+        text = await self._transcribe(pcm)
+        self.usage["utterances"] += 1
+        self._done[seq] = text or ""
+        emitted = False
+        while self._next_emit in self._done:          # in the order spoken, whatever order they come back
+            t = self._done.pop(self._next_emit)
+            self._shown.pop(self._next_emit, None)
+            self._next_emit += 1
+            if not t:
+                continue
+            if self._ending:
+                self._tail.append(t)
+                await self._q.put(([{"type": "transcript.in", "text": " ".join(self._tail), "interim": True}], [], {}))
+            else:
+                await self._q.put(([{"type": "transcript.in", "text": t}], [], {}))
+                emitted = True
+        if emitted and not self._ending and (rest := self._pending()):   # a final clears the interim: put the rest back
+            await self._q.put(([{"type": "transcript.in", "text": rest, "interim": True}], [], {}))
+        await self._maybe_finish()
+
+    async def _maybe_finish(self) -> None:
+        if self._ending and not (self._tasks - {asyncio.current_task()}) and self._next_emit == self._seq:
+            evs = [{"type": "transcript.in", "text": " ".join(self._tail)}] if self._tail else []
+            self._tail = []
+            await self._q.put((evs + [{"type": "turn.done"}], [], {}))
+
+    async def audio_end(self) -> None:
+        if self._ending:
+            return
+        self._ending = True
+        for t in list(self._interims):
+            t.cancel()
+        if self._voiced >= self.MIN_VOICED:
+            self._cut(len(self._frames))
+        await self._maybe_finish()
+
+    async def send_text(self, text: str) -> None:       # a dictation has no text input
+        return None
+
+    async def tool_result(self, call_id: str, name: str, output: Any, scheduling: str | None) -> None:
+        return None
+
+    async def events(self):
+        while not self._closed:
+            item = await self._q.get()
+            if item is None:
+                yield None
+                return
+            yield item
+
+    async def close(self) -> None:
+        self._closed = True
+        for t in [*self._tasks, *self._interims]:
+            t.cancel()
+        self._q.put_nowait(None)
+
+
+ADAPTERS: dict[str, type] = {"google-ai-studio": GeminiLive, WEB_PROVIDER: WebDictation}
 
 
 # ───────────────────────── one session: client ⇄ adapter ─────────────────────────
@@ -271,8 +511,8 @@ class Session:
     | None ; async send_json(dict) ; async send_bytes(b) ; async close(code)."""
 
     def __init__(self, client, *, agent: str, pick: Callable[[], dict], key: Callable[[str], str],
-                 log: Callable[[dict], None], connect=None, adapters: dict | None = None):
-        self.client, self.agent = client, agent
+                 log: Callable[[dict], None], connect=None, adapters: dict | None = None, task: str = TASK):
+        self.client, self.agent, self.task = client, agent, task
         self._pick, self._key, self._log, self._connect = pick, key, log, connect
         self.adapters = adapters or ADAPTERS
         self.up = None
@@ -291,7 +531,7 @@ class Session:
             raise RealtimeError("router_unavailable", type(e).__name__) from None
         routes = candidates(pick)
         if not routes:
-            raise RealtimeError("no_realtime_route", "the Router names no callable speech_to_speech route")
+            raise RealtimeError("no_realtime_route", f"the Router names no callable {self.task} route")
         last = None
         for r in routes:
             cls = self.adapters.get(r["provider"])
@@ -300,7 +540,7 @@ class Session:
                                                "skipped": "no_adapter"})
                 continue
             try:
-                key = await asyncio.to_thread(self._key, cls.key_env)
+                key = await asyncio.to_thread(self._key, cls.key_env) if cls.key_env else ""
             except Exception as e:  # noqa: BLE001
                 self.stats["attempts"].append({"provider": r["provider"], "model_id": r["model_id"],
                                                "skipped": "no_key", "error": type(e).__name__})
@@ -330,7 +570,8 @@ class Session:
     async def _resume(self, spec: dict) -> bool:
         """Reconnect the same provider session with its resumption handle (goAway / connection limit)."""
         up = self.up
-        if up is None or not up.handle:
+        # a dictation has no conversation to keep: a new connection simply continues it
+        if up is None or not (up.handle or getattr(up, "transcribe", False)):
             return False
         self.resuming = True
         await self.client.send_json({"type": "reconnecting"})
@@ -388,6 +629,9 @@ class Session:
             spec = json.loads(first[1])
             if spec.get("type") != "session.start":
                 raise RealtimeError("bad_request", "first message must be session.start")
+            if self.task == STT_TASK:       # the poste decides the mode, never the client
+                spec = {"type": "session.start", "mode": "transcribe", "languages": spec.get("languages"),
+                        "vocabulary": spec.get("vocabulary")}
             await self._open(spec)
             await self.client.send_json({"type": "session.ready", "model_id": self.route["model_id"],
                                          "provider": self.route["provider"], "in_rate": self.up.in_rate,
@@ -417,7 +661,7 @@ class Session:
                                                                   if isinstance(v, float)}})
             if self.up is not None:
                 await self.up.close()
-            self._log({"agent": self.agent, "task": TASK, "kind": "realtime",
+            self._log({"agent": self.agent, "task": self.task, "kind": "realtime",
                        "model_id": (self.route or {}).get("model_id"), "provider": (self.route or {}).get("provider"),
                        "model": provider_model(self.route) if self.route else None,
                        "ok": self.route is not None and "error" not in self.stats,

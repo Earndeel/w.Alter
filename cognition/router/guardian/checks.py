@@ -8,8 +8,9 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 
-from walter_router import paths
+from walter_router import instance, paths
 from walter_router.analysis import alerts
 from walter_router.research.sources import arena_coverage
 
@@ -47,6 +48,18 @@ def sources(conn) -> list[dict]:
             out.append({"key": f"source:{kind}", "kind": "source_error", "subject": kind,
                         "detail": {"error": str(info["error"])[:500]}})
     return out
+
+
+def boards(conn, sources_down: set[str] = frozenset()) -> list[dict]:
+    """A leaderboard empty in the latest read of a source that was read fine (2026-12-01, owner: AA Decision stayed
+    empty from 25/11 to 01/12 because AA renamed a field; the page downloaded, so no source incident ever opened and
+    only the owner's « Vu » alert existed). A source that is itself stale or failing is followed by its own incident."""
+    return [{"key": f'board:{b["subject"]}', "kind": "board_empty", "subject": b["subject"],
+             "detail": {"source": b["source"], "tasks": b["tasks"], "last_ok": str(b["last_ok"]),
+                        "last_read": str(b["last_read"]),
+                        "reason": "classement vide dans la dernière lecture alors que la page a été lue sans erreur "
+                                  "(format changé ? champ renommé ?)"}}
+            for b in alerts.board_states(conn) if b["empty_now"] and not b["stale"] and b["source"] not in sources_down]
 
 
 def cycle(conn) -> list[dict]:
@@ -182,7 +195,75 @@ def padlocks(conn) -> list[dict]:
     return out
 
 
+CACHE_MIN_STEPS = 20       # consecutive calls judged together: below, no opinion
+CACHE_MIN_REREAD = 0.6     # healthy ≈ 0.95 (20–23/11); broken 24/11 → 18/12: 0.2–0.4
+
+
+def _gateway_started() -> str:
+    """When walter-llm last started (UTC ISO), "" when unknown: only the code in service is judged."""
+    out = subprocess.run(["systemctl", "show", "walter-llm", "-p", "ActiveEnterTimestamp", "--value", "--timestamp=unix"],
+                         capture_output=True, text=True, timeout=20).stdout.strip().removeprefix("@")
+    return datetime.fromtimestamp(int(out), timezone.utc).isoformat() if out.isdigit() else ""
+
+
+def claude_cache(journal=None, since: str | None = None) -> list[dict]:
+    """Does each step of a Claude conversation read the previous one from the prompt cache? Nothing fails when it does
+    not, only the quota goes 3 to 5 times faster: unseen for 24 days (2026-11-24 → 12-18). Judged on the walter-llm
+    journal: consecutive calls of one run on one account, under 5 min apart (the cache's life)."""
+    since = _gateway_started() if since is None else since
+    last, steps, due, read = {}, 0, 0, 0
+    try:
+        lines = open(journal or instance.gateway_journal(), encoding="utf-8")
+    except OSError:
+        return []
+    with lines:
+        for line in lines:
+            if '"claude-' not in line or '"cached"' not in line:
+                continue
+            try:
+                r = json.loads(line)
+                at = datetime.fromisoformat(r["at"])
+            except (ValueError, KeyError):
+                continue
+            u = r.get("usage") or {}
+            if not r.get("ok") or r["at"] < since or not r.get("run_id") or not (r.get("needs") or {}).get("tools"):
+                continue
+            key = (r["run_id"], r.get("provider"), r.get("account"), r.get("model"))
+            before, size = last.get(key), u.get("in") or 0
+            last[key] = (at, size)
+            if before and (at - before[0]).total_seconds() < 300 and size >= before[1] >= 4000:
+                steps, due, read = steps + 1, due + before[1], read + min(u.get("cached") or 0, before[1])
+    if steps < CACHE_MIN_STEPS or read >= CACHE_MIN_REREAD * due:
+        return []
+    return [{"key": "claude_cache", "kind": "cache_drop", "subject": "walter-llm",
+             "detail": {"steps": steps, "reread_percent": round(100 * read / due), "expected_percent": 95, "since": since,
+                        "reason": "les étapes d'une conversation Claude ne relisent plus la précédente dans le cache "
+                                  "(marqueur du dernier message absent du corps envoyé, ou début de la requête qui "
+                                  "change à chaque étape)"}}]
+
+
+def cache_gaps(conn) -> list[dict]:
+    """A model whose conversations re-read much less than its card says (docs/PLAN.md 2.4). Claude has its own finer
+    check above. The card is never corrected silently: either the payload or the card is wrong, someone must look."""
+    from walter_router.analysis import real_usage
+    return [{"key": f'cache:{g["model_id"]}@{g["provider"]}', "kind": "cache_drop", "subject": f'{g["model_id"]}@{g["provider"]}',
+             "detail": {**g, "reason": "les conversations relisent bien moins de cache que la fiche du modèle ne l'annonce : "
+                                       "demande mal construite, ou fiche à corriger (config/model_cards.json)"}}
+            for g in real_usage.cache_gaps(conn, since=_gateway_started()) if g["conflict"] and g["provider"] != "claude-pro"]
+
+
+def dated_tiers() -> list[dict]:
+    """A planned tier change that can never happen (owner's dated tiers, 2026-12-22): the tier silently stays."""
+    from walter_router.analysis import knowledge
+    return [{"key": f'dated_tier:{d["tier"]}', "kind": "dated_tier", "subject": d["tier"],
+             "detail": {**d, "reason": "changement de palier prévu mais date ou modèle illisible : le palier actuel reste"}}
+            for d in knowledge.unreadable_dates()]
+
+
 def detect(conn, with_tests: bool = True) -> list[dict]:
     stale_docs = docs()
-    found = sources(conn) + cycle(conn) + providers(conn) + credits(conn) + padlocks(conn) + stale_docs
+    found = sources(conn)
+    found += boards(conn, {p["subject"] for p in found})
+    found += cycle(conn) + providers(conn) + credits(conn) + padlocks(conn) + claude_cache() + dated_tiers() \
+        + cache_gaps(conn) + stale_docs
     return found + (tests(skip=frozenset({REFERENCE_TEST}) if stale_docs else frozenset()) if with_tests else [])

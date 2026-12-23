@@ -40,15 +40,17 @@ def feedback(conn, model: str, rating: int, task: str | None, note: str | None) 
 
 
 def _instance_env() -> int:
-    """LOG, CONTROL_ENV and LIBRARY_URL, as shell assignments (the analysis prompt rendering left with the cycle
+    """LOG, CONTROL_ENV, LIBRARY_URL and PORTAL_PAGE, as shell assignments (the analysis prompt rendering left with the cycle
     analyst, merged into the advisor on 2026-11-20)."""
     import shlex
+    from walter_router.interface.library import portal_page
     log = instance.host_path("log_dir")
     log.mkdir(parents=True, exist_ok=True)
     domain = instance.host().get("library_domain") or ""
     values = {"LOG": log,
               "CONTROL_ENV": instance.host_path("control_env") or "",
-              "LIBRARY_URL": f"https://{domain}" if domain else ""}
+              "LIBRARY_URL": f"https://{domain}" if domain else "",
+              "PORTAL_PAGE": portal_page()}
     for k, v in values.items():
         print(f"{k}={shlex.quote(str(v))}")
     return 0
@@ -81,6 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     lk.add_argument("task")
     lk.add_argument("state", choices=("on", "off"))
     lk.add_argument("--role", help="role of the task (L1/L2/L3 for general; default otherwise)")
+    nt = sub.add_parser("notifications", help="the Router's messages for the Portal bell (list = live, hide = clear from "
+                                               "the Portal list; answers go through `button`)")
+    nt.add_argument("action", choices=("list", "hide"))
+    nt.add_argument("ids", nargs="*", type=int, help="hide: these alerts (none = every read message)")
+    sub.add_parser("providers", help="prepaid providers: balance read live (free account endpoints), 7-day spend, days "
+                                     "left at that pace; subscriptions: share of the week left (Portal tab « Fournisseurs »)")
     sp = sub.add_parser("spend", help="quotas and money in the owner's kinds: subscriptions, specialised services, "
                                       "paid fallbacks, investigations/historical work, tests (walter-llm journal)")
     sp.add_argument("--days", type=float, default=7.0)
@@ -121,14 +129,15 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--json", action="store_true")
     pl = sub.add_parser("publish-library", help="rebuild and deploy the instance library page (host.json library_domain, Cloudflare Access)")
     pl.add_argument("--no-deploy", action="store_true")
+    pl.add_argument("--portal-only", action="store_true", help="only the Portal « Modèles » copy (never deployed)")
     sb = sub.add_parser("subscriptions", help="the owner's subscriptions: quota meters, status, plan values")
     sb.add_argument("action", nargs="?", choices=["show", "refresh", "calibrate"], default="show")
     sb.add_argument("sub_id", nargs="?", help="calibrate: subscription id (anthropic-pro)")
     sb.add_argument("percent", nargs="?", type=float, help="calibrate: weekly %% shown by the vendor")
     sub.add_parser("status")
     sub.add_parser("health", help="exit 1 when the router is not fed or not usable")
-    pr = sub.add_parser("probe", help="tiny live call per provider (Kie, OpenRouter, Arnict)")
-    pr.add_argument("--provider", help="only this status key (kie, kie-codex, openrouter, arnict)")
+    pr = sub.add_parser("probe", help="free live check per provider (Kie, OpenRouter, NanoGPT)")
+    pr.add_argument("--provider", help="only this status key (kie, kie-codex, openrouter, nanogpt)")
     pr.add_argument("--timeout", type=int, default=90)
     sub.add_parser("tasks", help="task keys, labels and interfaces (for tool descriptions)")
     sub.add_parser("decision-chain", help="decision models to try, in order (consumed by walter-memory triage)")
@@ -181,7 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--context", help="one line on what the conversation was about before this request")
     rt.add_argument("--agent", action="store_true", help="the view an agent gets (choice, why, routes with prices)")
     rt.add_argument("--model", help="a model named by the owner: exactly that one (or why it cannot run)")
-    rt.add_argument("--provider", help="with --model: that provider only (openrouter, kie, codex, arnict)")
+    rt.add_argument("--provider", help="with --model: that provider only (openrouter, kie, codex, nanogpt)")
     rn = sub.add_parser("run", help="do the job on the chosen model: JSON spec on stdin (goal, request, task, level, "
                                     "model, provider, context, toolsets…; media: role, image_urls…) -> JSON result")
     rn.add_argument("--dry-run", action="store_true", help="the decision only")
@@ -225,6 +234,29 @@ def build_parser() -> argparse.ArgumentParser:
     wb.add_argument("--message", help="instead of a JSON spec: just this message, default service, default model")
     sub.add_parser("web-commands", help="chat commands of the web services ({command: service}), for the Telegram door")
     sub.add_parser("instance-env", help="shell assignments of the instance bindings used by the cycle and the trigger")
+    sub.add_parser("measure", help="our own quota measurement per subscription x model (plan/measure.py)")
+    cd = sub.add_parser("card", help="how to use a model at a provider: cache, context, settings, each with its source")
+    cd.add_argument("target", nargs="?", help="model@provider")
+    cd.add_argument("--poste", help="the model serving a poste now (general/L2, coding/L3, exact:MODEL)")
+    cd.add_argument("--json", action="store_true")
+    us = sub.add_parser("usage", help="real use of each model x reasoning level: quota per successful work, success, cache")
+    us.add_argument("--days", type=int, default=30)
+    us.add_argument("--json", action="store_true")
+    pts = sub.add_parser("points", help="weekly quota points of the calls listed on stdin (JSON), for another module's share")
+    pts.add_argument("--json", action="store_true")
+    y = sub.add_parser("yield", help="intelligence against AA tasks per month and per dollar on our subscriptions")
+    y.add_argument("--all", action="store_true", help="dominated models too")
+    sub.add_parser("route-plan", help="proposed order of the subscriptions per level, quota about to be lost included (no change)")
+    sub.add_parser("plan-advice", help="what one more month of each subscription buys per level, how full its weeks are, next renewal (no change)")
+    pr = sub.add_parser("promotions", help="temporary offers on the subscriptions (raised limits, resets): list | watch | add (JSON on stdin)")
+    pr.add_argument("action", nargs="?", default="list", choices=("list", "watch", "add"))
+    b = sub.add_parser("bench", help="private benchmark: ask, judge by program, record (benchmark/README.md)")
+    b.add_argument("targets", nargs="*", help="model_id/reasoning@provider; none = show the recorded scores")
+    b.add_argument("--suite", choices=["sentinel", "selection", "ladder"], default="sentinel",
+                   help="ladder = questions written by a program, harder until the model breaks")
+    b.add_argument("--why", help="what Artificial Analysis does not say about this model (needed when it has scored it)")
+    b.add_argument("--seed", type=int, help="ladder: same seed = same questions, to compare models asked separately")
+    b.add_argument("--only", nargs="*", help="question ids")
     sub.add_parser("schema", help="versioned public tool parameter reference (JSON, no model call)")
     doc = sub.add_parser("docs", help="generate or check reference documentation against source and the models schema")
     mode = doc.add_mutually_exclusive_group(required=True)
@@ -443,7 +475,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = subscriptions.state(conn)
             elif args.cmd == "publish-library":
                 from walter_router.interface import library
-                out = library.publish(conn, deploy=not args.no_deploy)
+                out = ({"portal": str(library.portal_page()), "built": library.write_portal(conn)} if args.portal_only
+                       else library.publish(conn, deploy=not args.no_deploy))
             elif args.cmd == "library":
                 from walter_router.interface import library
                 rs = library.rows(conn)
@@ -472,6 +505,60 @@ def main(argv: list[str] | None = None) -> int:
                 from walter_router.guardian import advice as advisor
                 advisor.launch("owner", {"padlock": {"task": args.task, "role": args.role, "locked": args.state == "on"},
                                          "changed": out["changed"]}, delay=advisor.OWNER_DELAY)
+            elif args.cmd == "notifications":
+                from walter_router.interface import notifications
+                out = notifications.items(conn) if args.action == "list" else \
+                    notifications.hide(conn, args.ids or None)
+            elif args.cmd == "providers":
+                from walter_router.interface import providers
+                out = providers.items(conn)
+            elif args.cmd == "measure":
+                from walter_router.plan import measure
+                out = measure.measure(conn)
+            elif args.cmd == "card":
+                from walter_router.serve import cards
+                out = cards.for_target(conn, args.target, args.poste)
+                if not args.json:
+                    print(cards.text_card(out))
+                    return 0
+            elif args.cmd == "usage":
+                from walter_router.analysis import real_usage
+                out = real_usage.table(conn, args.days)
+                conn.commit()
+                if not args.json:
+                    print(real_usage.text(out))
+                    return 0
+            elif args.cmd == "points":
+                from walter_router.analysis import points
+                out = points.answer(conn, json.load(sys.stdin))
+            elif args.cmd == "yield":
+                from walter_router.analysis import yield_pareto
+                out = [r for r in yield_pareto.points(conn) if args.all or r["frontier"] or r["near"]]
+            elif args.cmd == "route-plan":
+                from walter_router.analysis import route_plan
+                out = route_plan.propose(conn)
+            elif args.cmd == "promotions":
+                from walter_router.plan import promotions
+                if args.action == "add":
+                    why = promotions.add(json.load(sys.stdin), {s["id"] for s in subscriptions.load() if not s.get("retired")})
+                    out = {"added": why is None, **({"refused": why} if why else {})}
+                else:
+                    out = {"done": promotions.watch(conn)} if args.action == "watch" else {"offers": promotions.load()}
+            elif args.cmd == "plan-advice":
+                from walter_router.analysis import plan_advice
+                out = plan_advice.propose(conn)
+            elif args.cmd == "bench":
+                from walter_router.benchmark import ladder, run as bench
+                if args.targets and args.suite != "sentinel" and not args.why and (known := bench.already_judged(conn, args.targets)):
+                    raise SystemExit("already scored by Artificial Analysis: " + ", ".join(f"{t} = {v:g}" for t, v in known.items())
+                                     + ". A test would spend quota for the same answer; --why \"…\" says what it would add.")
+                if args.suite == "ladder":
+                    got = ladder.run(conn, args.targets, args.only, seed=args.seed) if args.targets else None
+                    out = got or {"results": (seen := ladder.scores(conn)), "verdict": ladder.verdict(seen)}
+                else:
+                    out = bench.run(conn, args.targets, args.suite, args.only) if args.targets else \
+                        {"scores": {"/".join(k[1:]) + "@" + k[0]: v for k, v in bench.scores(conn).items()},
+                         "drops": bench.drops(conn), "ladder": ladder.scores(conn)}
             elif args.cmd == "alerts":
                 rows = conn.execute("select * from models.alerts order by alert_id").fetchall() if args.all else alerts.pending(conn)
                 out = rows

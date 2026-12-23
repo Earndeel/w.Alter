@@ -20,13 +20,16 @@ def source_hermes_providers() -> tuple[dict, datetime, str]:
         if not key:
             errors[p["provider"]] = f'{p["key_env"]} missing'
             continue
-        req = Request(p["api"].rstrip("/") + "/models",
+        req = Request(p.get("models_url") or (p["api"].rstrip("/") + "/models"),
                       headers={"Authorization": f"Bearer {key}", "User-Agent": "Walter-Router/1.0",
                                "Accept": "application/json"})
         try:
             with urlopen(req, timeout=60) as resp:  # noqa: S310 (configured https endpoint)
                 data = json.loads(resp.read(MAX_BYTES))["data"]
-            out.append({**{k: p[k] for k in ("provider", "name", "api", "hermes_provider")}, "models": data})
+            entry = {k: p[k] for k in ("provider", "name", "api", "hermes_provider")}
+            if p.get("unrestricted_only"):
+                entry["unrestricted_only"] = True
+            out.append({**entry, "models": data})
         except Exception as exc:  # noqa: BLE001
             errors[p["provider"]] = f"{type(exc).__name__}: {exc}"[:200]
     if not out:

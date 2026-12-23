@@ -26,9 +26,9 @@ PROVIDER = "antigravity"
 # every tool family the CLI has (antigravity.google/docs/permissions): deny wins over any allow rule
 DENY_ALL = {"permissions": {"deny": ["read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "command(*)",
                                      "mcp(*)", "unsandboxed(*)"]}}
-EFFORTS = ("low", "medium", "high")
+EFFORTS = ("low", "medium", "high", "xhigh")   # xhigh: Gemini 4 Neon/Hydrogen (2026-12-04)
 EFFORT_OF = {"none": "low", "non-reasoning": "low", "minimal": "low", "low": "low", "medium": "medium",
-             "high": "high", "xhigh": "high", "max": "high"}
+             "high": "high", "xhigh": "xhigh", "max": "xhigh"}
 NO_TOOLS = ("Answer directly in text from your own knowledge. You have no tools: do not try to read or write files, "
             "run commands or open pages.")
 QUOTA = re.compile(r"quota|rate.?limit|resource.?exhausted|429|too many requests", re.I)
@@ -45,7 +45,7 @@ class QuotaExhausted(TransportError):
 def base_id(cli_id: str) -> str:
     """Router offer key of a CLI model id: the reasoning level is a route parameter, not a model
     (gemini-3.8-flash-high -> gemini-3.8-flash, claude-opus-4-6-thinking -> claude-opus-4-6)."""
-    return re.sub(r"-(low|medium|high)$", "", re.sub(r"-thinking$", "", cli_id))
+    return re.sub(r"-(low|medium|high|xhigh)$", "", re.sub(r"-thinking$", "", cli_id))
 
 
 def cli_model(model: str, effort: str | None, verified: list[str]) -> str:
@@ -130,6 +130,27 @@ def _forget(state: Path, conversation: str | None) -> None:
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
+
+
+METER_EVERY_S = 60   # at most one quota re-read per minute, however many calls
+
+
+def _meter_after_call(config: dict, home: Path) -> None:
+    """Re-read the subscription's live quota after a call (2026-12-04: `meter_refresh` command in the instance's
+    gateway settings, the Router's own `subscriptions refresh`), detached and throttled; never fails the call."""
+    cmd = config.get("meter_refresh")
+    if not cmd:
+        return
+    stamp = home / ".walter-meter-stamp"
+    try:
+        if stamp.exists() and time.time() - stamp.stat().st_mtime < METER_EVERY_S:
+            return
+        stamp.touch()
+        import subprocess
+        subprocess.Popen(list(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
 
 
 def _command(config: dict, model: str, schema: dict | None, timeout: float) -> list[str]:
@@ -223,6 +244,7 @@ async def completion(config: dict, *, model: str, messages: list, stream: bool =
             lock.close()
             shutil.rmtree(workdir, ignore_errors=True)
             await asyncio.to_thread(_forget, state, state_box["conversation"])
+            _meter_after_call(config, home)
         return state_box["stderr"]
 
     def answer(result: dict) -> str:

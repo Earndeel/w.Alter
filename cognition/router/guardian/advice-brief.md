@@ -60,6 +60,10 @@ Termine par un seul objet JSON :
  "proposals": [{"title_fr": "titre court", "why_fr": "pourquoi, chiffres à l'appui (score AA, $/tâche)",
                 "consequences_fr": "ce qui change concrètement si {{owner}} accepte", "action": {...}}]}
 Rien à proposer : "proposals": [].
+Chaque proposition devient une fiche de décision lue sur téléphone (01/12, {{owner}} : « plus synthétique, des
+informations claires pour une décision éclairée ») : `title_fr` = la décision en moins de 70 caractères ; `why_fr` =
+deux phrases au plus, le fait décisif et ses deux ou trois chiffres ; `consequences_fr` = une ou deux phrases qui disent
+ce que fait « Appliquer » (et pour `note` : ce qui arrive si rien n'est fait). Rien de répété d'un champ à l'autre.
 
 ## Au cycle de 48 h
 
@@ -81,7 +85,13 @@ C'est le cycle de 48 h : tu fais aussi l'analyse du cycle (les faits sont dans `
   catalogue ne le dit), et ton avis (vaut le coup / pas à ce prix / à tester / non : il perd X). Une perte dans
   `lost` l'emporte sur un gain de points. Un modèle sans offre (`callable_via` vide) : cherche s'il est vendu sous un
   autre nom (lien de nom ci-dessus).
-Ajoute à ton JSON final : "aliases": [{"key": "<id sans score>", "model_id": "<id classé>", "reason": "<preuve>"}],
+- Offres temporaires des abonnements (`cycle.temporary_offers` : celles déjà connues) : une seule recherche web par
+  fournisseur dont {{owner}} a un abonnement, sur ses pages officielles, pour une NOUVELLE offre en cours — limites
+  augmentées ou reset offert, avec ses dates exactes. Rends-la dans `offers` seulement si la page officielle le dit ; le
+  Router la vérifie et l'enregistre lui-même. Rien de nouveau : liste vide, aucune proposition.
+Ajoute à ton JSON final : "offers": [{"id": "<court>", "kind": "raised_limits|reset", "subs": ["<id d'abonnement>"],
+"starts": "<ISO avec fuseau>", "ends": "<ISO avec fuseau>", "factor": <fois, pour raised_limits>, "how": "<où cliquer,
+pour reset>", "source": "<URL https officielle>"}], "aliases": [{"key": "<id sans score>", "model_id": "<id classé>", "reason": "<preuve>"}],
 "challenger_notes": [{"alert_id": <n>, "note_fr": "<une ou deux phrases, ≤ 300 caractères>"}]
 et "report_fr": "<rapport Markdown court (≤ 40 lignes) : sources et fournisseurs, noms décidés / rejetés / incertains,
 niveaux, prix>" (ce rapport reste dans le journal du Router ; ce qui doit atteindre {{owner}} va dans `proposals`).

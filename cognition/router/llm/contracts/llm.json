@@ -31,7 +31,8 @@
     "dsh": "configured provider",
     "hermes": "auxiliary/module calls; main provider host-owned",
     "codex": "specialist module calls; primary native",
-    "claude-code": "specialist module calls; primary native"
+    "claude-code": "specialist module calls; primary native",
+    "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
   },
   "limitations": [
     "Identified HTTP runs require Memory metadata; unresolved, local_only and redacted_cloud contexts are refused. Untracked legacy requests are outside this check.",
@@ -41,6 +42,7 @@
     "walter-llm"
   ],
   "optional": [
+    "browse",
     "memory"
   ],
   "contract": {

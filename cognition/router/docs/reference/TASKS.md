@@ -31,6 +31,9 @@ Les postes `internal=true` servent aux modules. Une capacité annoncée ou une o
 | `long_context` | chat | False | best_available | Raisonner sur un très long contexte : livre, base documentaire, plusieurs gros documents, long historique. ; {} |
 | `medical` | chat | False | best_available | Questions de santé : symptômes, maladies, médicaments, lecture de résultats. Référence : AA Healthcare & Medical Index. ; {} |
 | `memory_extraction` | chat | True | level | Extraire faits, entités, préférences et liens d'un texte en JSON fidèle (rétention, consolidation, profil). ; {"level": "L1", "min_context": 128000, "structured_output": true} |
+| `memory_synthesis` | chat | True | level | Raisonnement approfondi multi-entités : détection de tensions, synergies, angles morts et enquêtes cognitives. ; {"level": "L3", "min_context": 128000, "structured_output": true} |
+| `memory_understanding` | chat | True | level | Synthétiser et patcher différentiellement les dossiers vivants (entités, relations, projets) avec preuves et incertitudes. ; {"level": "L2", "min_context": 128000, "structured_output": true} |
+| `memory_vision` | chat | True | level | Lire des albums photos/captures/vidéos avec contexte conversationnel et en extraire légendes, OCR et connaissances durables en JSON. ; {"level": "L1", "min_context": 128000, "structured_output": true} |
 | `mobile_app` | chat | False | best_available | Design Arena agents Mobile Apps ; {} |
 | `music` | music | False | best_available | Aucun classement collecté : choix sur offres uniquement Classé sur AA Music (chant et instrumental). ; {} |
 | `rerank` | rerank | True | best_available | Réordonner les souvenirs trouvés avant de les donner au modèle (rappel mémoire, voix) : qualité de classement (ELO Agentset) puis latence ; au-delà de 0,7 s mesurés, un modèle est exclu (budget du rappel vocal). ; {"max_latency_s": 0.7, "on_change": "Hindsight garde son reranker dans le drop-in statique 20-reranker-fallback.conf : à modifier à la main après adoption ; walter-memory et walter-voice-memory suivent pick rerank."} |
@@ -39,6 +42,7 @@ Les postes `internal=true` servent aux modules. Une capacité annoncée ou une o
 | `speech_to_speech` | audio | False | best_available | AA Speech to Speech Index ; {} |
 | `strategy` | chat | False | best_available | Travail de consultant : stratégie d'entreprise, organisation, opérations, analyse de marché. AA Strategy & Ops Index. ; {} |
 | `stt` | transcription | True | best_available | Transcrire les messages vocaux du propriétaire, dans sa langue : fidélité d'abord (AA-WER, mesuré en anglais : AA ne publie pas de résultat français), puis vitesse. Modèles de transcription et modèles de chat qui entendent l'audio. ; {"language": "fr", "on_change": "Adopter un modèle de transcription dédié (Whisper, MAI, Scribe…) : le plugin Hermes gemini-stt appelle aujourd'hui chat/completions avec input_audio ; il devra appeler l'API de transcription d'OpenRouter."} |
+| `stt_live` | audio | True | best_available | Transcrire la voix du propriétaire pendant qu'il parle (français), texte provisoire puis définitif : latence, fidélité, ponctuation. ; {"language": "fr", "realtime": true} |
 | `summarization` | chat | True | level | Résumer fidèlement un long contexte (conversation, journal) sans rien inventer : tâche de fond, volume élevé. ; {"level": "L1", "min_context": 256000} |
 | `svg` | chat | False | best_available | Design Arena SVG ; {} |
 | `text_to_image` | image | False | best_available | AA Text-to-Image Arena ; {} |

@@ -43,6 +43,15 @@ def test_only_billing_attribution_can_cross_from_native_client():
     assert "FOREIGN" not in json.dumps(sent) and "Bash" not in json.dumps(sent)
 
 
+def test_adaptive_thinking_asks_for_the_readable_summary():
+    payload = {**request(), "thinking": {"type": "adaptive"}, "output_config": {"effort": "high"}}
+    sent = transport.owned_payload(payload, native(), "claude-test")
+    assert sent["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert payload["thinking"] == {"type": "adaptive"}                       # the caller's request is not mutated
+    chosen = {**request(), "thinking": {"type": "adaptive", "display": "omitted"}}
+    assert transport.owned_payload(chosen, native(), "claude-test")["thinking"]["display"] == "omitted"
+
+
 @pytest.mark.parametrize("change", ["missing", "duplicate", "extra_instruction", "wrong_model"])
 def test_native_protocol_drift_fails_closed(change):
     n = native()
@@ -248,3 +257,23 @@ def test_an_agent_call_without_a_timeout_gets_minutes_not_the_transport_default(
     assert seen["timeout"] == 600
     asyncio.run(ns["provider_completion"]({"provider": "claude-pro"}, model="claude-test", messages=[], timeout=60))
     assert seen["timeout"] == 60
+
+
+def test_the_account_whose_week_would_go_unused_leads():
+    """16/12/2026, Monsieur: the account that must be used most goes first (remaining weekly % per hour before its
+    reset), the declared order kept unless the other one's need is clearly higher (prompt cache)."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 16, 9, tzinfo=timezone.utc)
+    def acc(sub, used, hours, session=None):
+        return {"sub_id": sub, "used_percent": used, "weekly_resets_at": now + timedelta(hours=hours),
+                "session_used_percent": session}
+    order = lambda subs: [c["sub_id"] for c in execution.account_order(subs, now)]
+    # the live case of 16/12: n°1 17 % with 104 h left, n°2 74 % resetting in 16 h → n°2 first
+    assert order([acc("a1", 17, 104), acc("a2", 74, 16)]) == ["a2", "a1"]
+    # close needs: the declared order stays (no flip between accounts)
+    assert order([acc("a1", 50, 50), acc("a2", 45, 50)]) == ["a1", "a2"]
+    # the first account spent (week or session window): the other one leads
+    assert order([acc("a1", 100, 10), acc("a2", 90, 100)]) == ["a2", "a1"]
+    assert order([acc("a1", 10, 100, session=100), acc("a2", 90, 100)]) == ["a2", "a1"]
+    # no reset time known: declaration order
+    assert order([{"sub_id": "a1", "used_percent": 10}, acc("a2", 90, 2)]) == ["a1", "a2"]

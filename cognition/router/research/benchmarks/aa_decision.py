@@ -22,6 +22,9 @@ def aa_decision_rows(page: str) -> list[dict]:
 
 def source_aa_decision() -> tuple[dict, datetime, str]:
     rows = aa_decision_rows(fetch_text(AA_DECISION_URL))
-    if len([r for r in rows if r.get("kind") == "decisionModel"]) < 5:
-        raise ValueError(f"aa_decision: only {len(rows)} rows parsed")
+    from walter_router.analysis.parse import aa_decision_slug
+    # Usable rows only (key + score): a renamed field must fail the fetch here, not leave an empty board (27/11).
+    usable = [r for r in rows if r.get("kind") == "decisionModel" and aa_decision_slug(r) and r.get("indexScore") is not None]
+    if len(usable) < 5:
+        raise ValueError(f"aa_decision: only {len(usable)} usable decision rows of {len(rows)} (page format changed?)")
     return {"rows": rows}, now(), AA_DECISION_URL

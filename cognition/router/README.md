@@ -40,7 +40,7 @@ et les limites actuelles des outils natifs sont explicités dans [docs/EXECUTION
 | Folder | Part | What it holds |
 |---|---|---|
 | `research/` | **Research** — fetches, periodically or on demand, by API or straight from the page | `categories/` (text, image, video, audio, memory, decision, prices, hosts, plans: each runnable alone) · `benchmarks/` one reader per site · `prices/` provider catalogues and the hosts behind OpenRouter · `agent/` the research agent of the cycle · `web.py` shared web access · `sources.py` registry, partial reads merged into the last snapshot · `run.py` the `research` command |
-| `analysis/` | **Analysis** — understands the data and keeps the active library | `parse`, `ingest` (snapshots → benchmarks / offers with identities) · `identity`, `aliases`, `media`, `catalog` · `knowledge` (owner's declarations) · `scoring`, `select`, `pareto`, `tiers`, `decision_pareto`, `postes`, `dossier` · `changes`, `alerts` (detection, verdicts), `telegram` (messages, buttons, sending), `recommend` · `refresh` (the cycle) |
+| `analysis/` | **Analysis** — understands the data and keeps the active library | `parse`, `ingest` (snapshots → benchmarks / offers with identities) · `identity`, `aliases`, `media`, `catalog` · `knowledge` (owner's declarations) · `scoring`, `select`, `pareto`, `tiers`, `decision_pareto`, `postes`, `dossier` · `changes`, `alerts` (detection, verdicts), `telegram` (messages, buttons, sending), `recommend` · `refresh` (the cycle) · `included` (every model the subscriptions contain, tried or not), `yield_pareto` (tasks per subscription dollar), `route_plan` and `plan_advice` (proposals: order per level, which plan to add, keep or stop) |
 | `plan/` | **Plan** — the owner's subscriptions | `declared` (his plans: one writer) · `subscriptions` (meters, real usage, cost price of a token) · `quota_watch` (service) · `mail` (subscription mails) · `modeldial` (ModelDial's measured quota per plan x model → cost price of a token per model) · `watch` (web research per plan) · `news` (new benefits or changes → notices) |
 | `interface/` | **Interface** — the library page | `library` (rows, publishing) · `page` (HTML) · `translate` (English) · `site/` (Cloudflare Pages functions) |
 | `serve/` | What Walter calls at run time | `api` (schémas) · `brief` (note) · `run` / `engine` (texte exécuté par Walter Engine, lot E5 ; l'ancienne boucle `text_agent` a été retirée le 11/11/2026) · `choose` (pick) · `routes` (execution routes, free-text entry) · `intent` (decision model) · `execution` (provider order, hosts, probes, reliability) · `media_exec` (image / video / music / voice) · `oneshot` (economic-tier answers) · `hermes_sync` |
@@ -63,8 +63,10 @@ The import name is `walter_router` (`walter_router/__init__.py` points it at thi
    only the models — and the routes — that meet it (video_input: the offers that declare video input). Text tiers L1 / L2 / L3 come from the owner's Pareto method (`docs/TIERS.md`);
    decision models are compared on three axes (Decision Index, time, cost per task).
 3. **The owner decides** — his pins and roles (`config/knowledge.json`, `prefer`) always win. A model that beats an
-   active one on the task's global score, a new #1, a nerf, a board down, a plan change or a plan news becomes one
-   Telegram message with buttons; nothing switches without his button (`verdict`).
+   active one on the task's global score, a new #1, a nerf or a billing change on a plan becomes one
+   Telegram message with buttons — only when a provider Walter can call sells that model (2026-12-03: no offer, no
+   proposal; it goes out the cycle one appears); nothing switches without his button (`verdict`). Board outages go
+   to the guardian (01/12); the subscriptions watch (web research, vendors' news) was retired on 03/12 (ModelDial).
    **The Router's agent advises** (2026-11-20/21, `guardian/advice.py`; the Router has one agent, « le Router », its guardian — see
    `guardian/README.md` « Advise »): at step 2 of each cycle and after each choice of the owner (button, padlock), one
    Walter Engine delegation (`guardian-router`, poste general/L3) reads the whole picture — declared tiers and their
@@ -133,6 +135,23 @@ walter-router-guardian check [--no-tests] | run [--no-agent] [--no-tests] [--no-
 ```
 Tests: `venv/bin/python -m pytest -q` (database tests run in a rolled-back transaction; instance files are never
 written by tests).
+
+## Les abonnements d'abord (2026-12-22)
+
+| Question | Où c'est décidé |
+|---|---|
+| Quel modèle, quel effort et quels secours par niveau | `knowledge.json` `levels.general.Lx` : `model_id`, `reasoning`, puis `fallbacks` (liste ordonnée, un secours par abonnement). Le payant vient après la liste |
+| Quel modèle pour une spécialité (médical, droit, front-end…) | classement de la tâche, où un modèle inclus gagne `specialists.included_bonus` points ; secours = ceux de L3, effort `specialists.reasoning`. `max` seulement si l'appelant le demande |
+| Quand un sous-agent est un spécialiste | mission L2 ou L3 (`coding` : L3) ; en L1, le modèle général |
+| Resets et limites augmentées | `promotions.json`, `plan/promotions.py` ; `walter-router promotions list` |
+| Combien de tâches un abonnement donne | `walter-router yield`, `walter-router plan-advice` (conseil : jamais « ajouter » avant 14 jours sur les niveaux actuels) |
+| Ce que chaque modèle a vraiment fait | `walter-router usage` : travaux, réussite, quota par travail réussi, cache, durée (`analysis/real_usage.py`, `plan/work.py`) ; « trop peu » sous 20 travaux |
+| Comment se servir d'un modèle (cache, réglages, image, vidéo) | [config/model_cards.json](config/model_cards.json), lu par `walter-router card` ; Context s'en sert pour préparer l'envoi |
+| Un changement de niveau à une date | `levels.general.Lx.next` ([docs/TIERS.md](docs/TIERS.md), point 11) |
+| Départager deux modèles proches | score Artificial Analysis, puis le plus de tâches ; un test seulement si Artificial Analysis ne dit rien ([benchmark/README.md](benchmark/README.md)) |
+
+Le gardien (`padlock_drift`) compare les cadenas ouverts au dernier dossier : après un changement de règle de classement,
+rafraîchir les dossiers avant d'épingler, sinon il signale un écart qui n'existe plus.
 
 ## Decision bench (2026-11-13)
 
@@ -253,6 +272,8 @@ The layer between a module that needs a quick typed judgement and the decision A
 | the library page at the instance's `library_domain` (host.json; English, /fr/ French) | Cloudflare Access: the owner's e-mail only (one-time code); `*.pages.dev` answers 404 (Pages middleware checks the host and the Access token) |
 | `/api/status`, `/api/run` (« Lancer le cycle complet »), `/api/plans` (edit a plan) | behind the same Access, relayed by Pages functions to the instance's `control_origin` (host.json) |
 | `control_origin` (Cloudflare tunnel host) → `walter-router-control` (127.0.0.1:8896) | Cloudflare Access with a service token only (the Pages project's), then HMAC-SHA256 over timestamp + method + path (+ body hash for `/plans`), 5-minute window; a cycle cannot start twice nor within 10 minutes; plan ids and fields validated |
+| Portal « Modèles » panel (2026-12-01) → `walter-router-control` Portal listener (127.0.0.1:8898) | loopback only, relayed by Walter Engine's web door as panel `models` behind the Portal sign-in (POST only on `/api/run`, `/api/plans`, `/api/lock`, `/api/notify`); no HMAC there, the Engine's Python bubble cannot reach loopback. Serves `walter-router instance-env` PORTAL_PAGE = the same page drawn with the Portal's look (`page.render(portal=True)`), rebuilt by every `publish-library` and guardian `follow` pass (`publish-library --portal-only` = that copy alone, never deployed) |
+| Portal bell (2026-12-01) → same listener: GET `/api/notifications` = `walter-router notifications list` (live, cached 20 s; `interface/notifications.py`), POST `/api/notify` | `answer` takes only Telegram button data `wr:<a\|d>:<n>[:<role>]` and runs `walter-router button` (same verdict path as a Telegram click); `hide` only removes read messages from the Portal list (instance state `router/portal-notifications-hidden.json`), never an alert still waiting or a board still down |
 | walter-llm (127.0.0.1:8894) | local only; one token per agent (sha256 in the instance's `state/llm/agents.json`, 0600); provider keys stay in the gateway |
 | Outbound | provider keys and grants from walter-secrets (never printed, headers only); the owner's Gmail read-only grant for subscription mails (no mail content goes to a model) |
 

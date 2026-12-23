@@ -2,7 +2,7 @@
 # Walter Router 48 h cycle:
 #   1. research + analysis: every source fetched by the router itself (research/), understood and organised in the
 #      database, models ranked, active library written (analysis/); no message yet
-#   2. plans (meters, billing mails, web research, cost price of a token), then the guardian advises — one Walter Engine
+#   2. plans (meters, billing mails, ModelDial, cost price of a token; the web watch was retired 2026-12-03), then the guardian advises — one Walter Engine
 #      delegation (guardian/advice.py; the Router's one agent is its guardian, 2026-11-21): checks sources,
 #      providers and names (the Router applies its validated name links), works out the consequences for the owner
 #      (proposals become Telegram alerts with buttons, sent at step 3); report in $LOG/analysis-<day>.md
@@ -23,7 +23,7 @@ day=$(date -u +%Y%m%d)
 echo "[cycle] 1/4 research + analysis (no message yet)"
 "$WR" refresh --no-notify || exit 1   # a failed refresh fails the unit (Telegram only after 2 failed cycles)
 
-echo "[cycle] 2/4 plans: meters, billing mails, web research on the plans, cost price of a token"
+echo "[cycle] 2/4 plans: meters, billing mails, ModelDial, cost price of a token"
 # --no-notify: nothing leaves before step 3, so each message carries the agent's reading and the new name links
 # (2026-11-21: a challenger sent at step 2 said « prix non publié » although its price was on OpenRouter)
 timeout 1500 "$WR" research plans --no-notify > "$LOG/plans-$day.json" 2>&1 || echo "[cycle] plans research failed (non-blocking)"

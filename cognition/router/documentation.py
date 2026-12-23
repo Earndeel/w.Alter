@@ -148,6 +148,7 @@ FIELD_MEANINGS = {
 
 
 ENV_MEANINGS = {
+    "XDG_CACHE_HOME": "Dossier des caches locaux (défaut ~/.cache) ; le Router y garde une heure la mesure du quota par modèle.",
     "WALTER_ROUTER_DATABASE_URL": "DSN PostgreSQL ; secret via .pgpass, jamais dans une URL publiée.",
     "WALTER_DATABASE_URL_FILE": "Fichier de l'hôte qui déclare l'adresse PostgreSQL de Walter (défaut /etc/walter/database.url, sans mot de passe) ; lu quand WALTER_ROUTER_DATABASE_URL est absent.",
     "WALTER_ROUTER_CLI": "Commande publique appelée par l'adaptateur de tools.",
@@ -174,10 +175,13 @@ ENV_MEANINGS = {
     "CLOUDFLARE_EMAIL": "Identité de compte pour l'adaptateur Cloudflare ; donnée d'instance.",
     "KIE_API_KEY": "Nom d'accès fournisseur ; la passerelle utilise Walter Secrets, pas une clé transmise au modèle.",
     "OPENROUTER_API_KEY": "Nom d'accès fournisseur ; la passerelle utilise Walter Secrets.",
+    "NANOGPT_API_KEY": "Nom d'accès fournisseur (autorisation nanogpt, lecteurs llm et router : modèles sans restriction) ; jamais affiché.",
     "VENICE_API_KEY": "Nom d'accès fournisseur (autorisation venice, lecteurs llm et router) ; jamais affiché.",
     "NACE_API_KEY": "Nom d'accès fournisseur (autorisation nace, lecteurs llm et router : décisions Drex Max) ; jamais affiché.",
     "CHATGPT_TOKEN_DIR": "Réglage du transport de l'abonnement ; l'authentification reste fournie par son grant.",
     "CHATGPT_DEFAULT_INSTRUCTIONS": "Instructions de base du transport d'abonnement, indépendantes du goal de la sous-tâche.",
+    "WALTER_MEMORY_GATEWAY_URL": "URL loopback de la passerelle Walter Memory utilisée par walter-llm pour résoudre les runs actifs sans subprocess.",
+    "WALTER_MEMORY_GATEWAY_TOKEN": "Jeton Bearer local d'accès à la passerelle Walter Memory ; valeur privée hors documentation.",
 }
 
 

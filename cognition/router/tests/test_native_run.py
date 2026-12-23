@@ -26,6 +26,7 @@ def test_routes_do_not_add_an_automatic_fallback_model(monkeypatch):
     conn = SimpleNamespace(execute=lambda *a: SimpleNamespace(fetchone=lambda: {
         "interface": "chat", "requirements": {}, "modes": []}))
     model = decision()["model_id"]
+    monkeypatch.setattr(routes.knowledge, "specialists", lambda: {})     # without the owner's rule (22/12: test_promotions.py)
     monkeypatch.setattr(routes.execution, "routes", lambda conn, mid, *a, **k: [
         {"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}])
     out = routes.with_execution(conn, {"task": "coding", "model_id": model})

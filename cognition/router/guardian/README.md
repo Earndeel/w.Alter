@@ -8,7 +8,7 @@ the owner: it finds what broke, repairs what is ours, waits out what is not, and
 guardian » ; « il doit s'identifier comme le Router, il fait partie intégrante de ce module… il comprend
 l'architecture de Walter et de son module. Il est un sous-agent de Walter spécialisé dans le maintien du module »).
 Everything in the module that needs a model with tools is one of its missions: **repair** what breaks (« A pass »),
-**advise** on the owner's choices (« Advise »), the **plans watch** (`plan/watch.py`), and whatever Walter asks it as
+**advise** on the owner's choices (« Advise »), and whatever Walter asks it as
 a sub-agent. Before, the advice was a separate « advisor » (20/11) and, before that, a cycle analyst whose reports
 nobody read.
 
@@ -29,13 +29,13 @@ identity and the poste `general` (active once walter-engine is restarted with th
 
 | Step | Who | What |
 |---|---|---|
-| Detect | `checks.py`, no model | Sources older than their limit (`analysis/alerts.STALE_HOURS`) or in error at the last cycle; failed or missing cycle; providers whose probe fails; failing tests (except a test file someone has uncommitted work on). |
+| Detect | `checks.py`, no model | Sources older than their limit (`analysis/alerts.STALE_HOURS`) or in error at the last cycle; a leaderboard empty in the latest read of a source read fine (`board_empty`, 2026-12-01: AA Decision read empty 25/11→01/12 after a renamed field, with only the owner's « Vu » alert — `board_down` alerts are no longer sent on Telegram, they stay the red notice of the Portal bell and the page); failed or missing cycle; providers whose probe fails; failing tests (except a test file someone has uncommitted work on). |
 | Follow | `run.py` | One incident per problem in `models.guardian_incidents` (stable `key`); an incident no longer seen closes (`fixed` or `resolved`). |
 | Cheap actions | `run.py` | A provider seen down is probed again first (its status heals when it is back). A stale source is read again once (`walter-router research --source`). |
 | Reference | `repair.regenerate_docs`, no model | Generated reference out of date (`walter-router docs --check`): regenerated with `docs --write`, checked again, the regenerated files committed alone. Quiet; waits while someone has uncommitted work on those files. |
 | Classify | `checks.provider_side` | Provider 5xx / 429 / a stream ending on a provider error / timeout = `external` (wait, no agent); 401/402/403 or credit exhausted = `needs_owner`; 400/404/422… = ours (agent). |
 | Repair | `repair.agent` → `walter-guardian repair --module router --wait` (walter-core) | Since 2026-11-20 (owner: « les guardians doivent pouvoir agir comme moi je le ferais » from a Claude Code session): the guardians' **common repair agent** — one Walter Engine delegation as `guardian-router`, poste **coding/L3** (Opus 5.5 high on 20/11), with the rights of a development session (policy interface `maintenance`: shell and files; outgoing messages never). It works on the live module like a Claude Code session: cause first, backup, fix, tests, restart what it changed, commit only its own files. The module's knowledge it gets: its identity `guardian/agent.md` (read by `walter-guardian` from the declaration) and `guardian/playbook.json` `notes`. Ends with a JSON verdict. |
-| Verify | `run.still_broken`, no model | The agent's « fixed » is believed only when the incident's own check passes again: the source re-read with rows, the failing test green, the provider probe healthy, the cycle check clear. Otherwise the run counts as failed. |
+| Verify | `run.still_broken`, no model | The agent's « fixed » is believed only when the incident's own check passes again: the source re-read with rows, an empty board re-read and filled again (it is also re-read once before the agent, in case the page came back), the failing test green, the provider probe healthy, the cycle check clear. Otherwise the run counts as failed. |
 | Library | `interface/library.follow`, no model | The library page (the instance's library domain, host.json) is rendered again; when what it says changed since its last publication (quotas, routes, choices move between two 48 h cycles), it is republished. |
 | Tell | `run.notify` → Telegram | Once per outcome: a repair that landed (« réparé tout seul »), a decision only the owner can take (« besoin de vous »), an outside outage lasting ≥ 48 h. Nothing else. |
 

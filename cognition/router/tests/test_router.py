@@ -78,23 +78,28 @@ def test_pinned_favourite_wins_over_computed_choice(conn):
 def test_challenger_flow_baseline_then_new_then_adopt(conn):
     # Pin a weaker model: everything already better (on the task composite) becomes 'baseline' (no message).
     conn.execute("delete from models.alerts where kind = 'challenger' and task = '3d'")   # clean slate (rolled back)
-    out = choose.set_preference(conn, "3d", pin="glm-5-3")
+    # Both are read in the ranking of the day: a named model leaves the board one morning (glm-5-3, 22/12/2026).
+    from walter_router.analysis.scoring import composite
+    ranked = [c["model_id"] for c in composite(conn, "3d")]
+    top, weak = ranked[0], ranked[len(ranked) // 2]
+    out = choose.set_preference(conn, "3d", pin=weak)
     assert out["baseline_challengers"] > 0
     assert not [a for a in alerts.pending(conn) if a["kind"] == "challenger" and a["task"] == "3d"]
     # A model overtaking later is 'open' and gets rendered for Telegram.
-    conn.execute("delete from models.alerts where kind = 'challenger' and task = '3d' and subject = 'gpt-6-2-astra'")
+    conn.execute("delete from models.alerts where kind = 'challenger' and task = '3d' and subject = %s", (top,))
     # an UNCHANGED better model is not news; a new (or cheaper) one is
     still = {"new": {}, "nerf": {}, "price_drop": {}}
     assert alerts.challengers(conn, "open", only_task="3d", chg=still) == []
-    conn.execute("delete from models.alerts where kind = 'challenger' and task = '3d' and subject = 'gpt-6-2-astra'")
-    news = {"new": {"gpt-6-2-astra": ["nouveau sur aa_eval:aa_3d"]}, "nerf": {}, "price_drop": {}}
-    assert "3d:default:gpt-6-2-astra" in alerts.challengers(conn, "open", only_task="3d", chg=news)
+    conn.execute("delete from models.alerts where kind = 'challenger' and task = '3d' and subject = %s", (top,))
+    news = {"new": {top: ["nouveau sur aa_eval:aa_3d"]}, "nerf": {}, "price_drop": {}}
+    assert f"3d:default:{top}" in alerts.challengers(conn, "open", only_task="3d", chg=news)
     pend = [a for a in alerts.pending(conn) if a["task"] == "3d"]
-    assert pend and "Catégorie du router" in telegram.render(pend, conn)
+    text = telegram.render(pend, conn)
+    assert pend and "à la place de" in text and "✅ Passer :" in text and "✖️ Garder :" in text   # what each button does
     assert pend[0]["evidence"]["composite"]["challenger"] > pend[0]["evidence"]["composite"]["pinned"]
     # The owner adopts it: it becomes the pinned favourite.
     alerts.verdict(conn, pend[0]["alert_id"], "adopted")
-    assert choose.pick(conn, "3d")["model_id"] == "gpt-6-2-astra"
+    assert choose.pick(conn, "3d")["model_id"] == top
 
 
 def test_best_available_objective_without_pin_takes_top_callable(conn):
@@ -223,3 +228,24 @@ def test_cli_classify_and_decision_chain_parse():
     tree = ast.parse(inspect.getsource(cli.main))
     local = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and any(a.name == "intent" for a in n.names)]
     assert not local
+
+
+def test_no_proposal_for_a_model_no_provider_sells(conn):
+    """2026-12-03 (owner): « ça sert à rien de me faire des suggestions si aucun fournisseur ne propose l'accès ».
+    A challenger with no offer (Design Arena's « ohio », Fish Audio S3 Pro) stays open but is not sent; one that a
+    provider sells (the favourite of another task, callable by construction) still is."""
+    conn.execute("update models.alerts set status = 'baseline' where status = 'open'")
+    pref = conn.execute("""select p.task, p.role, p.pinned_model_id, t.interface, t.modes from models.preferences p
+                           join models.tasks t using (task) where p.pinned_model_id is not null
+                           and t.interface = 'chat' and p.task <> 'general' limit 1""").fetchone()
+    assert alerts.buyable(conn, pref["pinned_model_id"], pref["interface"], pref["modes"])
+    assert not alerts.buyable(conn, "zz-nobody-sells-this", pref["interface"], pref["modes"])
+    ev = {"boards": {}, "pinned": "x", "why": ["nouveau"]}
+    alerts.record(conn, "challenger", pref["task"], "zz-nobody-sells-this", ev, "open", "zz")
+    alerts.record(conn, "challenger", pref["task"], pref["pinned_model_id"], ev, "open", "zz")
+    sent = {(a["kind"], a["subject"]) for a in alerts.pending(conn)}
+    assert ("challenger", "zz-nobody-sells-this") not in sent
+    assert ("challenger", pref["pinned_model_id"]) in sent
+    # still open: it goes out the cycle a provider starts selling it
+    assert conn.execute("""select status from models.alerts where kind = 'challenger' and role = 'zz'
+                           and subject = 'zz-nobody-sells-this'""").fetchone()["status"] == "open"

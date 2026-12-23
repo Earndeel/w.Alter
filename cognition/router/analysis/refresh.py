@@ -50,6 +50,11 @@ def refresh(notify: bool = True, dry_run: bool = False, skip_collect: bool = Fal
                         report["subscription_costs"] = subscriptions.record_costs(conn)
                 except Exception as exc:  # noqa: BLE001
                     report["subscription_costs"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+            try:   # what the subscriptions contain and nobody tried yet, from catalogues already read (no call)
+                with conn.transaction():
+                    report["included_models"] = alerts.included_models(conn)
+            except Exception as exc:  # noqa: BLE001 — never blocks the cycle
+                report["included_models"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
             with conn.transaction():
                 rows = sel.compute(conn)
                 sel.save(conn, run_id, rows)

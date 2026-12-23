@@ -117,6 +117,13 @@ walter-router ask
   question :  ; défaut=—
   --option :  ; défaut=—
   --context :  ; défaut=—
+walter-router bench
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  targets : model_id/reasoning@provider; none = show the recorded scores ; défaut=—
+  --suite : ladder = questions written by a program, harder until the model breaks ; défaut=sentinel ; valeurs=["sentinel", "selection", "ladder"]
+  --why : what Artificial Analysis does not say about this model (needed when it has scored it) ; défaut=—
+  --seed : ladder: same seed = same questions, to compare models asked separately ; défaut=—
+  --only : question ids ; défaut=—
 walter-router brief
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   --json : versioned stable note for walter-context and harnesses ; défaut=false
@@ -124,6 +131,11 @@ walter-router brief
 walter-router button
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   data :  ; défaut=—
+walter-router card
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  target : model@provider ; défaut=—
+  --poste : the model serving a poste now (general/L2, coding/L3, exact:MODEL) ; défaut=—
+  --json :  ; défaut=false
 walter-router classify
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   request :  ; défaut=—
@@ -189,8 +201,14 @@ walter-router lock
 walter-router log-exec
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   entry :  ; défaut=—
+walter-router measure
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
 walter-router migrate
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
+walter-router notifications
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  action :  ; défaut=— ; valeurs=["list", "hide"]
+  ids : hide: these alerts (none = every read message) ; défaut=—
 walter-router notify-failure
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
 walter-router pick
@@ -198,8 +216,10 @@ walter-router pick
   task :  ; défaut=—
   --level :  ; défaut=— ; valeurs=["L1", "L2", "L3"]
   --role : favourite role, e.g. action / value / budget ; défaut=—
-  --require : hard constraint (unrestricted, open_weights, video_input) ; défaut=— ; valeurs=["open_weights", "unrestricted", "video_input"]
+  --require : hard constraint (unrestricted, open_weights, video_input) ; défaut=— ; valeurs=["open_weights", "unrestricted", "video_input", "vision"]
   --agent : the view an agent gets (choice, why, routes with prices) ; défaut=false
+walter-router plan-advice
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
 walter-router plans
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   action :  ; défaut=— ; valeurs=["list", "consumption", "set", "retire"]
@@ -215,6 +235,9 @@ walter-router plans
   --until : end date of an offer (YYYY-MM-DD) ; défaut=—
   --list-price : catalogue price when the plan is a free offer ; défaut=—
   --why :  ; défaut=déclaré par le propriétaire
+walter-router points
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  --json :  ; défaut=false
 walter-router postes
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   poste :  ; défaut=orchestrator
@@ -237,11 +260,17 @@ walter-router preflight-bench
   --draw : build: the authentic draw (JSON list; default real-draw.json in the state folder) ; défaut=—
 walter-router probe
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
-  --provider : only this status key (kie, kie-codex, openrouter, arnict) ; défaut=—
+  --provider : only this status key (kie, kie-codex, openrouter, nanogpt) ; défaut=—
   --timeout :  ; défaut=90
+walter-router promotions
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  action :  ; défaut=list ; valeurs=["list", "watch", "add"]
+walter-router providers
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
 walter-router publish-library
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   --no-deploy :  ; défaut=false
+  --portal-only : only the Portal « Modèles » copy (never deployed) ; défaut=false
 walter-router refresh
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   --no-notify :  ; défaut=false
@@ -265,12 +294,18 @@ walter-router route
   --context : one line on what the conversation was about before this request ; défaut=—
   --agent : the view an agent gets (choice, why, routes with prices) ; défaut=false
   --model : a model named by the owner: exactly that one (or why it cannot run) ; défaut=—
-  --provider : with --model: that provider only (openrouter, kie, codex, arnict) ; défaut=—
+  --provider : with --model: that provider only (openrouter, kie, codex, nanogpt) ; défaut=—
+walter-router route-plan
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
 walter-router run
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   --dry-run : the decision only ; défaut=false
 walter-router schema
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
+walter-router spend
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  --days :  ; défaut=7.0
+  --json :  ; défaut=false
 walter-router status
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
 walter-router subscriptions
@@ -284,6 +319,10 @@ walter-router transcribe
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   files :  ; défaut=—
   --source : caller name recorded by walter-llm ; défaut=walter-router
+walter-router usage
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  --days :  ; défaut=30
+  --json :  ; défaut=false
 walter-router verdict
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
   alert_id :  ; défaut=—
@@ -295,4 +334,7 @@ walter-router web
   --message : instead of a JSON spec: just this message, default service, default model ; défaut=—
 walter-router web-commands
   -h, --help : show this help message and exit ; défaut===SUPPRESS==
+walter-router yield
+  -h, --help : show this help message and exit ; défaut===SUPPRESS==
+  --all : dominated models too ; défaut=false
 ```

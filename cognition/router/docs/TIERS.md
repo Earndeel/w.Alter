@@ -52,6 +52,12 @@ La méthode est implémentée dans `analysis/tiers.py`. Les constantes et leurs 
    les deux instantanés (10 au minimum) bougent dans le même sens au-delà du seuil de baisse, sans nouvelle étiquette
    de version, le classement est traité comme une nouvelle version (`changes.recalculated_boards`) : ni « dégradé »
    pour chaque modèle, ni « nouveau », et les niveaux sont recomparés dans le nouvel index.
+10. Escalier par prix (propriétaire, 22/12/2026) : chaque niveau garantit un nombre de tâches par mois sur l’abonnement
+   (`tiers.STEP_FLOORS` : L1 1 000, L2 500, L3 250). `tiers.price_steps` retient le modèle le plus intelligent (score AA) qui
+   le tient, parmi les modèles en service au quota **mesuré** ; à égalité, celui qui donne le plus de tâches. Elle propose,
+   le propriétaire décide.
+11. Niveau daté : `levels.general.Lx.next` (`at`, `pin`, `provider`, `fallbacks`) dans `knowledge.json` prend effet à la lecture dès
+   `at`, sans minuterie. Une date illisible garde le niveau actuel et ouvre l’incident `dated_tiers`.
 
 Si les points exploitables ne suffisent pas, le calcul ne fabrique pas trois niveaux artificiels. Les détails
 et cas limites sont dans la fonction `compute`, sa docstring et ses tests.
@@ -68,3 +74,12 @@ l’exécution (abonnement d’abord, routes payantes quand le compteur approche
 
 À l’exécution texte, une panne entraîne l’essai du fournisseur suivant du même modèle. En dehors du repli
 « quota épuisé » déclaré par le propriétaire (étape 7), aucun repli vers un autre modèle n’est activé par cette page. Une impossibilité est explicite et l’avis est transmis à l’utilisateur.
+
+## Tri et montée pendant un travail (23/12/2026)
+
+- Le palier de départ vient du signal `tier` (`manifest/decisions.json`), posé par le preflight de Context : il compte tout le travail
+  déclenché, pas la longueur du message.
+- Pendant le tour, le moteur monte d'un cran si le travail le demande (`core/engine/walter_engine/raise_level.py`, réglages
+  `[dsh.budget.raise]`). Le Router choisit toujours le modèle du nouveau palier. Détail et mesures : [PLAN.md](PLAN.md) § 3 ter.
+- Le modèle qui travaille peut aussi donner un palier à un sous-agent (`subagent(level=…)`), au-dessus ou au-dessous du sien.
+  Une spécialité n'a qu'un modèle : demandée en L1 (ou `coding` en L2), la mission va au palier général. Mesures : § 3 quater.

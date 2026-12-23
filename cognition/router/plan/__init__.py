@@ -5,8 +5,9 @@
     quota_watch.py    service: re-reads a meter after each agent turn (Walter bus)
     mail.py           billing / subscription mails from the vendors (read-only Gmail, no model)
     modeldial.py      ModelDial's measured quota of each plan, model by model -> cost price per plan x model
-    watch.py          web research on each plan (SemiAnalysis / Tokenomics, vendors' pages, other measurements)
-    news.py           a new benefit or change on a plan he owns -> one Telegram notice each
+    watch.py, news.py RETIRED 2026-12-03 (owner: « on enlève la veille sur les subscriptions, c'est inutile
+                      maintenant qu'on a modeldial.com »): web research on each plan and vendors' product news no
+                      longer run; code kept for rollback only (re-add the steps in research/run.py)
 
 Run with `walter-router research plans` (also every 48 h cycle); routes read the cost price and the meters.
 """

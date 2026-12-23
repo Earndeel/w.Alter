@@ -1,4 +1,4 @@
-"""`walter-router research [CATEGORY…] [--source KIND] [--list] [--analyse]`: run research now — categories\n(research/categories), single sources, or the plan module (meters, mails, web, news, cost price) — then\noptionally recompute the choices and republish the page."""
+"""`walter-router research [CATEGORY…] [--source KIND] [--list] [--analyse]`: run research now — categories\n(research/categories), single sources, or the plan module (meters, billing mails, ModelDial, cost price) — then\noptionally recompute the choices and republish the page."""
 from __future__ import annotations
 
 import json
@@ -33,13 +33,14 @@ def main(args) -> int:
     with db.connect() as conn:
         out = {"categories": names, "sources": sources.collect_all(conn, ingest.store, only=args.sources, parts=parts)}
         conn.commit()
-        if plans:   # research plans: meters, billing mails, web research, then the cost price of a token
-            from walter_router.plan import mail, watch
+        if plans:   # research plans: meters, billing mails, ModelDial, then the cost price of a token
+            # 2026-12-03 (owner): the subscriptions watch is retired — ModelDial measures each plan's quota, so the
+            # web research agent (plan/watch.py) and the vendors' product news (plan/news.py) no longer run.
+            from walter_router.plan import mail
             out["plans"] = {"meters": subscriptions.refresh(conn)}
             conn.commit()
             from walter_router.plan import modeldial
-            for step, fn in (("mails", mail.scan), ("modeldial", None if args.no_web else modeldial.run),
-                             ("web", None if args.no_web else watch.run)):
+            for step, fn in (("mails", mail.scan), ("modeldial", None if args.no_web else modeldial.run)):
                 if fn is None:
                     continue
                 try:
@@ -48,12 +49,8 @@ def main(args) -> int:
                 except Exception as exc:  # noqa: BLE001 — one step down never blocks the others
                     conn.rollback()
                     out["plans"][step] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
-            from walter_router.plan import declared, news
+            from walter_router.plan import declared
             out["plans"]["offers_ending"] = declared.expiring(conn)
-            try:
-                out["plans"]["news_from_mails"] = len(news.from_mail(conn))
-            except Exception as exc:  # noqa: BLE001
-                out["plans"]["news_from_mails"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
             out["plans"]["cost_price"] = subscriptions.record_costs(conn)
             conn.commit()
             if not args.no_notify:   # plan news, proposals and offer ends go out now, not at the next cycle

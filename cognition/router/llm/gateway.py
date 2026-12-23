@@ -73,9 +73,9 @@ os.environ.setdefault("CHATGPT_TOKEN_DIR", str(CHATGPT_DIR))
 # LiteLLM prepends the Codex CLI's coding-agent prompt (~1.7k tokens) to every call: a neutral one for module jobs
 os.environ.setdefault("CHATGPT_DEFAULT_INSTRUCTIONS", "You are a precise assistant for W.Alter's background jobs. Follow "
                       "the system and user instructions exactly; answer in the language of the request.")
-KEY_TTL, ROUTE_TTL = 600, 600
+KEY_TTL, ROUTE_TTL = 600, 180
 KIE_GPT = ("gpt-",)
-PAID = {"kie", "openrouter", "arnict", "venice"}   # providers billed per call (subscriptions are not)
+PAID = {"kie", "openrouter", "nanogpt", "arnict", "venice"}   # providers billed per call (subscriptions are not)
 # A subscription's rate-limit refusal is a burst limit (two parallel DSH calls, 2026-10-28), not an empty quota: wait
 # and retry it before any paid route. The refusal is then logged skipped='rate_limit' (not counted as unreliability).
 RATE_LIMIT_WAITS = (4, 12)
@@ -214,6 +214,9 @@ def _price_usd(route: dict, usage: dict | None, body: dict) -> float:
 def _priced(route: dict, telemetry: dict, body: dict) -> dict:
     """A paid call the provider reports no cost for (Venice, Kie…) gets its cost at the router's price for this
     route, marked `estimated_price`; without a known price it stays unknown (never zero)."""
+    if route.get("access") == "subscription":     # already paid: LiteLLM's list price is not a spend. 22/12/2026: 26 $ of
+        telemetry.update(cost_usd=None, cost_status="unknown")   # it had filled Memory's 30 $ monthly budget
+        return telemetry
     host = route.get("host") or {}
     if (telemetry.get("cost_usd") is None and route.get("provider") in PAID and telemetry.get("usage")
             and (host.get("price_in_1m") is not None or route.get("blended_1m"))):
@@ -255,13 +258,33 @@ def test_reserve(route: dict) -> str | None:
     return None
 
 
+CANDIDATE_CONF = {"claude-pro": "claude_subscription", "antigravity": "antigravity_subscription"}
+
+
+def candidate(route: dict) -> list[str]:
+    """The ids that make a model under qualification (`candidate_models` of the instance) callable, by a test call only;
+    empty for any other model. It is never offered to the Router's choices (benchmark/, 2026-12-22): `verified_models`
+    stays the one door to production. Antigravity ids carry the reasoning level (`gemini-helium-medium`)."""
+    conf = _CONF.get(CANDIDATE_CONF.get(route.get("provider"), "")) or {}
+    model, verified = str(route.get("model") or ""), conf.get("verified_models") or []
+    mine = lambda ids: [i for i in ids if i == model or (  # noqa: E731
+        route.get("provider") == "antigravity" and i.rpartition("-")[0] == model)]
+    return [] if not model or mine(verified) else mine(conf.get("candidate_models") or [])
+
+
 def exact_test_reserve(route: dict) -> str | None:
     """test_reserve for a test call that names its route (walter-llm call: benches and judges, 26/11: the reserve held
     for routed calls only, a bench judging on a named subscription could use it up). The named route carries no meter:
     the Router's own state of that model on that provider gives it — the named account, else the gateway's default one
     (claude_accounts), the one provider_completion would use. A route the Router does not list is not served here: a
     Router that cannot be read refuses the test call (production's quota first)."""
-    task = exact_task({"model": route.get("model"), "provider": route.get("provider")})
+    known = route.get("model")
+    if candidate(route):   # the meter belongs to the account, not to the model: read it on a model the Router lists
+        known = next(iter(_CONF[CANDIDATE_CONF[route["provider"]]].get("verified_models") or []), None)
+        if known and route["provider"] == "antigravity":
+            from antigravity_subscription import base_id
+            known = base_id(known)
+    task = exact_task({"model": known, "provider": route.get("provider")})
     if task is None:
         return "test_reserve:meter_unknown"
     try:
@@ -351,8 +374,14 @@ def _refresh(task: str) -> dict:
                 raise RuntimeError((d or {}).get("error") or f"no route for model {model}")
             _routes[task] = (time.time(), d)
             return d
-        name, _, level = task.partition("/")
-        d = _router("pick", name, *(["--level", level] if level else []))
+        base_task, _, req_name = task.partition("?require=")
+        name, _, level = base_task.partition("/")
+        pick_args = ["pick", name]
+        if level:
+            pick_args += ["--level", level]
+        if req_name:
+            pick_args += ["--require", req_name]
+        d = _router(*pick_args)
         if isinstance(d, dict) and not d.get("execution") and d.get("openrouter_id"):
             # a service poste (stt): the Router names the model and its OpenRouter id, no chat route list — the one
             # route is that id on OpenRouter (2026-11-10: the Telegram door's voice notes, no longer Hermes' plugin)
@@ -506,6 +535,15 @@ def warm() -> None:
         decision("rerank")
     except Exception:   # noqa: BLE001 — said by the endpoint when asked
         pass
+    for task in ("speech_to_speech", "stt_live"):   # live postes: a dictation or a call must not wait for a cold pick
+        try:
+            realtime_pick(task)
+        except Exception:   # noqa: BLE001
+            pass
+    try:
+        provider_key("GEMINI_API_KEY")
+    except Exception:   # noqa: BLE001
+        pass
     for name in ("OPENROUTER_API_KEY", "KIE_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_AI_TOKEN"):   # Bitwarden reads
         try:
             provider_key(name)
@@ -574,6 +612,26 @@ def _unmarked(message: dict) -> dict:
     return m
 
 
+ANTHROPIC_MAX_MARKS = 4
+
+
+def _cache_marks(message: dict) -> int:
+    content = message.get("content")
+    parts = content if isinstance(content, list) else []
+    return bool(message.get("cache_control")) + sum(1 for p in parts if isinstance(p, dict) and p.get("cache_control"))
+
+
+def _with_cache_mark(message: dict) -> dict:
+    """A copy of the message marked as a cache point: on the message for a text, on its last part for a list."""
+    mark = {"type": "ephemeral"}
+    content = message.get("content")
+    if isinstance(content, str) and (content or message.get("role") == "tool"):    # Anthropic refuses an empty text
+        return {**message, "cache_control": mark}
+    if isinstance(content, list) and content and isinstance(content[-1], dict):
+        return {**message, "content": [*content[:-1], {**content[-1], "cache_control": mark}]}
+    return message
+
+
 def cache_layout(route: dict, kwargs: dict, conf: dict | None = None) -> dict:
     """The call's cache layout for its route's protocol (switch: gateway.json `cache_layout.enabled`)."""
     conf = conf if conf is not None else (_CONF.get("cache_layout") or {})
@@ -582,10 +640,18 @@ def cache_layout(route: dict, kwargs: dict, conf: dict | None = None) -> dict:
     messages = kwargs.get("messages") or []
     if anthropic_protocol(route):
         talk = sum(1 for m in messages if isinstance(m, dict) and m.get("role") not in ("system", "developer"))
-        points = [{"location": "message", "role": "system"}]      # LiteLLM leaves a system the caller marked as it is
-        if kwargs.get("tools") or talk > 1:
-            points.append({"location": "message", "index": -1})
-        kwargs["cache_control_injection_points"] = points
+        conversation = bool(kwargs.get("tools") or talk > 1)
+        marked = sum(_cache_marks(m) for m in messages if isinstance(m, dict))
+        if marked:
+            # LiteLLM drops every injection point once the caller marked anything (its `_should_stand_down`): from 24/11
+            # to 18/12 the engine's socle marker cost each conversation its own (22 % read from cache instead of 91 %).
+            # So the conversation's marker is written here, on a copy.
+            kwargs.pop("cache_control_injection_points", None)
+            if conversation and marked < ANTHROPIC_MAX_MARKS and not _cache_marks(messages[-1]):
+                kwargs["messages"] = [*messages[:-1], _with_cache_mark(messages[-1])]
+            return kwargs
+        kwargs["cache_control_injection_points"] = [{"location": "message", "role": "system"},
+                                                    *([{"location": "message", "index": -1}] if conversation else [])]
         return kwargs
     kwargs.pop("cache_control_injection_points", None)
     if any(isinstance(m, dict) and ("cache_control" in m or isinstance(m.get("content"), list)) for m in messages):
@@ -605,6 +671,10 @@ def litellm_target(route: dict) -> dict | None:
         config = _CONF.get("antigravity_subscription") or {}
         verified = config.get("verified_models", [])
         return {"model": m} if config.get("enabled") and m in {*verified, *map(base_id, verified)} else None
+    if p == "kie" and m.startswith("gemini-"):                # Kie Gemini = OpenAI chat completions, one path per model
+        return {"model": f"openai/{m}", "api_base": f"https://api.kie.ai/{m}-openai/v1",
+                "api_key": provider_key("KIE_API_KEY"), "extra_headers": {"User-Agent": UA},
+                "allowed_openai_params": ["reasoning_effort"]}   # low|medium|high|xhigh (Kie docs); else dropped silently
     if p == "kie" and m.startswith(KIE_GPT):                 # Kie /codex = OpenAI Responses protocol
         key = provider_key("KIE_API_KEY")
         return {"model": f"openai/responses/{m}", "api_base": "https://api.kie.ai/codex/v1", "api_key": key,
@@ -619,6 +689,8 @@ def litellm_target(route: dict) -> dict | None:
         if route.get("or_provider"):   # the router's host order: cheapest usable host first, the others as fallbacks
             target["extra_body"] = {"provider": route["or_provider"]}
         return target
+    if p == "nanogpt":                                        # NanoGPT: OpenAI-compatible chat completions, own key
+        return {"model": f"openai/{m}", "api_base": "https://api.nano-gpt.com/api/v1", "api_key": provider_key("NANOGPT_API_KEY")}
     if p == "arnict":
         return {"model": f"openai/{m}", "api_base": "https://api.arnict.com/v1", "api_key": provider_key("ARNICT_API_KEY")}
     if p == "venice":                                         # Venice: OpenAI-compatible chat completions, own key
@@ -666,7 +738,12 @@ async def provider_completion(route: dict, **kwargs):
         return await antigravity(config, **kwargs)
     if route["provider"] != "claude-pro":
         import litellm
-        return await litellm.acompletion(**kwargs)
+        response = await litellm.acompletion(**kwargs)
+        # Kie's Gemini endpoint names no model in its answer (2026-12-04); its URL path is the model, so that is it
+        if route["provider"] == "kie" and route["model"].startswith("gemini-") and not kwargs.get("stream") \
+                and not getattr(response, "model", None):
+            response.model = route["model"]
+        return response
     import asyncio
     from walter_secrets import grants
     from claude_subscription import completion
@@ -909,7 +986,7 @@ async def exact_call(spec: dict) -> dict:
 
     route = spec.get("route") or {}
     provider, model = route.get("provider"), route.get("model")
-    if provider not in {"kie", "openrouter", "codex", "arnict", "venice", "claude-pro", "antigravity"} or not isinstance(model, str) or not model.strip():
+    if provider not in {"kie", "openrouter", "codex", "nanogpt", "arnict", "venice", "claude-pro", "antigravity"} or not isinstance(model, str) or not model.strip():
         return {"ok": False, "error": "invalid_route"}
     try:
         test = os.environ.get("WALTER_RUN_CHANNEL") == "test"
@@ -921,6 +998,10 @@ async def exact_call(spec: dict) -> dict:
             reserved = exact_test_reserve(route)
             if reserved:
                 return {"ok": False, "error": "test_budget", "detail": reserved}
+            opened = candidate(route)
+            if opened:   # this one-call process only: the service never runs exact_call
+                name = CANDIDATE_CONF[provider]
+                _CONF[name] = {**_CONF[name], "verified_models": [*(_CONF[name].get("verified_models") or []), *opened]}
         if provider == "codex":
             _install_codex_auth()
         target = litellm_target(route)
@@ -969,8 +1050,62 @@ def _usage(resp) -> dict | None:
         return None
     def get(obj, key):
         return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
-    return {"in": get(u, "prompt_tokens"), "out": get(u, "completion_tokens"),
-            "cached": get(get(u, "prompt_tokens_details"), "cached_tokens")}
+    details = get(u, "prompt_tokens_details")
+    cw = get(u, "cache_creation_input_tokens") or get(details, "cache_creation_tokens")
+    out = {"in": get(u, "prompt_tokens"), "out": get(u, "completion_tokens"),
+           "cached": get(details, "cached_tokens")}
+    if cw:
+        out["cache_write"] = cw
+    return out
+
+
+def _est_input_tokens(body: dict) -> int:
+    """Fast local estimate of input tokens for cache-aware marginal-cost route arbitration."""
+    chars = 0
+    images = 0
+    for m in body.get("messages") or ():
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            chars += len(c)
+        elif isinstance(c, list):
+            for part in c:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text":
+                    chars += len(str(part.get("text") or ""))
+                elif part.get("type") == "image_url":
+                    images += 1
+    tools = body.get("tools")
+    if tools:
+        try:
+            chars += len(json.dumps(tools, ensure_ascii=False))
+        except (TypeError, ValueError):
+            pass
+    return max(0, chars // 4 + images * 1000)
+
+
+def _with_json_instruction(messages: list, response_format: dict) -> list:
+    """Append JSON output guidance into the existing single system/developer block so Claude & Codex keep ONE contiguous
+    cacheable system prefix instead of splitting system messages across two blocks."""
+    instr = json_instruction(response_format)
+    msgs = list(messages or [])
+    if msgs and isinstance(msgs[0], dict) and msgs[0].get("role") in ("system", "developer"):
+        m0 = dict(msgs[0])
+        c = m0.get("content")
+        if isinstance(c, str):
+            m0["content"] = (c.rstrip() + "\n\n" + instr) if c.strip() else instr
+            return [m0, *msgs[1:]]
+        if isinstance(c, list):
+            m0["content"] = [*c, {"type": "text", "text": "\n\n" + instr}]
+            return [m0, *msgs[1:]]
+    return [{"role": "system", "content": instr}, *msgs]
+
+
+def _prefix_tokens_of(telemetry: dict) -> int:
+    u = (telemetry or {}).get("usage") or {}
+    return max(int(u.get("cached") or 0), int(u.get("cache_write") or 0))
 
 
 def _number(value) -> float | None:
@@ -1023,8 +1158,58 @@ def _dsh_session(value) -> str | None:
     return value
 
 
+_MEMORY_GATEWAY_URL = os.environ.get("WALTER_MEMORY_GATEWAY_URL", "http://127.0.0.1:8890").rstrip("/")
+_MEMORY_TOKEN_CACHE: dict[str, object] = {"val": None, "loaded": False}
+_MEMORY_HTTP_CLIENT: dict[str, object] = {}
+
+
+def _memory_gateway_token() -> str:
+    if not _MEMORY_TOKEN_CACHE["loaded"]:
+        tok = (os.environ.get("WALTER_MEMORY_GATEWAY_TOKEN") or "").strip()
+        if not tok:
+            mem_root = _walter("path", "memory")
+            env_file = (Path(mem_root) / ".env") if mem_root else Path("")
+            if env_file.is_file():
+                try:
+                    for line in env_file.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if line.startswith("WALTER_MEMORY_GATEWAY_TOKEN="):
+                            tok = line.split("=", 1)[1].strip().strip('"').strip("'")
+                            break
+                except OSError:
+                    pass
+        _MEMORY_TOKEN_CACHE["val"] = tok
+        _MEMORY_TOKEN_CACHE["loaded"] = True
+    return str(_MEMORY_TOKEN_CACHE["val"] or "")
+
+
+def _memory_http_get(path: str, params: dict) -> dict | None:
+    """Fast pooled HTTP call to walter-memory-gateway (:8890). Returns None on transport/404 so caller falls back to CLI."""
+    tok = _memory_gateway_token()
+    if not tok:
+        return None
+    try:
+        import httpx
+        client = _MEMORY_HTTP_CLIENT.get("c")
+        if client is None:
+            client = httpx.Client(base_url=_MEMORY_GATEWAY_URL, timeout=2.0,
+                                  limits=httpx.Limits(max_connections=16, max_keepalive_connections=8))
+            _MEMORY_HTTP_CLIENT["c"] = client
+        r = client.get(path, params=params, headers={"Authorization": f"Bearer {tok}"})
+        if r.status_code == 200:
+            data = r.json()
+            return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 — fallback to CLI cleanly
+        return None
+    return None
+
+
 def _session_run(session: str) -> dict:
-    """The public metadata-only lookup; no database import or global most-recent-run guess."""
+    """Metadata-only lookup via warm Memory HTTP gateway (:8890), falling back to CLI."""
+    http_get = globals().get("_memory_http_get")
+    row = http_get("/v1/runs/find", {"session": session, "open_only": "true"}) if http_get else None
+    if row is not None:
+        return row
     try:
         p = subprocess.run(["walter-memory", "runs", "find", "--session", session, "--open-only"],
                            capture_output=True, text=True, timeout=10)
@@ -1035,7 +1220,11 @@ def _session_run(session: str) -> dict:
 
 
 def _run_metadata(run_id: str) -> dict:
-    """Validate explicit request correlation through Memory's metadata-only public CLI."""
+    """Validate explicit request correlation via warm Memory HTTP gateway (:8890), falling back to CLI."""
+    http_get = globals().get("_memory_http_get")
+    row = http_get("/v1/runs/find", {"run_id": run_id, "open_only": "true"}) if http_get else None
+    if row is not None:
+        return row
     try:
         p = subprocess.run(["walter-memory", "runs", "find", run_id, "--open-only"],
                            capture_output=True, text=True, timeout=10)
@@ -1080,12 +1269,27 @@ async def _correlation(request, body: dict, agent: str) -> dict:
         budget = (request.headers.get("X-Walter-Budget") or "").strip().lower()
         if budget and re.fullmatch(r"[a-z_-]{1,32}", budget):
             out["budget"] = budget
+        # Priority (interactive | background) and access policy (any | subscription_only) for centralized Router allocation
+        priority = (request.headers.get("X-Walter-Priority") or "").strip().lower()
+        if priority in ("interactive", "background"):
+            out["priority"] = priority
+        elif budget == "backfill":
+            out["priority"] = "background"
+        access_policy = (request.headers.get("X-Walter-Access-Policy") or "").strip().lower()
+        if access_policy == "subscription_only":
+            out["access_policy"] = "subscription_only"
+        cache_session = (request.headers.get("X-Walter-Session-Id") or "").strip()[:120]
+        if cache_session:
+            out["cache_session"] = cache_session
         if out["run_id"]:
             row = await asyncio.to_thread(_run_metadata, out["run_id"])
             out["run_id"] = checked(row, out["run_id"])
             out["correlation_status"] = "resolved"
             out["channel"] = _channel(row)
             out["requested"] = row.get("requested")
+            # the whole work this run serves (22/12/2026: a sub-agent names its owner's turn): a label for the usage
+            # table, never a policy; without it the run is its own work
+            out["root_run_id"] = _uuid(request.headers.get("X-Walter-Root-Run-Id")) or out["run_id"]
         if agent == "dsh":
             session_id = _dsh_session(body.pop("prompt_cache_key", None))
             body.pop("prompt_cache_retention", None)
@@ -1125,9 +1329,14 @@ def planned_task(asked: str, requested: dict | None) -> tuple[str, str | None]:
     level = next((v for v in (requested.get("pinned_level"), requested.get("level")) if v in ("L1", "L2", "L3")), None)
     if asked in ("auto", "walter"):
         task = requested.get("task") if requested.get("task") in known else DEFAULT_TASK
+    # Propagate hard capability requirements from preflight (e.g. model_profile.require=["vision"]).
+    known_reqs = ("vision", "video_input", "unrestricted", "open_weights")
+    req_list = requested.get("require") if isinstance(requested.get("require"), list) else []
+    req = next((r for r in req_list if r in known_reqs), None)
+    req_suffix = f"?require={req}" if req and "?require=" not in task else ""
     if level and "/" not in task:
-        return f"{task}/{level}", f"{'task+' if asked in ('auto', 'walter') else ''}level"
-    return task, "task" if asked in ("auto", "walter") else None
+        return f"{task}/{level}{req_suffix}", f"{'task+' if asked in ('auto', 'walter') else ''}level"
+    return f"{task}{req_suffix}", "task" if asked in ("auto", "walter") else None
 
 
 def _text_parts(content) -> list[str]:
@@ -1211,7 +1420,8 @@ def log(entry: dict) -> None:
                "model": entry.get("model"), "ok": entry.get("ok"), "seconds": entry.get("seconds"),
                "kind": entry.get("kind") or "text",
                "role": f"agent:{entry.get('agent')}",
-               **{k: entry.get(k) for k in ("run_id", "task_id", "usage", "cost_usd", "cost_status", "skipped", "account")}}
+               **{k: entry.get(k) for k in ("run_id", "task_id", "usage", "cost_usd", "cost_status", "skipped", "account",
+                                             "reasoning", "root_run_id")}}
         threading.Thread(target=_record_attempt, args=(row, entry), daemon=True).start()
 
 
@@ -1237,12 +1447,30 @@ def reserved_accounts() -> dict:
 
 
 def account_reserved(route: dict, agent: str, correlation: dict) -> str | None:
-    """"account_reserved" when this route's account is kept for others than this caller, else None."""
+    """"account_reserved" or "interactive_reserve:*" when this route's account is kept for others than this caller, else None."""
     rule = reserved_accounts().get(route.get("account") or "")
     if not rule:
         return None
     if agent in (rule.get("agents") or ()) or (correlation.get("channel") or "") in (rule.get("channels") or ()):
         return None
+    if correlation.get("priority") == "background" and isinstance(rule.get("background_surplus"), dict):
+        try:
+            from walter_router.serve import allocation as _alloc
+        except Exception:  # noqa: BLE001
+            _alloc = None
+            here = globals().get("HERE")
+            if here is not None:
+                import importlib.util
+                p = Path(here).resolve().parent / "serve" / "allocation.py"
+                if p.exists():
+                    spec = importlib.util.spec_from_file_location("_walter_router_allocation", p)
+                    if spec and spec.loader:
+                        _alloc = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(_alloc)
+                        sys.modules.setdefault("walter_router.serve.allocation", _alloc)
+        if _alloc is not None:
+            ok, reason = _alloc.background_surplus_allowed(route, rule)
+            return None if ok else (reason or "interactive_reserve")
     return "account_reserved"
 
 
@@ -1272,6 +1500,119 @@ def _browse_converse():
         sys.path.append(root)
     from walter_browse import converse
     return converse
+
+
+@functools.lru_cache(maxsize=1)
+def _browse_entity():
+    root = _walter("path", "browse")
+    if root not in sys.path:
+        sys.path.append(root)
+    from walter_browse.converse import entity
+    return entity
+
+
+def web_entity(agent: str, body: dict) -> tuple[int, dict]:
+    """The side panel of an underlined element of a web service's reply (ChatGPT, 2026-11-30), read by Browse in the
+    owner's session; its images travel back in the response like a reply's files."""
+    import base64
+    t0 = time.perf_counter()
+    service = str(body.get("service") or "").strip()
+    rule = web_services().get(service)
+    if rule is None:
+        return 404, {"ok": False, "error": "unknown_service"}
+    if not rule.get("enabled"):
+        return 403, {"ok": False, "error": "service_disabled"}
+    name = " ".join(str(body.get("name") or "").split())
+    if not name or len(name) > 300:
+        return 400, {"ok": False, "error": "name must be 1..300 characters"}
+    clip = lambda v, n: (str(v)[:n] if v else None)  # noqa: E731
+    extra = body.get("extra") if isinstance(body.get("extra"), dict) else None
+    out = _browse_entity()(rule["host"], rule.get("capability", "chat"), name,
+                           conversation=str(body.get("conversation") or "default")[:200], session=rule.get("session"),
+                           category=clip(body.get("category"), 80), message_id=clip(body.get("message_id"), 80),
+                           extra={k: str(v)[:200] for k, v in list(extra.items())[:4]} if extra else None)
+    budget = 40 * 1024 * 1024
+    for f in out.get("files") or []:
+        path = f.pop("path", None)
+        if path and f.get("bytes", 0) <= budget:
+            try:
+                raw = Path(path).read_bytes()
+                f["data"] = base64.b64encode(raw).decode()
+                budget -= len(raw)
+            except OSError:
+                f["error"] = "unreadable"
+    seconds = round(time.perf_counter() - t0, 3)
+    log({"agent": agent, "task": f"web:{service}:entity", "provider": f"web:{service}", "model": "entity", "kind": "web",
+         "ok": bool(out.get("ok")), "seconds": seconds, "error": out.get("error"),
+         "files_out": len(out.get("files") or [])})            # metadata only, never the name or the panel
+    return 200, out
+
+
+DOT_OPS = {"info", "messages", "file", "send", "answer"}
+
+
+def web_dot(agent: str, body: dict) -> tuple[int, dict]:
+    """Dot, the owner's persistent ChatGPT agent (owner 2026-12-14, « l'accès à Dot » in the Portal): the room read,
+    a message sent as him, an approval answered — by Browse in his logged-in session (walter_browse.converse.dot).
+    Owner rule `web_services.dot` (enabled, session). Logged without content."""
+    import base64
+    t0 = time.perf_counter()
+    rule = web_services().get("dot")
+    if rule is None:
+        return 404, {"ok": False, "error": "unknown_service"}
+    if not rule.get("enabled"):
+        return 403, {"ok": False, "error": "service_disabled"}
+    op = str(body.get("op") or "")
+    if op not in DOT_OPS:
+        return 400, {"ok": False, "error": "unknown_op"}
+    kw: dict = {"session": rule.get("session") or "chatgpt"}
+    if op == "messages":
+        kw["limit"] = int(body.get("limit") or 30)
+        if isinstance(body.get("before"), str) and body["before"]:
+            kw["before"] = body["before"][:300]
+    elif op == "file":
+        kw["url"] = str(body.get("url") or "")[:4000]
+    elif op == "send":
+        text = str(body.get("text") or "")
+        files_in = body.get("files") or []
+        if not isinstance(files_in, list) or len(files_in) > 10:
+            return 400, {"ok": False, "error": "files must be a list of at most 10 {name, data(base64)}"}
+        if (not text.strip() and not files_in) or len(text) > 40000:
+            return 400, {"ok": False, "error": "text must be 1..40000 characters (or files only)"}
+        kw["text"] = text
+    elif op == "answer":
+        kw["message_id"] = str(body.get("message_id") or "")[:300]
+        kw["decision"] = str(body.get("decision") or "")
+    root = _walter("path", "browse")
+    if root not in sys.path:
+        sys.path.append(root)
+    from walter_browse.converse import dot
+    if op == "send" and files_in:      # his files to Dot (owner 2026-12-17): a 0700 folder, removed after the send
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="walter-dot-") as tmp:
+            paths = []
+            for n, f in enumerate(files_in):
+                try:
+                    data = base64.b64decode(f["data"], validate=True)
+                except (KeyError, TypeError, ValueError):
+                    return 400, {"ok": False, "error": f"files[{n}]: name and base64 data required"}
+                if len(data) > 50 * 1024 * 1024:
+                    return 413, {"ok": False, "error": f"files[{n}] larger than 50 MB"}
+                name = re.sub(r"[^\w.\- ]+", "_", Path(str(f.get("name") or f"file-{n + 1}")).name).strip() \
+                    or f"file-{n + 1}"
+                path = Path(tmp) / f"{n}" / name
+                path.parent.mkdir()
+                path.write_bytes(data)
+                paths.append(str(path))
+            out = dot(op, files=paths, **kw)
+    else:
+        out = dot(op, **kw)
+    if op == "file" and out.get("ok"):
+        out["data"] = base64.b64encode(out.get("data") or b"").decode("ascii")
+    if op != "messages":           # the follower reads every second: only actions are worth a line
+        log({"agent": agent, "task": "web/dot", "kind": "web", "model_id": "dot", "ok": bool(out.get("ok")),
+             "seconds": round(time.perf_counter() - t0, 2), "web": {"op": op, "error": out.get("error")}})
+    return (200 if out.get("ok") else 502), out
 
 
 def web_converse(agent: str, body: dict, on_progress=None) -> tuple[int, dict]:
@@ -1346,6 +1687,16 @@ def web_converse(agent: str, body: dict, on_progress=None) -> tuple[int, dict]:
     return 200, out
 
 
+def served_headers(task: str, route: dict) -> dict:
+    """Which Router task, reasoning effort, and account served the call (2026-12-10: the Portal shows them per turn)."""
+    out = {"X-Walter-Task": str(task)} if task else {}
+    if route.get("reasoning"):
+        out["X-Walter-Effort"] = str(route["reasoning"])
+    if route.get("account"):
+        out["X-Walter-Account"] = str(route["account"])
+    return out
+
+
 def cost_headers(telemetry: dict) -> dict:
     """The call's cost for the caller's own ledger (Walter Memory's system.model_calls): reported by the provider, or
     the router's price estimate for providers that report none (Venice, Kie), labelled. 2026-11-07: a bench's 142
@@ -1414,9 +1765,42 @@ def log_selection(agent: str, task: str, d: dict, chosen: int | None, passed: li
         pass
 
 
+def web_dictation_rule() -> tuple[str, dict] | None:
+    """The owner's rule `web_services.<service>.dictation = true` (2026-12-14, ChatGPT): live dictation (`stt_live`)
+    goes through that service's own transcription in his logged-in session, and nowhere else (« ça passerait pas par
+    Gemini »): no Router route behind it. The Portal keeps its own safety net (whole recording, POST /stt)."""
+    for name, rule in web_services().items():
+        if rule.get("enabled") and rule.get("dictation"):
+            return name, rule
+    return None
+
+
+def web_transcribe(audio: bytes | None, mime: str = "audio/webm;codecs=opus", duration_ms: float = 0) -> dict:
+    """One recording transcribed by the dictation service of the rule (Browse, owner's session); None warms it."""
+    hit = web_dictation_rule()
+    if hit is None:
+        return {"ok": False, "error": "no_dictation_rule"}
+    _, rule = hit
+    root = _walter("path", "browse")
+    if root not in sys.path:
+        sys.path.append(root)
+    from walter_browse.converse import transcribe
+    return transcribe(rule["host"], rule.get("capability") or "chat", audio, mime=mime, duration_ms=duration_ms,
+                      session=rule.get("session"))
+
+
 def realtime_pick(task: str) -> dict:
     """The Router's choice for a live speech poste, with the routes of the fallback models the Router itself declares
-    (never a model chosen here). Served from the same cache as every poste (`decision`)."""
+    (never a model chosen here). Served from the same cache as every poste (`decision`). Live dictation follows the
+    owner's web dictation rule first when one is set (web_dictation_rule)."""
+    if task == "stt_live":
+        hit = web_dictation_rule()
+        if hit is not None:
+            import realtime as rt
+            rt.WEB_TRANSCRIBE = web_transcribe
+            return {"task": task, "model_id": f"{hit[0]}-web/transcribe", "provider": rt.WEB_PROVIDER,
+                    "route": {"paid": {"provider": rt.WEB_PROVIDER, "offer_key": f"{rt.WEB_PROVIDER}/transcribe"}},
+                    "rule": f"web_services.{hit[0]}.dictation", "fallback_routes": []}
     d = dict(decision(task))
     routes = []
     for m in d.get("fallback_models") or []:
@@ -1448,9 +1832,19 @@ def build_app():
     litellm.suppress_debug_info = True
     app = FastAPI(title="walter-llm")
 
+    _agents_cache: dict = {"key": None, "data": {}}
+
     def agent_of(authorization: str) -> str:
         tok = authorization.removeprefix("Bearer ").strip()
-        agents = json.loads(AGENTS.read_text()) if AGENTS.exists() else {}
+        if AGENTS.exists():
+            st = AGENTS.stat()
+            ckey = (str(AGENTS), st.st_mtime_ns, st.st_size)
+            if _agents_cache["key"] != ckey:
+                _agents_cache["data"] = json.loads(AGENTS.read_text())
+                _agents_cache["key"] = ckey
+            agents = _agents_cache["data"]
+        else:
+            agents = {}
         a = agents.get(hashlib.sha256(tok.encode()).hexdigest()) if tok else None
         if not a:
             raise HTTPException(401, "unknown agent token")
@@ -1472,12 +1866,12 @@ def build_app():
             await ws.close(code=4401)
             return
         task = ws.query_params.get("task") or rt.TASK
-        if task != rt.TASK:
+        if task not in rt.TASKS:
             await ws.close(code=4400)
             return
         await ws.accept()
         await rt.Session(rt.StarletteClient(ws), agent=agent, pick=lambda: realtime_pick(task), key=provider_key,
-                         log=log).run()
+                         log=log, task=task).run()
         try:
             await ws.close()
         except Exception:  # noqa: BLE001 — already closed by the client
@@ -1494,6 +1888,24 @@ def build_app():
                                      "decisions_ms": WARMED["decisions_ms"], "done_ms": WARMED["done_ms"],
                                      "keys_ms": WARMED["keys"]}}
 
+    @app.post("/v1/web/entity")
+    async def web_entity_endpoint(request: Request, authorization: str = Header(default="")):
+        agent = agent_of(authorization)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(400, "request must be a JSON object")
+        code, out = await asyncio.to_thread(web_entity, agent, body)
+        return JSONResponse(out, status_code=code)
+
+    @app.post("/v1/web/dot")
+    async def web_dot_endpoint(request: Request, authorization: str = Header(default="")):
+        agent = agent_of(authorization)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(400, "request must be a JSON object")
+        code, out = await asyncio.to_thread(web_dot, agent, body)
+        return JSONResponse(out, status_code=code)
+
     @app.post("/v1/web/converse")
     async def web_converse_endpoint(request: Request, authorization: str = Header(default="")):
         agent = agent_of(authorization)
@@ -1509,6 +1921,20 @@ def build_app():
 
         def progress(d: dict) -> None:
             item = {"md": str(d.get("md") or "")[:200_000], "progress": str(d.get("progress") or "")[:200] or None}
+            # the turn as the service draws it (2026-11-30): inert HTML, its images once, the page's CSS once
+            if isinstance(d.get("html"), str) and len(d["html"]) <= 1_000_000:
+                item.update(html=d["html"], status=str(d.get("status") or "")[:200],
+                            html_attrs=d.get("html_attrs") if isinstance(d.get("html_attrs"), dict) else {},
+                            body_attrs=d.get("body_attrs") if isinstance(d.get("body_attrs"), dict) else {})
+                if isinstance(d.get("css"), str) and len(d["css"]) <= 12_000_000:
+                    item["css"] = d["css"]
+            budget, assets = 8 * 1024 * 1024, []
+            for a in d.get("assets") or []:
+                if isinstance(a, dict) and isinstance(a.get("data"), str) and len(a["data"]) <= budget:
+                    budget -= len(a["data"])
+                    assets.append({"k": a.get("k"), "mime": str(a.get("mime") or "")[:60], "data": a["data"]})
+            if assets:
+                item["assets"] = assets
             loop.call_soon_threadsafe(q.put_nowait, {"live": item})
 
         task = asyncio.ensure_future(asyncio.to_thread(web_converse, agent, body, progress))
@@ -1624,6 +2050,76 @@ def build_app():
         agent_of(authorization)
         return {"openrouter": {"remaining_usd": await balance()}}
 
+    _alloc_cache: list = []
+
+    def _allocator():
+        if _alloc_cache:
+            return _alloc_cache[0]
+        mod = None
+        try:
+            from walter_router.serve import allocation as mod
+        except Exception:  # noqa: BLE001
+            here = globals().get("HERE")
+            if here is not None:
+                import importlib.util
+                p = Path(here).resolve().parent / "serve" / "allocation.py"
+                if p.exists():
+                    spec = importlib.util.spec_from_file_location("_walter_router_allocation", p)
+                    if spec and spec.loader:
+                        mod = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(mod)
+                        sys.modules.setdefault("walter_router.serve.allocation", mod)
+        st = mod.RuntimeState() if mod is not None else None
+        _alloc_cache.append((mod, st))
+        return mod, st
+
+    @app.get("/v1/allocation")
+    async def allocation_endpoint(
+        request: Request,
+        task: str = "memory_extraction",
+        priority: str = "background",
+        access_policy: str = "subscription_only",
+        session_id: str = "",
+        est_input_tokens: int = 0,
+        authorization: str = Header(default=""),
+    ):
+        """Live multi-subscription / multi-account allocation plan from Router (no hardcoded models in callers)."""
+        agent = agent_of(authorization)
+        prio = priority if priority in ("interactive", "background") else "background"
+        pol = access_policy if access_policy in ("any", "subscription_only") else "subscription_only"
+        try:
+            d = await asyncio.to_thread(decision, task)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, f"no route for task {task}: {str(exc)[:160]}") from None
+        alloc, alloc_state = _allocator()
+        raw_plan = list(d.get("execution") or [])
+        if alloc is None:
+            return {"task": task, "model_id": d.get("model_id"), "selected": raw_plan[0] if raw_plan else None,
+                    "pool": [], "cadence_factor": 1.0, "retry_until": None}
+        ordered, pool_diag, meta = alloc.order_routes(
+            raw_plan,
+            priority=prio,
+            access_policy=pol,
+            agent=agent,
+            correlation={"priority": prio, "access_policy": pol},
+            reserved_rules=reserved_accounts(),
+            session_key=session_id or None,
+            est_input_tokens=est_input_tokens if est_input_tokens > 0 else None,
+            paid_providers=PAID,
+            state=alloc_state,
+        )
+        top = ordered[0] if ordered else None
+        selected = ({
+            "provider": top.get("provider"),
+            "account": top.get("account"),
+            "model": top.get("model"),
+            "model_id": top.get("model_id") or d.get("model_id"),
+            "reasoning": top.get("reasoning"),
+            "access": top.get("access"),
+            "substitute_for": top.get("substitute_for"),
+        } if top else None)
+        return {"task": task, "model_id": d.get("model_id"), "selected": selected, "pool": pool_diag, **meta}
+
     @app.post("/v1/chat/completions")
     async def completions(request: Request, authorization: str = Header(default="")):
         agent = agent_of(authorization)
@@ -1637,7 +2133,8 @@ def build_app():
         if plan:
             correlation["plan"] = plan
         stream = bool(body.pop("stream", False))
-        ruled = rule_answer(requested if isinstance(requested, dict) else None, body)
+        # a model the owner named answers itself (Portal « Opus 5.5 », 2026-12-16): never the preflight's rule answer
+        ruled = None if plan == "model" else rule_answer(requested if isinstance(requested, dict) else None, body)
         if ruled is not None:   # the preflight settled this message by a rule: no model call (lot 2)
             log({"agent": agent, "task": task, "ok": True, "seconds": 0, "rule": requested.get("fast_path"), **correlation})
             if agent == "dsh" and correlation.get("run_id"):
@@ -1647,13 +2144,43 @@ def build_app():
                                          headers={"X-Walter-Route": "walter-context/rule"})
             return JSONResponse(_rule_completion(ruled), headers={"X-Walter-Route": "walter-context/rule"})
         try:
-            d = decision(task)
+            d = await asyncio.to_thread(decision, task)
         except Exception as exc:
             if task.startswith(EXACT):   # said, never replaced by another model
                 raise HTTPException(400, f"named model unavailable: {str(exc)[:200]}") from None
             raise HTTPException(400, "no route for requested task") from None
         errors, passed = [], []
-        plan = d.get("execution") or []
+        plan = list(d.get("execution") or [])
+        priority = correlation.get("priority") or "interactive"
+        access_policy = correlation.get("access_policy") or "any"
+        session_key = correlation.get("session_id") or correlation.get("cache_session")
+        est_in_tok = _est_input_tokens(body)
+        alloc, alloc_state = _allocator()
+        alloc_meta: dict = {}
+        if alloc is not None and plan:
+            plan, _pool_diag, alloc_meta = alloc.order_routes(
+                plan,
+                priority=priority,
+                access_policy=access_policy,
+                agent=agent,
+                correlation=correlation,
+                reserved_rules=reserved_accounts(),
+                session_key=session_key,
+                est_input_tokens=est_in_tok if est_in_tok > 0 else None,
+                paid_providers=PAID,
+                state=alloc_state,
+            )
+            if not plan and access_policy == "subscription_only":
+                retry_until = alloc_meta.get("retry_until")
+                log({"agent": agent, "task": task, "ok": False, "seconds": 0, "skipped": "subscriptions_busy",
+                     "priority": priority, "access_policy": access_policy, **correlation})
+                log_selection(agent, task, d, None, [{"position": 0, "reason": "subscriptions_busy"}], correlation)
+                return JSONResponse(
+                    {"error": {"message": "subscriptions_busy", "task": task, "until": retry_until,
+                               "pool": _pool_diag}},
+                    status_code=429,
+                    headers={"Retry-After": "300"},
+                )
         # The caller's paid-balance floor (Walter Memory's budgets): a paid OpenRouter route is skipped when the account
         # is below it (2026-10-02: a backfill drained the account). Header only, never forwarded to a provider.
         try:
@@ -1673,6 +2200,11 @@ def build_app():
                     **({"substitute_for": route["substitute_for"]} if route.get("substitute_for") else {}),
                     **({"account": route["account"]} if route.get("account") else {}),
                     **({"needs": needs} if needs else {}), **correlation}
+            if access_policy == "subscription_only" and route["provider"] in PAID:
+                errors.append(f"{route['provider']}/{route['model']}: policy:subscription_only")
+                log({**base, "ok": False, "seconds": 0, "skipped": "policy:subscription_only"})
+                passed.append({"position": index, "reason": "policy:subscription_only"})
+                continue
             if (floor is not None and route["provider"] == "openrouter" and not str(route["model"]).endswith(":free")):
                 remaining = await balance()
                 if remaining is not None and remaining < floor:
@@ -1693,14 +2225,14 @@ def build_app():
                 passed.append({"position": index, "reason": reserved})
                 continue
             if correlation.get("channel") == "test" and route["provider"] in PAID:
-                refused = test_gate(route, body)
+                refused = await asyncio.to_thread(test_gate, route, body)
                 if refused:
                     errors.append(f"{route['provider']}/{route['model']}: {refused}")
                     log({**base, "ok": False, "seconds": 0, "skipped": "test_budget"})
                     passed.append({"position": index, "reason": "test_budget"})
                     continue
             try:
-                target = litellm_target(route)
+                target = await asyncio.to_thread(litellm_target, route)
             except Exception as e:                            # key missing in Bitwarden, vault locked…
                 errors.append(f"{route['provider']}/{route['model']}: {type(e).__name__}")
                 passed.append({"position": index, "reason": f"no_target:{type(e).__name__}"})
@@ -1712,9 +2244,12 @@ def build_app():
             # costs ~3 s and spares an OpenRouter fallback (paid, low credit)
             kwargs = {**body, **target, "stream": stream, "num_retries": 2 if route["provider"] == "kie" else 0}
             if route["provider"] == "codex":
-                kwargs.setdefault("litellm_session_id", codex_cache_session(agent, task, body, correlation))
+                codex_corr = {**correlation, **({"session_id": correlation["cache_session"]} if not correlation.get("session_id") and correlation.get("cache_session") else {})}
+                kwargs.setdefault("litellm_session_id", codex_cache_session(agent, task, body, codex_corr))
             if route.get("reasoning") and route["reasoning"] not in ("none", "non-reasoning"):
                 kwargs.setdefault("reasoning_effort", route["reasoning"])
+            if isinstance(kwargs.get("reasoning_effort"), str):   # what is really sent (22/12): the caller's, else the route's
+                base["reasoning"] = kwargs["reasoning_effort"]
             if route["provider"] == "codex" and kwargs.get("reasoning_effort"):     # see the same rule above
                 kwargs["allowed_openai_params"] = ["reasoning_effort"]
                 # The backend streams a summary of its reasoning only when asked (Responses `reasoning.summary`):
@@ -1722,11 +2257,17 @@ def build_app():
                 # 28/11/2026). The raw reasoning itself is never exposed.
                 if isinstance(kwargs["reasoning_effort"], str) and kwargs["reasoning_effort"] != "none":
                     kwargs["reasoning_effort"] = {"effort": kwargs["reasoning_effort"], "summary": "detailed"}
-            want_json = route["provider"] == "codex" and (body.get("response_format") or {}).get("type") in (
+            want_json = route["provider"] in ("codex", "claude-pro") and (body.get("response_format") or {}).get("type") in (
                 "json_object", "json_schema")
-            if want_json:   # the Codex backend ignores response_format: ask in words, check the answer below
-                kwargs["messages"] = [{"role": "system", "content": json_instruction(body["response_format"])},
-                                      *body.get("messages", [])]
+            if want_json:   # Codex & Anthropic Messages ignore OpenAI response_format: ask in words, extract JSON below
+                kwargs.pop("response_format", None)
+                kwargs["messages"] = _with_json_instruction(body.get("messages", []), body["response_format"])
+                # Adaptive thinking on Claude high/xhigh shares max_tokens with the JSON answer: enforce floor so JSON never truncates mid-object
+                if route["provider"] == "claude-pro" and kwargs.get("max_tokens"):
+                    r_eff = str(route.get("reasoning") or "").lower()
+                    floor_tok = {"medium": 8192, "high": 12000, "xhigh": 16000}.get(r_eff, 0)
+                    if floor_tok and int(kwargs["max_tokens"]) < floor_tok:
+                        kwargs["max_tokens"] = floor_tok
             try:
                 resp, it, first = await start_completion(route, kwargs, stream,   # fail over until the first token
                                                          () if other_account else None)
@@ -1734,6 +2275,8 @@ def build_app():
                     resp.choices[0].message.content = as_json(resp.choices[0].message.content)
                 if not stream:
                     telemetry = _priced(route, _telemetry(resp), body)
+                    if alloc is not None:
+                        alloc.record_success(session_key, route, prefix_tokens=_prefix_tokens_of(telemetry), state=alloc_state)
                     log({**base, "ok": True, "seconds": round(time.perf_counter() - t0, 2),
                          "observed_model": getattr(resp, "model", None),
                          **telemetry, **({"host": getattr(resp, "provider", None) or
@@ -1741,12 +2284,17 @@ def build_app():
                     _charge(route, base, telemetry, body)
                     log_selection(agent, task, d, index, passed, correlation)
                     return JSONResponse(resp.model_dump(), headers={"X-Walter-Route": f"{route['provider']}/{route['model']}",
-                                                                    **cost_headers(telemetry)})
+                                                                    **served_headers(task, route), **cost_headers(telemetry)})
             except asyncio.CancelledError:
                 log({**base, "ok": False, "seconds": round(time.perf_counter() - t0, 2),
                      "stream": stream, "error": "CancelledError"})
                 raise
             except Exception as e:
+                if (alloc is not None and correlation.get("channel") != "test"
+                        and route.get("access") == "subscription" and (
+                            _rate_limited(e) or "QUOTA_EXHAUSTED" in str(e) or getattr(e, "status_code", None) == 503
+                        )):
+                    alloc.record_rate_limit(route, exhausted=("QUOTA_EXHAUSTED" in str(e) or getattr(e, "status_code", None) == 503), state=alloc_state)
                 if correlation.get("channel") == "test" and route.get("access") == "subscription" and _rate_limited(e):
                     test_hold(route)                 # a real limit met by a test: tests leave this subscription
                 errors.append(f"{route['provider']}/{route['model']}: {type(e).__name__}")
@@ -1789,15 +2337,27 @@ def build_app():
                         raise
                     finally:
                         _priced(route, telemetry, body)
+                        if alloc is not None and ok:
+                            alloc.record_success(session_key, route, prefix_tokens=_prefix_tokens_of(telemetry), state=alloc_state)
                         log({**base, "ok": ok, "seconds": round(time.perf_counter() - t0, 2), "stream": True,
                              "observed_model": observed_model, **telemetry, **({"error": failure} if failure else {})})
                         _charge(route, base, telemetry, body)
 
+            if alloc is not None:
+                alloc.record_success(session_key, route, state=alloc_state)
             log_selection(agent, task, d, index, passed, correlation)   # first token received: this route answers
             return StreamingResponse(sse(), media_type="text/event-stream",
-                                     headers={"X-Walter-Route": f"{route['provider']}/{route['model']}"})
+                                     headers={"X-Walter-Route": f"{route['provider']}/{route['model']}",
+                                              **served_headers(task, route)})
         log({"agent": agent, "task": task, "ok": False, "error": "all routes failed", **correlation})
         log_selection(agent, task, d, None, passed, correlation)
+        if access_policy == "subscription_only":
+            return JSONResponse(
+                {"error": {"message": "subscriptions_busy", "task": task,
+                           "until": alloc_meta.get("retry_until"), "attempts": errors}},
+                status_code=429,
+                headers={"Retry-After": "300"},
+            )
         raise HTTPException(502, {"message": "every route failed", "attempts": errors})
 
     return app

@@ -5,8 +5,8 @@ l'architecture de Walter et de son module. Il est un sous-agent de Walter spéci
 One agent, one identity: `guardian/agent.md` (declared in `contracts/maintenance.json` → `agent`), rendered for the
 instance and followed by the owner's own rules for it (instance file `config/router/guardian-rules.md`). Every
 mission of the module that needs a model with tools goes through `delegate` here — one Walter Engine delegation as
-the machine caller `guardian-router` (policy « guardian- » = interface maintenance): advice (advice.py), plan watch
-(plan/watch.py). Repair runs through the guardians' common agent (`walter-guardian repair`), which reads the same
+the machine caller `guardian-router` (policy « guardian- » = interface maintenance): advice (advice.py; the plan watch
+was retired 2026-12-03). Repair runs through the guardians' common agent (`walter-guardian repair`), which reads the same
 declaration; Walter's own sub-agent tool does too (`subagent`, agent "router").
 """
 from __future__ import annotations

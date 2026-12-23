@@ -79,7 +79,17 @@ def _post(b: dict, body: dict, timeout: float) -> tuple[int, dict]:
 
 def engine_task(d: dict, spec: dict) -> str:
     t = TASK_OF.get(d.get("task") or "", d.get("task") or "")
-    return t if t in ENGINE_TASKS else "auto"
+    # 22/12/2026: `speciality` (run.py) = a specialised text task of the Router. Until then medical, legal, frontend… were
+    # chosen by the Router, then silently answered by the general model.
+    return t if t in ENGINE_TASKS or d.get("speciality") else "auto"
+
+
+def speciality(conn, task: str | None) -> bool:
+    """A specialised text task the engine can carry out: its own ranking, not a module's internal poste, not a task
+    whose point is a medium handed over with the call (vision)."""
+    row = conn.execute("""select 1 from models.tasks where task = %s and interface = 'chat' and not internal
+                          and coalesce(default_objective, '') not in ('level', 'tool')""", (task,)).fetchone()
+    return bool(row) and task != "vision"
 
 
 def run_text(d: dict, spec: dict, *, memory, persist, caller: str = "walter_run") -> dict:
@@ -99,8 +109,11 @@ def run_text(d: dict, spec: dict, *, memory, persist, caller: str = "walter_run"
                                  "requested_task": d.get("requested_task")}})
     named = {"id": d["model_id"], **({"provider": spec["provider"]} if spec.get("provider") else {})} \
         if d.get("source") == "named" and d.get("model_id") else None
+    level = spec.get("level") if spec.get("level") in ("L1", "L2", "L3") else None
     delegation = {"version": 1, "goal": spec["goal"], "context": spec.get("context") or "", "task": task,
                   **({"model": named} if named else {}),
+                  # the level the caller asked (2026-12-10: walter_run(level="L3") ran on general/L1, never passed on)
+                  **({"level": level} if level and not named else {}),
                   "budget_seconds": budget, "idempotency_key": key,
                   "output_contract": spec.get("output_schema"), "constraints": spec.get("constraints"),
                   "parent": {"run_id": run_id, "session_id": os.environ.get("WALTER_SESSION_ID"), "task_id": task_id,

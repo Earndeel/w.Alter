@@ -166,3 +166,39 @@ def test_native_only_never_reaches_hermes():
     offer = {"provider": "antigravity", "offer_key": "gemini-3.8-flash", "model_id": "gemini-3-8-flash",
              "interface": "chat", "pricing": {}}
     assert execution._runnable(offer) == (None, "gemini-3.8-flash", "antigravity")
+
+
+def test_xhigh_level_of_gemini_4_models():
+    """2026-12-04: Neon/Hydrogen add an xhigh level; it is a route parameter, not a model."""
+    neon = ["gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]
+    assert transport.base_id("gemini-4-neon-xhigh") == antigravity.base_id("gemini-4-neon-xhigh") == "gemini-4-neon"
+    assert transport.cli_model("gemini-4-neon", "xhigh", neon) == "gemini-4-neon-xhigh"
+    assert transport.cli_model("gemini-4-neon", "max", neon) == "gemini-4-neon-xhigh"
+    assert transport.cli_model("gemini-4-neon", None, neon) == "gemini-4-neon-high"
+    assert transport.cli_model("gemini-4-neon", "xhigh", neon[:3]) == "gemini-4-neon-high"
+
+
+def test_usage_reads_the_gemini_group(monkeypatch):
+    data = {"command": {"data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-12-11T01:52:41Z"},
+            {"window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-12-04T06:52:41Z"}]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}]}]}}}
+    monkeypatch.setattr(antigravity, "settings", lambda: {"cli": "/x/agy", "home": "/x"})
+    monkeypatch.setattr(antigravity, "_path", lambda v: v)
+    monkeypatch.setattr(antigravity.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(data), stderr=""))
+    rows = {r["window"]: r for r in antigravity.read_usage()}
+    assert rows["weekly"]["used_percent"] == 25.0 and rows["session"]["used_percent"] == 50.0
+    assert rows["weekly"]["resets_at"].isoformat() == "2026-12-11T01:52:41+00:00"
+    assert rows["weekly"]["detail"]["other_groups"] == {"Claude and GPT models": {"weekly": 0.0}}
+
+
+def test_usage_never_invents_a_reading(monkeypatch):
+    monkeypatch.setattr(antigravity, "settings", lambda: {"cli": "/x/agy", "home": "/x"})
+    monkeypatch.setattr(antigravity, "_path", lambda v: v)
+    monkeypatch.setattr(antigravity.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="signed out"))
+    with pytest.raises(ValueError):
+        antigravity.read_usage()

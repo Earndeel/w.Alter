@@ -89,6 +89,13 @@ def composite(conn, task: str, snaps: dict | None = None) -> list[dict]:
                                     if v["row"]["cost"] is not None else {})}
             if extra.get("latency_ms") is not None:
                 a["latency_ms"] = min(a.get("latency_ms") or float("inf"), extra["latency_ms"])
+    from walter_router.analysis import knowledge   # late import (knowledge -> choose -> select -> scoring)
+    bonus = float(knowledge.specialists().get("included_bonus") or 0)
+    offers, modes = {}, None
+    if bonus:
+        t = conn.execute("select interface, modes, internal from models.tasks where task = %s", (task,)).fetchone() or {}
+        if t.get("interface") == "chat" and task != "general" and not t.get("internal"):
+            offers, modes = sel.load_offers(conn, snaps), t["modes"]
     fb = {r["model_id"]: r["s"] for r in conn.execute(
         """select model_id, sum(rating) as s from models.feedback where (task = %s or task is null)
            and at > now() - interval '180 days' group by 1""", (task,))}
@@ -107,6 +114,11 @@ def composite(conn, task: str, snaps: dict | None = None) -> list[dict]:
         if adj:
             a["boards"][f"Retours de {instance.owner()}"] = {"adjustment": adj, "net_rating": fb[a["model_id"]]}
             score = max(0.0, min(100.0, score + adj))
+        if offers.get(a["model_id"]) and sel.chat_route(offers[a["model_id"]], None, modes).get("subscription"):
+            # owner, 22/12/2026: a paid provider serves a speciality only when it is clearly better than what the
+            # subscriptions already contain
+            a["boards"]["Inclus dans un abonnement"] = {"adjustment": bonus}
+            score = min(100.0, score + bonus)
         out.append({"model_id": a["model_id"], "composite": round(score, 2), "evidence_weight": round(a["w"], 2),
                     "boards": a["boards"]})
     return sorted(out, key=lambda x: -x["composite"])

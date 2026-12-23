@@ -24,6 +24,9 @@ Input: every callable model x reasoning level with its AA Intelligence score and
    HOLD_MIN_GAIN more, both read in the same index snapshot; nothing better at that price = the declared tier stays.
    No tier is ever proposed below the declared tier's current score (L3 keeps the method, with that floor).
 
+8. Owner's price steps (2026-12-22, price_steps): the live tiers since then. Steps 1-7 stay for the history of the
+   proposals.
+
 On 2026-10-02 this gives L1 GPT-6 Luna max (38.1, 0.020 $), L2 GPT-6.1 Sol medium (47.8, 0.064 $), L3 Claude
 Opus 5.5 high (53.6, 0.73 $) — the tiers the owner had reached by hand. The method proposes; the declared tiers
 (knowledge.json "levels") stay until the owner adopts a proposal.
@@ -134,3 +137,16 @@ def above(points: list[dict], in_pool, base: dict) -> dict | None:
     subscription is spent, so that L3 never falls to L2's level (Claude spent: Sol max above L2's Sol xhigh)."""
     return max((p for p in points if in_pool(p) and p.get("cost") and p["score"] > base["score"]),
                key=lambda p: _gain(base, p), default=None)
+
+
+# 2026-12-22 (owner): tiers are steps of PRICE, each with its own use — L1 very cheap, L3 the smartest that still leaves
+# a real volume. Tasks per month of one subscription at the measured quota (yield_pareto), never an API price.
+STEP_FLOORS = {"L1": 1000, "L2": 500, "L3": 250}
+
+
+def price_steps(points: list[dict], floors: dict | None = None) -> dict:
+    """{L1..L3: point | None}: the smartest model that gives at least the step's tasks per month (tie: more tasks). Only a
+    model measured on our own subscription, and served today, can hold a step. Proposes; the declared tiers stay."""
+    held = [p for p in points if p.get("basis") == "measured" and p.get("status") == "service" and p.get("score") is not None]
+    return {step: max((p for p in held if p["tasks_month"] >= least), key=lambda p: (p["score"], p["tasks_month"]),
+                      default=None) for step, least in (floors or STEP_FLOORS).items()}

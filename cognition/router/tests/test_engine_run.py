@@ -79,6 +79,8 @@ def test_router_task_names_map_to_engine_postes_and_unknown_ones_are_auto(api):
     assert engine.engine_task({"task": "code"}, {}) == "coding"
     assert engine.engine_task({"task": "summarization"}, {}) == "summarization"
     assert engine.engine_task({"task": "research"}, {}) == "auto"
+    # 22/12/2026: a speciality of the Router reaches the engine instead of being silently answered by the general model
+    assert engine.engine_task({"task": "medical", "speciality": True}, {}) == "medical"
 
 
 def test_a_named_model_is_executed_by_the_engine_exactly(api, monkeypatch):
@@ -116,3 +118,11 @@ def test_observations_are_persisted_by_the_router_from_the_engines_answer(api, m
     monkeypatch.setattr(run, "_persist_observations", lambda out, r, t, g: got.update(out=out, run=r) or {"stored": 1})
     out = run._dispatch(Conn(), decision(), {"goal": "x", "persist": "observations"})
     assert out["persisted"] == {"stored": 1} and got["run"] == "run-parent"
+
+
+def test_the_level_the_caller_asks_goes_to_the_engine(api):
+    # 2026-12-10: walter_run(level="L3") from the owner's conversation ran on general/L1 — the level was never passed on
+    run._dispatch(Conn(), decision(), {"goal": "Revue", "level": "L3"})
+    run._dispatch(Conn(), decision(), {"goal": "Revue"})
+    assert api.seen[0]["body"]["delegation"]["level"] == "L3"
+    assert "level" not in api.seen[1]["body"]["delegation"]

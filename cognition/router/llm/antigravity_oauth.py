@@ -187,6 +187,9 @@ def bridge(config: dict) -> tuple[str, str]:
         return f"http://127.0.0.1:{_State.server.server_address[1]}", _State.key
 
 
+_MIN_OUTPUT_TOKENS = {"low": 6000, "medium": 8192, "high": 12000, "xhigh": 32768}
+
+
 def litellm_kwargs(route: dict, kwargs: dict, config: dict) -> dict:
     """The LiteLLM call for one route on this transport: Gemini protocol to the bridge, the level in the model id."""
     effort = kwargs.pop("reasoning_effort", None) or route.get("reasoning")
@@ -195,4 +198,12 @@ def litellm_kwargs(route: dict, kwargs: dict, config: dict) -> dict:
     model = wire_model(route["model"], effort, list(config.get("verified_models") or []))
     base, key = bridge(config)
     out = {k: v for k, v in kwargs.items() if k not in ("api_base", "api_key", "model", "extra_headers")}
+    # Gemini 4 Neon counts internal thinking tokens inside max_tokens; enforce a safe floor so structured JSON
+    # outputs never truncate mid-object when callers request a small max_tokens designed for non-thinking models.
+    level = model.rsplit("-", 1)[-1]
+    floor = _MIN_OUTPUT_TOKENS.get(level)
+    if floor:
+        for tk in ("max_tokens", "max_completion_tokens"):
+            if isinstance(out.get(tk), int) and 0 < out[tk] < floor:
+                out[tk] = floor
     return {**out, "model": f"gemini/{model}", "api_base": base, "api_key": key}

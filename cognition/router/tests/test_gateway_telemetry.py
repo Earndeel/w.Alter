@@ -25,10 +25,10 @@ SESSION='22222222-2222-4222-8222-222222222222'
 def gateway(tmp_path, monkeypatch):
     source=Path(__file__).resolve().parents[1]/'llm'/'gateway.py'
     tree=ast.parse(source.read_text())
-    names={'_usage','_number','_telemetry','_uuid','_dsh_session','_correlation','_channel','_session_run','_run_metadata','_record_attempt','exact_call','log','build_app',
-           'start_completion','_rate_limited','_charge','_price_usd','_priced','test_budget','test_gate','_ledger','_ledger_add','approve_tests','test_reserve','account_reserved','exact_test_reserve','claude_accounts','test_hold','_sub_key',
+    names={'_usage','_est_input_tokens','_with_json_instruction','_prefix_tokens_of','_number','_telemetry','_uuid','_dsh_session','_correlation','_channel','_session_run','_run_metadata','_record_attempt','exact_call','log','build_app',
+           'start_completion','_rate_limited','_charge','_price_usd','_priced','test_budget','test_gate','_ledger','_ledger_add','approve_tests','test_reserve','account_reserved','candidate','exact_test_reserve','claude_accounts','test_hold','_sub_key',
            'planned_task','exact_task','owner_tasks','rule_answer','_text_parts','_rule_completion','_rule_stream','_rule_routing',
-           'route_state','selection_plan','selection_check','log_selection','cost_headers','request_needs','decision_needs'}
+           'route_state','selection_plan','selection_check','log_selection','cost_headers','served_headers','request_needs','decision_needs'}
     nodes=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names]
     agents=tmp_path/'agents.json'
     agents.write_text(json.dumps({hashlib.sha256(b'fixture-token').hexdigest():{'agent':'dsh'}}))
@@ -46,7 +46,7 @@ def gateway(tmp_path, monkeypatch):
         'PAID':{'kie','openrouter','arnict'},'QUOTA_SWITCH':90.0,'RATE_LIMIT_WAITS':(0,0),'Path':Path,'os':os,'_telegram':lambda *a:None,
         'TEST_BUDGET':{'paid_limit_eur':2.0,'usd_per_eur':1.10,'window_hours':24,'accounts':['e2e'],'ledger':str(tmp_path/'test-spend.jsonl'),
                        'subscription_stop_weekly_percent':75.0,'subscription_stop_session_percent':70.0,'limit_hold_minutes':60,'openrouter_reserve_usd':5.0},
-        '_instance_path':lambda value:Path(value),'reserved_accounts':lambda:{},'_test_holds':{},'STRUCTURED_PAID':{'kie','openrouter','arnict','liquid'}}
+        '_instance_path':lambda value:Path(value),'reserved_accounts':lambda:{},'_test_holds':{},'CANDIDATE_CONF':{'claude-pro':'claude_subscription','antigravity':'antigravity_subscription'},'STRUCTURED_PAID':{'kie','openrouter','arnict','liquid'}}
     monkeypatch.setitem(sys.modules,'litellm',SimpleNamespace())
     # the OpenRouter credit as the gateway reads it (structured.Balance); tests set ns['BALANCE_FIXTURE']['usd']
     credit={'usd':50.0}
@@ -711,3 +711,46 @@ def test_reserved_account_serves_its_channel(tmp_path,monkeypatch):
     ns['_correlation']=owner
     assert post(ns['build_app'](),{'model':'coding','messages':[]}).status_code==200
     assert calls and calls[0]['account']=='anthropic-pro-2'
+
+
+def test_a_candidate_model_is_opened_to_test_calls_only_level_included(tmp_path,monkeypatch):
+    # owner 2026-12-22: Gemini Helium, included in Google AI Pro; `verified_models` stays the one door to production
+    ns=gateway(tmp_path,monkeypatch)
+    ns['_CONF']={'antigravity_subscription':{'verified_models':['gemini-4-neon-low'],
+                                             'candidate_models':['gemini-helium-low','gemini-helium-medium','gemini-4-neon-high']},
+                 'claude_subscription':{'verified_models':['old'],'candidate_models':['new','old']}}
+    c=ns['candidate']
+    assert c({'provider':'antigravity','model':'gemini-helium'})==['gemini-helium-low','gemini-helium-medium']
+    assert c({'provider':'antigravity','model':'gemini-4-neon'})==[]      # already served: nothing to open
+    assert c({'provider':'claude-pro','model':'new'})==['new'] and c({'provider':'claude-pro','model':'old'})==[]
+    assert c({'provider':'codex','model':'new'})==[]
+
+def test_reasoning_and_the_whole_work_are_logged_on_every_call(tmp_path, monkeypatch):
+    """22/12/2026: the level really sent, and the owner's turn a sub-agent works for (router/docs/PLAN.md lot 1)."""
+    root = '33333333-3333-4333-8333-333333333333'
+    ns = gateway(tmp_path, monkeypatch)
+    ns['decision'] = lambda task: {'model_id': 'm', 'execution': [
+        {'provider': 'bad', 'model': 'm', 'reasoning': 'low'}, {'provider': 'good', 'model': 'm', 'reasoning': 'high'}]}
+    async def start(route, kwargs, stream, waits=None):
+        if route['provider'] == 'bad':
+            raise RuntimeError('down')
+        resp = SimpleNamespace(model='m', usage=None, choices=[], model_dump=lambda: {'ok': True})
+        return resp, None, None
+    ns['start_completion'] = start
+    app = ns['build_app']()
+    rows = lambda: [json.loads(x) for x in (tmp_path / 'log.jsonl').read_text().splitlines() if '"provider"' in x and '"event"' not in x]
+    assert post(app, {'model': 'coding', 'messages': []}, {'X-Walter-Run-Id': RUN, 'X-Walter-Root-Run-Id': root}).status_code == 200
+    assert [(r['ok'], r['reasoning'], r['root_run_id'], r['run_id']) for r in rows()] == [
+        (False, 'low', root, RUN), (True, 'high', root, RUN)]
+    post(app, {'model': 'coding', 'messages': [], 'reasoning_effort': 'medium'}, {'X-Walter-Run-Id': RUN})
+    assert rows()[-1]['reasoning'] == 'medium' and rows()[-1]['root_run_id'] == RUN
+
+
+def test_a_call_on_a_subscription_never_carries_a_dollar_cost(tmp_path, monkeypatch):
+    """22/12/2026: LiteLLM's list price of Claude subscription calls had exhausted Memory's monthly dollar budget."""
+    ns = gateway(tmp_path, monkeypatch)
+    telemetry = lambda status: {'usage': {'in': 1000, 'out': 10}, 'cost_usd': 0.0167, 'cost_status': status}
+    sub = ns['_priced']({'provider': 'claude-pro', 'model': 'm', 'access': 'subscription'}, telemetry('estimated'), {})
+    assert (sub['cost_usd'], sub['cost_status'], sub['usage']['in']) == (None, 'unknown', 1000)
+    paid = ns['_priced']({'provider': 'kie', 'model': 'm'}, telemetry('reported'), {})
+    assert (paid['cost_usd'], paid['cost_status']) == (0.0167, 'reported')

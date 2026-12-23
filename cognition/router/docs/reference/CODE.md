@@ -22,8 +22,10 @@ Alerts: a pinned favourite overtaken, unranked new releases, stale sources — a
 - `_raw_measure(theirs: dict, mine: dict)` — {'raw': [challenger, pinned, unit]} for a latency / WER board, read as measured.
 - `challengers(conn, status_for_new: str='open', only_task: str | None=None, only_role: str | None=None, chg: dict | None=None)` — Models that overtake one of the owner's pinned favourites on any leaderboard of that task
 - `unranked(conn)` — Models released recently on a provider with no measurement on any leaderboard yet (one alert per model).
+- `included_models(conn)` — Models the owner's subscriptions already contain, close enough to be useful and never tried here (owner,
 - `stale_sources(conn)` — 
-- `boards_down(conn)` — 2026-10-14: tell them when a leaderboard used by a task can no longer be read — the whole source
+- `board_states(conn)` — Every weighted leaderboard and whether it can be read: {subject, tasks, source, last_ok, last_read, stale,
+- `boards_down(conn)` — 2026-10-14: record when a leaderboard used by a task can no longer be read — the whole source
 - `_hold_why(hold: dict | None, quota: dict | None)` — The owner's hold rule (2026-11-20) in words: same price as the declared tier, a better score.
 - `tiers(conn, run_id: int | None=None, chg: dict | None=None)` — When the owner's method (nightly L1/L2/L3 in models.selection) designates another model x reasoning level than
 - `adopt_orchestrator(conn, model_id: str)` — The owner adopted a new orchestrator: it is a Router poste, walter-llm follows the adoption (Hermes, which
@@ -32,6 +34,7 @@ Alerts: a pinned favourite overtaken, unranked new releases, stale sources — a
 - `billing(conn)` — Providers whose last probe found no credit left: one alert each, auto-cleared once topped up.
 - `_watched_interfaces(conn)` — Interfaces the owner has a declared preference on: new unranked releases there are worth a message.
 - `pending(conn)` — What goes to Telegram. Unranked releases are recorded but never sent (too many, unproven): a new model is
+- `buyable(conn, model_id: str, interface: str, modes: list[str] | None=None)` — A provider really sells access to the model for this interface and Walter can call it: a route exists
 - `auto_adopt(conn, only_task: str | None=None, only_role: str | None=None)` — Unlocked favourites follow the best (owner, 2026-11-16: padlock of the library page). For each preference with
 - `set_lock(conn, task: str, role: str | None, locked: bool)` — Close or open the padlock of one active model. Opening a task the owner never declared first records the model
 - `verdict(conn, alert_id: int, decision: str, note: str | None=None, role: str | None=None, _resolved: bool=False, by: str='owner')` — Record the owner's answer. 'adopted' on a challenger also pins the challenger as the new favourite.
@@ -112,6 +115,15 @@ Deterministic model identities: every external key is normalised to (model_id, v
 - `policy(model_id: str)` — ('unrestricted', base model) for uncensored / abliterated fine-tunes, else ('standard', None).
 - `normalize(namespace: str, key: str, name: str | None=None)` — Return (model_id, variant) for an external key of a namespace (aa | da | mm | arena | openrouter | kie | codex).
 
+## analysis/included.py
+
+Every model the owner's subscriptions contain, whether the gateway already serves it or not (owner, 2026-12-22).
+
+- `split(key: str)` — A catalogue id -> (model_id, level or ''): `gemini-helium-low` -> (gemini-helium, low), `gpt-6.2-sol` -> gpt-6-2-sol.
+- `_gateway()` — 
+- `models(conn)` — (provider, model_id) -> {status, levels: set or None when the catalogue does not list them}
+- `to_test(points: list[dict], bench: dict, floor: float, answers: int)` — Included models worth one pass of our benchmark: on or near the overall frontier, or on or near the frontier of
+
 ## analysis/ingest.py
 
 Writes a snapshot and its parsed rows, with identities (models.canonical / aliases).
@@ -128,7 +140,10 @@ Writes a snapshot and its parsed rows, with identities (models.canonical / alias
 
 The owner's model knowledge and the intent-aware decision built on it.
 
-- `load()` — 
+- `load(now: datetime | None=None)` — The owner's declarations, dated tiers applied (docs/PLAN.md lot 3, 2026-12-22): `levels.<task>.<Lx>.next` = {at,
+- `_dated(doc: dict)` — 
+- `_date(text)` — 
+- `unreadable_dates()` — Dated tiers that will never apply: a date that is not one, or a pin without its reasoning.
 - `set_level(task: str, level: str, pin: str, why: str, provider: str | None=None, description: str | None=None, evidence: str | None=None, fallback=KEEP, when_quota_spent=KEEP)` — One writer for the owner's declared text tiers (knowledge.json "levels"), the source `declare` re-applies
 - `norm(text: str)` — 
 - `hits(text: str, signals: list[str])` — 
@@ -136,6 +151,8 @@ The owner's model knowledge and the intent-aware decision built on it.
 - `affinity(conn, model_id: str, task: str)` — 
 - `tie_margin(unit: str | None)` — 
 - `tie_break(conn, task: str, rows: list[dict], score='quality', unit='quality_unit')` — Close calls: every model within the tie margin of the current leader forms a group; inside the group
+- `level_chain(task: str, level: str | None)` — The owner's ordered fallbacks of a text tier (22/12/2026): « model_id/variant », one per subscription. One list for
+- `specialists()` — The owner's rule for specialised text tasks (22/12/2026), or {} when none is declared: `included_bonus` (points of
 - `level_fallback(task: str, level: str | None)` — Declared fallback (model_id/variant) of a text tier, used when every route of the pinned model fails.
 - `level_when_quota_spent(task: str, level: str | None)` — Declared model (model_id/variant) of a text tier once every account of its model's subscription is spent.
 - `declared_fallbacks(model_id: str, task: str, level: str | None, require: str | None)` — Models the owner declared to run when every provider of `model_id` failed, in order, as (model_id, variant):
@@ -192,11 +209,28 @@ Understanding a snapshot: leaderboard rows -> models.benchmarks, catalogue rows 
 
 - `_num(value: Any)` — 
 - `_mm_unit_price(row: dict)` — AA list price normalised to the provider units we compare against (reference only, never 'callable').
+- `aa_decision_slug(row: dict)` — AA Decision row key 'host_model'. AA renamed `slug` to `contestantSlug` (same values) between 2026-11-23 and 11-25 and added
 - `parse_benchmarks(kind: str, doc: dict)` — 
 - `_or_name(name: str | None)` — 'Black Forest Labs: FLUX.3 Image' -> 'FLUX.3 Image'; short names keep their vendor ('MiniMax H3', 'HeyGen Video 1').
 - `_kie_interface(rec: dict)` — 
 - `_media_fields(interface: str, label: str, unit_price: float | None, unit: str | None, inputs: list[str] | None=None, tier_label: str='')` — What the offer sells (media.classify) and its price in the interface's comparable unit.
 - `parse_offers(kind: str, doc: dict)` — 
+
+## analysis/plan_advice.py
+
+What each subscription is worth, and what the next one should be (owner, 2026-12-22: « jouer avec les abonnements »).
+
+- `next_renewal(since: str | None, today: date)` — The next monthly anniversary of the subscription (the last day of a shorter month).
+- `peaks(readings: list[dict], now: datetime, raised=lambda start, end: False)` — Highest use of each weekly window that ran to its end, oldest first (one the vendor or the owner reset early says
+- `advise(points: list[dict], conf: dict, plans: dict[str, dict], pinned: dict[str, str] | None=None, settled: bool=True)` — pinned: level -> "model_id/variant" routed today. plans: provider -> {price, buy_price, weeks: [[peaks per account]], accounts}; -> provider -> levels + verdict
+- `propose(conn, now: datetime | None=None)` — 
+
+## analysis/points.py
+
+Weekly quota points of calls another module lists (Walter Memory's share of a subscription, owner 23/12/2026).
+
+- `of(calls: list[dict], measured: dict, prices: dict)` — 
+- `answer(conn, calls: list[dict])` — 
 
 ## analysis/postes.py
 
@@ -205,6 +239,17 @@ Fiches de poste: which model fits a JOB (orchestrator, agent worker), not only a
 - `_board(conn, snaps: dict, benchmark: str, task: str)` — 
 - `_access(conn, snaps: dict)` — 
 - `rank(conn, poste: str, limit: int=8)` — 
+
+## analysis/real_usage.py
+
+Real use of each model x reasoning level (docs/PLAN.md, lot 1, 2026-12-22): what a work costs in subscription quota,
+
+- `call_points(call: dict, measured: dict, prices: dict)` — Weekly points of one call; None when its model has no measured quota or no list price.
+- `summarise(works: list[dict], calls: list[dict], points)` — 
+- `table(conn, days: int=30)` — 
+- `gaps(calls: list[dict], card=cards.card)` — Per model x provider: share of the previous request re-read from cache in real conversations (one run, at least
+- `cache_gaps(conn, days: int=7, since: str | None=None)` — `since` = only the calls after a restart: a corrected gateway is not judged on what it did before.
+- `text(rows: list[dict])` — 
 
 ## analysis/recommend.py
 
@@ -222,6 +267,19 @@ The router's cycle as the analysis runs it: research collects (or the latest sna
 
 - `rederive(conn)` — Re-derive the latest snapshot of every source with the current identity rules (no network).
 - `refresh(notify: bool=True, dry_run: bool=False, skip_collect: bool=False)` — 
+
+## analysis/route_plan.py
+
+Proposed order of subscription routes per level (owner, 2026-12-22). A PROPOSAL: nothing here changes a route.
+
+- `rules()` — 
+- `choose(pool: list[dict])` — The cheapest, or the smartest of those that cost the same.
+- `surplus(sub: dict, now: datetime | None=None)` — sub: {weekly_used, session_used, resets_at}
+- `eligible(points: list[dict], conf: dict, level: str)` — Points above the fallback floor and not vetoed. Inside one subscription an estimated quota never competes with a
+- `order(points: list[dict], meters: dict, bench: dict | None=None, now: datetime | None=None, conf: dict | None=None)` — {level: {"live": [routes], "background": [routes]}} from yield_pareto.points and the live meters per provider.
+- `meters(conn)` — provider -> the account whose week ends first among those with quota left.
+- `lost(conn, days: int=28)` — sub_id -> quota points lost at each weekly reset seen in the readings (a plan that often loses many is a
+- `propose(conn)` — 
 
 ## analysis/scoring.py
 
@@ -278,8 +336,30 @@ Telegram side of the alerts: one message per piece of news with its buttons (202
 - `_head(c: dict)` — 
 - `_money_line(c: dict)` — 
 - `_why(e: dict)` — 
-- `_plan_block(a: dict)` — 2026-10-22: a billing e-mail differs from the declared plans.
-- `_advice_block(a: dict)` — The Router guardian's advice (2026-11-20): what it saw, what accepting changes.
+- `_pin(conn, task: str, role: str | None)` — 
+- `_standing(conn, task: str, model_id: str | None)` — The model's line in the task's latest ranking: {rank, composite, callable, providers}.
+- `_plans(c: dict)` — 
+- `_cost(c: dict, cur: dict | None)` — One cost line comparing the proposed model with the one in use, and its sign: -1 cheaper, 0 same, +1 dearer.
+- `_sign(r: float | None)` — 
+- `_ratio_fr(r: float)` — 
+- `_usable(conn, a: dict, c: dict)` — 
+- `_verdict(gain: float | None, cost: int | None, usable: bool, caveat: str | None)` — 
+- `_obsolete(conn, a: dict)` — A proposal overtaken since it was sent (the padlock moved the task, or another answer did): clicking « Passer »
+- `_effects(kind: str, new: str, cur: str, where: str, extra: str='', usable: bool=True)` — 
+- `_ord(n)` — 
+- `_unusable(conn, a: dict)` — A proposal nobody could run (no provider wired): only « Garder » is offered.
+- `_title(task_label: str, role: str | None)` — 
+- `_proposal(conn, a: dict, c: dict, cur: dict, task_label: str, role: str | None, gain: float | None, quality: str, caveat: str | None=None, where: str | None=None, extra: str='')` — 
+- `_ranks(r: dict | None, r_cur: dict | None)` — 
+- `_challenger_group(conn, group: list[dict])` — One new model beating one of the owner's choices (several roles of one task are one message).
+- `_new_best(conn, a: dict, task: dict)` — 
+- `_tier(conn, a: dict)` — 
+- `_nerf(conn, a: dict, task: dict | None)` — 
+- `_pareto(conn, a: dict)` — 
+- `_short(text: str | None, n: int)` — At most n characters, cut after a whole sentence when one ends late enough (a cut sentence loses its point).
+- `_plan_block(a: dict)` — 2026-10-22: a billing e-mail differs from the declared plans, or news about a plan the owner has.
+- `_advice_block(a: dict)` — The Router guardian's advice (2026-11-20): what it saw, what each answer does.
+- `_board_down(conn, a: dict)` — 
 - `_block(conn, a: dict)` — 
 - `_decision_block(conn, a: dict, task: dict)` — Decision model proposal, short (2026-10-16: « trop gros, des informations inutiles »): who replaces
 - `_group_key(conn, a: dict)` — 
@@ -289,7 +369,6 @@ Telegram side of the alerts: one message per piece of news with its buttons (202
 - `_price_lines(c: dict, current: dict | None=None)` — One line per resolution with its cheapest provider, then the current model's entry price.
 - `_per_m(c: dict)` — One price per million tokens to compare two models: input only for decision and rerank models (their output
 - `_token_compare(c: dict, current: dict | None)` — 2026-11-21 (owner): « 1 point de mieux mais quasiment 3 fois plus cher » must be in the message itself.
-- `_challenger_group(conn, group: list[dict])` — One block for one new model that beats one or several of the owner's choices (2026-10-14:
 - `_route_line(conn, a: dict, c: dict)` — '🔁 Fournisseurs : Kie → OpenRouter · Secours : Wan 3' for a media model (what would run if adopted).
 - `render(alerts: list[dict], conn=None, typed: bool=False)` — 
 - `render_each(alerts: list[dict], conn=None, typed: bool=False)` — One message per piece of news (2026-10-16: « 2 messages différents, pas un gros message »).
@@ -316,13 +395,22 @@ The owner's method for the three functional text tiers (declared 2026-10-02).
 - `_best(ps)` — 
 - `quota_levels(points: list[dict], in_pool, sub_of=lambda p: None)` — The owner's subscription rule (2026-11-16): the subscriptions are already paid, so L2 and L3 are sought among
 - `above(points: list[dict], in_pool, base: dict)` — The subscription model above `base` (the tier just below) with the best gain from it — L3's pick once its own
+- `price_steps(points: list[dict], floors: dict | None=None)` — {L1..L3: point | None}: the smartest model that gives at least the step's tasks per month (tie: more tasks). Only a
+
+## analysis/yield_pareto.py
+
+Intelligence against what OUR subscriptions buy: AA tasks per month and per dollar (owner, 2026-12-22).
+
+- `quota_figure(info: dict, model_id: str)` — 
+- `pareto(rows: list[dict])` — Mark each row `frontier` (nothing at least as smart yields more) or `near`.
+- `points(conn, measured: dict | None=None, included_models: dict | None=None)` — One row per model x level each subscription CONTAINS (analysis/included.py), served today or not (`status`).
 
 ## cli.py
 
 walter-router CLI: migrate | refresh | pick | prefer | alerts | verdict | status | route | run | web …
 
 - `feedback(conn, model: str, rating: int, task: str | None, note: str | None)` — 
-- `_instance_env()` — LOG, CONTROL_ENV and LIBRARY_URL, as shell assignments (the analysis prompt rendering left with the cycle
+- `_instance_env()` — LOG, CONTROL_ENV, LIBRARY_URL and PORTAL_PAGE, as shell assignments (the analysis prompt rendering left with the cycle
 - `build_parser()` — 
 - `main(argv: list[str] | None=None)` — 
 
@@ -371,6 +459,7 @@ The Router guardian's « advice » mission (owner, 2026-11-20: « le router doit
 - `apply(conn, action: dict, note: str)` — The owner adopted the guardian's advice: one action through the Router's usual writers.
 - `record(conn, verdict: dict, run: dict)` — The guardian's proposals as 'advice' alerts (open → sent on Telegram); refused actions are kept in the run log.
 - `_log(entry: dict)` — 
+- `temporary_offers(v: dict | None)` — The offers the agent read on the vendors' pages, recorded in the register once checked (plan/promotions.py).
 - `cycle_report(conn, v: dict | None, ran: dict, *, add=None, log_dir: Path | None=None, now: datetime | None=None)` — The cycle's part of the verdict: name links applied through the validated add, report written.
 - `run(trigger: str='manual', extra: dict | None=None, dry_run: bool=False, notify: bool=True, budget: int=BUDGET)` — One advice pass of the guardian. trigger 'cycle' = step 2 of the 48 h cycle (names, sources, report; `notify=False`: step 3's
 - `launch(trigger: str, extra: dict | None=None, delay: int=0)` — Start a run in its own transient unit (the cycle or the Telegram click never waits for it). One at a time.
@@ -390,6 +479,7 @@ The Router's agent (owner, 2026-11-21): « il doit s'identifier comme le Router,
 Deterministic detection: what is wrong with the module right now. No model is called here.
 
 - `sources(conn)` — 
+- `boards(conn, sources_down: set[str]=frozenset())` — A leaderboard empty in the latest read of a source that was read fine (2026-12-01, owner: AA Decision stayed
 - `cycle(conn)` — 
 - `provider_side(detail: str)` — 'ours' (the request looks wrong: repairable here), 'account' (key, credit: the owner's), 'external'.
 - `credits(conn)` — 
@@ -400,6 +490,10 @@ Deterministic detection: what is wrong with the module right now. No model is ca
 - `docs_check()` — `walter-router docs --check`: the generated reference against code and schema. {} when the installed version
 - `docs()` — 
 - `padlocks(conn)` — Invariant of the open padlocks (owner 2026-11-16/20): the model in use is the best callable one of its
+- `_gateway_started()` — When walter-llm last started (UTC ISO), "" when unknown: only the code in service is judged.
+- `claude_cache(journal=None, since: str | None=None)` — Does each step of a Claude conversation read the previous one from the prompt cache? Nothing fails when it does
+- `cache_gaps(conn)` — A model whose conversations re-read much less than its card says (docs/PLAN.md 2.4). Claude has its own finer
+- `dated_tiers()` — A planned tier change that can never happen (owner's dated tiers, 2026-12-22): the tier silently stays.
 - `detect(conn, with_tests: bool=True)` — 
 
 ## guardian/repair.py
@@ -421,6 +515,7 @@ One guardian pass: detect, follow incidents, act, tell the owner only what is wo
 - `_set(conn, inc: dict, status: str, verdict: dict | None=None, attempt: bool=False)` — 
 - `_padlock(conn, inc: dict)` — An open padlock not on its #1: the adoption goes through the usual path (a proposal compared with the model in
 - `reread_source(kind: str)` — The router's own read of one source (writes its snapshot when it works).
+- `board_still_empty(conn, inc: dict)` — Read the board's source again (a fixed reader re-derives the same page too), then look at the board itself.
 - `_needs_agent(inc: dict)` — 
 - `_tried(inc: dict)` — 
 - `still_broken(conn, inc: dict)` — The incident's own check, run again after the agent: its word is never enough.
@@ -463,6 +558,25 @@ What the Router needs from the active Walter instance, asked through its public 
 Interface: the model library page (English, French), rebuilt and published after every change.
 
 
+## interface/cost_modes.py
+
+« Intelligence et coût » of the Portal overview: the same models priced three ways (owner, 2026-12-23).
+
+- `_family(model_id: str)` — 
+- `_offer(offers: list[dict], provider: str)` — The provider's cheapest chat offer: prices per million tokens, cached input included when published.
+- `build(bench: list[dict], offers: dict, quota: list[dict])` — {mode: rows best first}, each row with `cost` ($ per AA task) and `best` (nothing smarter is cheaper).
+- `load(conn)` — 
+- `_dec(x: float, digits: int=1)` — 
+- `_ticks(lo: float, hi: float, most: int)` — 
+- `_yield(cost: float)` — 
+- `_title(r: dict, effort: dict, short)` — 
+- `_away(box: tuple, x: float, y: float)` — Distance from a point to a label's box.
+- `_svg(rows: list[dict], levels: dict, names: dict, W: int, H: int, cls: str, tip)` — 
+- `_cells(mode: str, r: dict)` — The columns proper to a mode, in the order of HEADS.
+- `_table(mode: str, rows: list[dict], levels: dict, effort: dict, short, dots)` — 
+- `_missing(data: dict, short)` — The best models Kie does not sell, so that their absence is not read as a bad rank.
+- `render(data: dict, levels: dict[tuple, str], effort: dict, short, dots)` — `levels`: {(model_id, variant): 'L1'}. The first mode shows; JS switches the panes.
+
 ## interface/library.py
 
 The model library as the owner reads it (2026-10-14): per task and category, the model in use, who chose it, the
@@ -477,18 +591,34 @@ The model library as the owner reads it (2026-10-14): per task and category, the
 - `sel_model_id(route: dict)` — Canonical model id of an execution route ('openai/gpt-6.1-sol', 'gpt-6-1-sol' -> 'gpt-6-1-sol').
 - `_service_price(offers: dict, mid: str, prov: str, iface: str)` — 
 - `boards_of(conn, task: str)` — « Arena vidéo depuis texte 50 % · AA vidéo depuis texte 50 % » (fr, en): the weighted leaderboards behind the
+- `_decision_route(conn, mid: str, price: str, provider: str)` — (providers of the decision model in use, models tried after it), read from the chain the calls really follow.
 - `rows(conn)` — 
 - `render(rs: list[dict])` — 
 - `_context(conn)` — 
 - `render_html(rs: list[dict], ctx: dict)` — 
+- `portal_page()` — The library drawn for Walter's Portal (« Modèles » panel, 2026-12-01), next to the site build, never deployed to
+- `write_portal(conn, rs: list[dict] | None=None, ctx: dict | None=None)` — 
 - `differs(new_html: str, published_html: str | None)` — The page says something new (its generation time aside).
 - `follow(conn)` — Guardian pass (2026-11-20): the page tracks quotas, routes and choices that move between two 48 h cycles;
 - `publish(conn, deploy: bool=True)` — Rebuild the library page in the instance's build folder (host.json site_build) and deploy it to Cloudflare
+
+## interface/notifications.py
+
+The Router's notifications in the Portal (Monsieur 01/12): the bell of the model library shows the messages the cycle
+
+- `_hidden_path()` — 
+- `hidden()` — 
+- `_save(ids: set[int])` — 
+- `_split(body: str)` — 
+- `_body(text: str)` — 
+- `items(conn)` — Newest first, red boards-down on top; one entry per Telegram message (same grouping).
+- `hide(conn, ids: list[int] | None=None)` — Clear messages from the Portal list: the given ones, or (no ids) every read one that waits for nothing. A message
 
 ## interface/page.py
 
 Library web page (v3, 2026-10-14: « le design fait trop IA, pas pro » ; v4 2026-11-16 « plus lisible » : level cards, task rows in three zones, first provider in clear and the rest folded, long lists folded).
 
+- `_portalize(page: str)` — Portal variant: headings without their leading emoji (the Portal draws no emoji in its chrome).
 - `_lock(task: str, role: str | None, locked: bool)` — Padlock of one active model (owner 2026-11-16), sent to /api/lock (Access + HMAC), applied by walter-router lock.
 - `_steps(text: str | None)` — 'Claude Pro ≈ 0,068/0,34 $/M (prix de revient, …) → Kie 1,6/8 $/M' -> [(name, price, detail), …]
 - `_route_block(providers: str | None, fallback: str | None=None)` — First provider in clear, the rest folded under « Ensuite : … », fallback on its own line.
@@ -498,13 +628,72 @@ Library web page (v3, 2026-10-14: « le design fait trop IA, pas pro » ; v4 202
 - `_tasks(rs: list[dict])` — One task per row in three zones — task, model, providers — instead of a 7-column table (readable page v4,
 - `_tok(n: float | None)` — 
 - `_usd(x: float | None)` — 
+- `_codex_observed(usage: dict | None)` — Visible token totals by caller, within the same window as the global quota.
 - `_subscriptions(conn)` — Subscriptions pane (information only): our measurement on the owner's account + SemiAnalysis' plan values.
 - `_pct(x: float | None)` — 
 - `_consumption(conn)` — This week on each plan (owner, 2026-11-16: get every token the subscriptions offer): used, API value recovered,
+- `_providers(conn)` — « Fournisseurs » pane (Monsieur 01/12): balance left on each prepaid provider, 7-day spend and how long it lasts,
 - `_plan_costs(conn, names: dict[str, str] | None=None)` — Cost price of a token per plan (2026-10-22): what the router uses to price a subscription route. Plans shown by
 - `_plan_facts(conn)` — Everything known about each plan, with its source (web research, billing mails, measures, the owner).
 - `_plan_forms(subs: list[dict])` — Edit a plan, cancel it, or add one (2026-10-22). Sent to /api/plans (Access + HMAC), applied by
-- `render(conn, rs: list[dict], ctx: dict)` — 
+- `render(conn, rs: list[dict], ctx: dict, portal: bool=False)` — The library page; `portal=True` = the same page drawn for Walter's Portal (« Modèles » panel, 2026-12-01): Portal
+
+## interface/portal_art.py
+
+Drawings of the Portal's model library (`portal_view.py`): one illustration per task, one logo and one colour per maker.
+
+- `maker(model_id: str)` — (key, logo, colour) of the company behind a model; an unknown one is its own maker, in grey.
+- `_mark(logo_: str | None, name: str)` — 
+- `logo(model_id: str, name: str='')` — 
+- `provider_logo(name: str)` — 
+- `tint(model_id: str)` — CSS variables of a card: the maker's colour and how strongly it lights the drawing's corner.
+- `art(key: str)` — 
+- `css()` — One class per logo file. White marks (`currentColor`) are painted in the page's ink, Qwen's dark blue is lifted.
+- `L(d, s='#5a5a5a', w=3)` — 
+- `R(x, y, w, h, f='#3a3a3a', r=4, e='')` — 
+- `C(x, y, r, f='#3a3a3a', e='')` — 
+- `P(d, f='#3a3a3a', e='')` — 
+
+## interface/portal_view.py
+
+The model library drawn for Walter's Portal (« Modèles » panel) — layout of 2026-12-23, cards.
+
+- `_num(x: float | None, digits: int=0)` — 
+- `_provider(name: str)` — 'Codex (abonnement)' -> 'Codex', 'Claude Pro (compte 2)' -> 'Claude Pro 2'.
+- `_price(price: str, provider: str='')` — '≈ 0,045/0,23 $/M' -> '0,045 / 0,23 $' (per million tokens, said in the tooltip); other units stay.
+- `_tip(price: str)` — 
+- `_short(name: str)` — 
+- `_dots(effort: str | None)` — 
+- `_head(title: str, meta: str='')` — 
+- `_models(r: dict, name_of)` — The model in use among its rivals, best first: the measured n°1, then the best model of every other maker.
+- `_model(m: dict)` — 
+- `_card(r: dict, title: str, drawing: str, page, name_of)` — One task on one card; the rest unfolds.
+- `tasks(key: str, title: str, rs: list[dict], page, name_of=str)` — A task page: one grid of cards per family. `name_of` = display name of a model id (the rivals).
+- `_weekly(conn)` — 
+- `_when(iso: str | None)` — « sam. 26/12, 23 h 44 », in the owner's time zone (CARD_JS `rsWhen` writes the same).
+- `_in(iso: str | None)` — « 3,6 j », or hours on the last day (CARD_JS `rsIn`).
+- `_tz()` — 
+- `_spare(resets: dict | None)` — The resets he can press himself: how many, until when.
+- `_tiles(rows: list[dict], page)` — This week on each plan, small: share used, API value recovered, what is left and for how long.
+- `home(conn, lvdata: list[dict], da: list[dict], pts: list[dict], page)` — 
+- `_plan_tint(name: str)` — 
+- `_capacity(conn, s: dict, models: dict, page)` — What the plan holds when used at 100 %, per model and per source (measures first).
+- `subscriptions(conn, page)` — 
+- `providers(conn, page)` — Same data block and live refresh as the site (`page._providers`); the cards come from CARD_JS.
+
+## interface/providers.py
+
+The Router's providers and what is left on each (Monsieur 01/12: « un onglet pour les providers avec les crédits
+
+- `_get(url: str, headers: dict, data: bytes | None=None)` — 
+- `_key(name: str)` — 
+- `_openrouter()` — 
+- `_kie()` — 
+- `_nanogpt()` — 
+- `_nace()` — 
+- `spend(days: int=SPEND_DAYS, path=None)` — USD spent per journal provider over `days` (gateway journal; calls without a known cost count 0, so this is a
+- `_state(left: float | None, readable: bool, error: str | None, days_left: float | None=None)` — « Bas » = under LOW_USD and not lasting LASTS_DAYS at the current pace (a small balance barely used is fine).
+- `items(conn=None, live: bool=True)` — {providers: [...prepaid], subscriptions: [...], read_at}. live=False (page build, tests) reads no endpoint:
 
 ## interface/translate.py
 
@@ -513,6 +702,20 @@ English version of the library page (2026-10-14: « une version anglaise et fran
 - `_text(t: str)` — 
 - `_tag(tag: str)` — 
 - `to_english(html: str)` — 
+
+## llm/antigravity_oauth.py
+
+Google AI Pro through Antigravity's own login: the Gemini protocol, tools, images and streaming (2026-12-16).
+
+- `serves(route: dict, config: dict)` — This transport runs the route: switch `transport = "oauth"` and a Gemini model (others keep the CLI).
+- `wire_model(model: str, effort: str | None, verified: list[str])` — The service's model id for a router model + reasoning level (the closest level the account offers).
+- `_token()` — 
+- `_user_agent(config: dict)` — The CLI's own client string (its version read once from the binary's --version).
+- `_remaining(model: str, headers: dict)` — The model's remaining quota fraction (fetchAvailableModels, re-read at most once a minute), None = unknown.
+- `_wrap(model: str, request: dict)` — 
+- `_handler(config: dict)` — 
+- `bridge(config: dict)` — (api_base, key) of this process's loopback bridge, started on first use.
+- `litellm_kwargs(route: dict, kwargs: dict, config: dict)` — The LiteLLM call for one route on this transport: Gemini protocol to the bridge, the level in the model id.
 
 ## llm/antigravity_subscription.py
 
@@ -524,10 +727,23 @@ Antigravity subscription transport (Google AI Pro / Ultra): the official Antigra
 - `prompt_of(messages: list[dict], response_format: dict | None=None)` — One prompt from OpenAI chat messages: instructions, then the conversation, then the message to answer.
 - `_paths(config: dict)` — 
 - `_forget(state: Path, conversation: str | None)` — Delete what the CLI kept of this call; summaries of past calls only when no other call is running.
+- `_meter_after_call(config: dict, home: Path)` — Re-read the subscription's live quota after a call (2026-12-04: `meter_refresh` command in the instance's
 - `_command(config: dict, model: str, schema: dict | None, timeout: float)` — 
 - `_usage(u: dict | None)` — 
 - `_failure(result: dict, stderr: str)` — 
 - `completion(config: dict, *, model: str, messages: list, stream: bool=False, timeout=None, reasoning_effort: str | None=None, response_format: dict | None=None, tools=None, **_)` — OpenAI-shaped answer (ModelResponse, or an async iterator of chunks when streaming) from one CLI call.
+
+## llm/claude_login.py
+
+Official Claude sign-in (OAuth PKCE) for one of the instance's Claude subscription accounts. Prints no credential.
+
+- `_root()` — 
+- `_dir(account: str)` — 
+- `_write(path: Path, data: dict)` — 
+- `prepare(account: str)` — 
+- `_profile(client, token: str)` — 
+- `exchange(account: str, replace: bool=False)` — 
+- `main(argv: list[str])` — 
 
 ## llm/claude_subscription.py
 
@@ -597,6 +813,7 @@ exec" "$(dirname "$(readlink -f "$0")")/venv/bin/python3" "$0" "$@"  # sh: run o
 - `test_gate(route: dict, body: dict)` — None when this paid call of a test fits the budget, else the refusal (and one Telegram notice per window).
 - `_sub_key(route: dict)` — 
 - `test_reserve(route: dict)` — Why a test call leaves this subscription route to production (see TEST_BUDGET), else None.
+- `candidate(route: dict)` — The ids that make a model under qualification (`candidate_models` of the instance) callable, by a test call only;
 - `exact_test_reserve(route: dict)` — test_reserve for a test call that names its route (walter-llm call: benches and judges, 26/11: the reserve held
 - `test_hold(route: dict)` — A test call met this subscription's real limit: tests leave it for `limit_hold_minutes`.
 - `_charge(route: dict, entry: dict, telemetry: dict, body: dict)` — Record the paid spend of a test call (provider cost, else estimated from its usage or size).
@@ -618,8 +835,11 @@ exec" "$(dirname "$(readlink -f "$0")")/venv/bin/python3" "$0" "$@"  # sh: run o
 - `anthropic_protocol(route: dict)` — 
 - `_all_text_parts(content)` — 
 - `_unmarked(message: dict)` — The message as an OpenAI protocol takes it: system text parts joined, no cache marker anywhere.
+- `_cache_marks(message: dict)` — 
+- `_with_cache_mark(message: dict)` — A copy of the message marked as a cache point: on the message for a text, on its last part for a list.
 - `cache_layout(route: dict, kwargs: dict, conf: dict | None=None)` — The call's cache layout for its route's protocol (switch: gateway.json `cache_layout.enabled`).
 - `litellm_target(route: dict)` — LiteLLM arguments for one router route, or None when this gateway cannot run it (yet).
+- `_gemini_4_as_gemini_3()` — LiteLLM 1.98 treats only ids containing "gemini-3" as the current Gemini generation (thinkingLevel, function
 - `provider_completion(route: dict, **kwargs)` — One provider transport; Claude's native client contributes no agent context or tools.
 - `claude_accounts(config: dict)` — subscription id -> Walter Secrets grant, first = the default account (before accounts: one grant).
 - `_rate_limited(exc: BaseException)` — 
@@ -638,12 +858,17 @@ exec" "$(dirname "$(readlink -f "$0")")/venv/bin/python3" "$0" "$@"  # sh: run o
 - `as_json(text: str | None)` — The JSON object of a Codex answer; ValueError (= next route, which honours response_format) when there is none.
 - `exact_call(spec: dict)` — Local router transport: one provider, one model, no retries or model fallbacks.
 - `_usage(resp)` — 
+- `_est_input_tokens(body: dict)` — Fast local estimate of input tokens for cache-aware marginal-cost route arbitration.
+- `_with_json_instruction(messages: list, response_format: dict)` — Append JSON output guidance into the existing single system/developer block so Claude & Codex keep ONE contiguous
+- `_prefix_tokens_of(telemetry: dict)` — 
 - `_number(value)` — A finite nonnegative measurement, or unknown when missing or malformed.
 - `_telemetry(resp)` — Vendor-reported cost and transport estimate stay distinguishable; absence is never zero.
 - `_uuid(value)` — Validate a local correlation identifier without echoing its supplied value.
 - `_dsh_session(value)` — Accept DSH's native session-UUID and bare UUID forms, preserving exact local identity.
-- `_session_run(session: str)` — The public metadata-only lookup; no database import or global most-recent-run guess.
-- `_run_metadata(run_id: str)` — Validate explicit request correlation through Memory's metadata-only public CLI.
+- `_memory_gateway_token()` — 
+- `_memory_http_get(path: str, params: dict)` — Fast pooled HTTP call to walter-memory-gateway (:8890). Returns None on transport/404 so caller falls back to CLI.
+- `_session_run(session: str)` — Metadata-only lookup via warm Memory HTTP gateway (:8890), falling back to CLI.
+- `_run_metadata(run_id: str)` — Validate explicit request correlation via warm Memory HTTP gateway (:8890), falling back to CLI.
 - `_channel(row: dict)` — The channel of an identified run, for the test budget and the journal: `test` when the run was asked by a test
 - `_correlation(request, body: dict, agent: str)` — Request-local transport metadata. DSH's public pi-ai cache key carries its native session identity only
 - `planned_task(asked: str, requested: dict | None)` — (Router task for this call, what the plan set). Lot 2 (2026-11-07): `auto` takes the task and tier the
@@ -654,16 +879,22 @@ exec" "$(dirname "$(readlink -f "$0")")/venv/bin/python3" "$0" "$@"  # sh: run o
 - `_rule_routing(run_id: str)` — 
 - `_record_attempt(row: dict, entry: dict)` — Persist through public ports. DSH routing becomes applied only after an observed response.
 - `log(entry: dict)` — 
+- `reserved_accounts()` — 
+- `account_reserved(route: dict, agent: str, correlation: dict)` — "account_reserved" or "interactive_reserve:*" when this route's account is kept for others than this caller, else None.
 - `web_services()` — 
 - `_browse_converse()` — Browse's public client (walter_browse.converse), in process: no subprocess on the fast path.
 - `_browse_entity()` — 
 - `web_entity(agent: str, body: dict)` — The side panel of an underlined element of a web service's reply (ChatGPT, 2026-11-30), read by Browse in the
+- `web_dot(agent: str, body: dict)` — Dot, the owner's persistent ChatGPT agent (owner 2026-12-14, « l'accès à Dot » in the Portal): the room read,
 - `web_converse(agent: str, body: dict, on_progress=None)` — 
+- `served_headers(task: str, route: dict)` — Which Router task, reasoning effort, and account served the call (2026-12-10: the Portal shows them per turn).
 - `cost_headers(telemetry: dict)` — The call's cost for the caller's own ledger (Walter Memory's system.model_calls): reported by the provider, or
 - `route_state(route: dict)` — 
 - `selection_plan(d: dict)` — 
 - `selection_check(plan: list[dict])` — True when every subscription route with quota left comes before every paid route (the owner's rule).
 - `log_selection(agent: str, task: str, d: dict, chosen: int | None, passed: list[dict], correlation: dict)` — 
+- `web_dictation_rule()` — The owner's rule `web_services.<service>.dictation = true` (2026-12-14, ChatGPT): live dictation (`stt_live`)
+- `web_transcribe(audio: bytes | None, mime: str='audio/webm;codecs=opus', duration_ms: float=0)` — One recording transcribed by the dictation service of the rule (Browse, owner's session); None warms it.
 - `realtime_pick(task: str)` — The Router's choice for a live speech poste, with the routes of the fallback models the Router itself declares
 - `build_app()` — 
 - `add_agent(name: str, cred_file: str, ref: str='WALTER_LLM_TOKEN')` — New token for NAME (one per agent: rotates). cred_file = a DSH credentials YAML, or `env:FILE[:VAR]` = a
@@ -759,8 +990,8 @@ The owner's ChatGPT/Codex account read with W.Alter's OWN Codex session (2026-11
 What the owner's subscriptions give back each week (owner, 2026-11-16: « les rentabiliser au maximum en essayant de
 
 - `_tier_models()` — 
-- `_windows(conn, sub_id: str, weeks: int)` — Weekly windows of one plan, newest first: the highest % read in each. Readings whose reset times lie within
-- `weekly(conn, weeks: int=4)` — 
+- `_windows(conn, sub_id: str, weeks: int)` — Weekly windows of one plan, newest first: the highest % read in each, the latest one (`now_percent`) and what
+- `weekly(conn, weeks: int=4, *, observed: bool=True)` — 
 - `summary(rows: list[dict])` — The whole week across plans: API value used and left, price paid.
 
 ## plan/declared.py
@@ -790,6 +1021,20 @@ Plan changes read from billing e-mails (owner, 2026-10-22: « par events en anal
 - `proposal(found: dict, plans: list[dict])` — What the owner is asked to adopt given the LATEST mail of a plan, or None when it matches what is declared.
 - `scan(conn, days: int=120)` — Read the vendors' subscription mails of the last `days`; store each once; propose on the LATEST event per plan.
 
+## plan/measure.py
+
+Our own quota measurement per subscription x model (owner, 2026-12-22: it replaces ModelDial's published figures).
+
+- `_day(at: datetime)` — 
+- `points_by_day(readings: list[dict])` — Meter points moved per day (rises inside a window; the new level after a reset).
+- `_claude_tokens(start: datetime)` — 
+- `_journal_tokens(start: datetime, provider: str)` — 
+- `_codex_tokens(start: datetime, now: datetime)` — 
+- `_median(rates_: list[tuple[float, float]])` — Median of (rate, weight) pairs, by weight.
+- `rates(points: dict[str, float], tokens: dict[str, dict], prices: dict)` — {'plan': figure|None, 'models': {model: figure}} from points per day and tokens per day x model.
+- `recent(conn, max_age_s: float=3600)` — measure() at most an hour old, for a report read often: the whole reading takes ~25 s (28 days of transcripts) and
+- `measure(conn, days: int=DAYS, now: datetime | None=None)` — sub_id -> rates(). Accounts of the same Claude plan are pooled (transcripts do not name the account).
+
 ## plan/modeldial.py
 
 ModelDial: the measured weekly quota of each AI subscription, model by model (owner, 2026-11-16: « intègre
@@ -804,7 +1049,7 @@ ModelDial: the measured weekly quota of each AI subscription, model by model (ow
 
 ## plan/news.py
 
-A new benefit or change on a plan the owner has -> one Telegram notice each (owner, 2026-10-22: « s'il y a un nouvel
+RETIRED 2026-12-03 (owner): no longer called — the subscriptions watch is off (ModelDial). Kept for rollback.
 
 - `clean(text: str)` — 
 - `body_text(token: str, mid: str, limit: int=420)` — First real sentences of the mail (text part, else the HTML without tags), boilerplate lines dropped.
@@ -814,6 +1059,27 @@ A new benefit or change on a plan the owner has -> one Telegram notice each (own
 - `_worth_sending(conn, row, prices: dict)` — A price that differs from the declared one, or a limit that changed from its last known value. A first
 - `from_web(conn, evidence_ids: list[int])` — Facts the web research just added for one of the owner's plans, unless the same fact was already known.
 
+## plan/promotions.py
+
+What a vendor offers for a while on a plan the owner has: raised limits, a limit reset to use before a date
+
+- `_at(value)` — 
+- `load()` — The register; an absent or unreadable file is an empty one (never blocks a call).
+- `problem(o: dict)` — Why an entry cannot be used, or None.
+- `active(kind: str, sub_id: str, now: datetime | None=None, offers: list[dict] | None=None)` — 
+- `factor(sub_id: str, now: datetime | None=None, offers: list[dict] | None=None)` — How many times further the plan's quota goes right now (1.0 outside any offer).
+- `raised_between(sub_id: str, start: datetime, end: datetime, offers: list[dict] | None=None)` — Was the plan under raised limits at any time of [start, end]? Then that period says nothing of a normal one.
+- `add(offer: dict, known_subs: set[str])` — Record one offer; returns why it was refused, or None. An id already there is kept as it stands.
+- `_save(target: Path, doc: dict)` — 
+- `used_since(readings: list[dict])` — A weekly meter that fell by itself inside its window: the reset was pressed.
+- `resets(conn, sub_id: str, now: datetime | None=None, offers: list[dict] | None=None, state_path: Path | None=None)` — Resets the owner can still press on a plan: {count, until}. The vendor's own counter when its meter gives one
+- `advise(offer: dict, used: float, resets_at: datetime | None, now: datetime)` — « now » (quota nearly empty), « last » (the offer is about to end), or None: nothing to tell the owner yet.
+- `message(offer: dict, label: str, used: float, why: str, tz)` — 
+- `watch(conn, now: datetime | None=None, send=None, offers: list[dict] | None=None, state_path: Path | None=None)` — Every quota sweep: close the resets already used, tell the owner once per account when one is worth pressing.
+- `_label(sub_id: str)` — 
+- `_zone()` — 
+- `_send(text: str)` — 
+
 ## plan/quota_watch.py
 
 Subscription meters on the Walter bus (information only): after agent turns, re-read the meter of the plan that turn used.
@@ -821,6 +1087,18 @@ Subscription meters on the Walter bus (information only): after agent turns, re-
 - `react(events: list[dict])` — 
 - `sweep()` — 
 - `main()` — 
+
+## plan/spend.py
+
+Where the quotas and the money go, in the owner's four kinds (Monsieur, 06/12/2026: « Je souhaite néanmoins
+
+- `_at(e: dict)` — 
+- `_base_provider(p: str | None)` — 
+- `read(journal: Path, since: datetime)` — (calls, selections by (agent, task) as sorted [(time, plan)]) within the window.
+- `_plan_for(plans: dict, call: dict)` — The selection nearest in time for this caller and task (a plan is stable for minutes).
+- `classify(call: dict, plan: list[dict] | None)` — 
+- `report(journal: Path, days: float=7.0, now: datetime | None=None)` — 
+- `text(r: dict)` — 
 
 ## plan/subscriptions.py
 
@@ -830,10 +1108,14 @@ The owner's subscriptions: meters, usage and the cost price of a token through e
 - `load()` — 
 - `get(sub_id: str)` — 
 - `_add(acc: dict, model: str, **kinds: float)` — 
-- `claude_code_usage(since: datetime | None, root: Path=CLAUDE_PROJECTS)` — Tokens per Claude model in the Claude Code transcripts (each API call once).
-- `codex_cli_usage(since: datetime | None, root: Path=CODEX_SESSIONS)` — Tokens per model of Codex CLI / Codex Desktop sessions (last cumulative token_count of each session).
-- `walter_claude_usage(since: datetime | None, sub: dict | None=None)` — Actual model usage of the subscription bridge (not the CLI's synthetic acknowledgement), for one account:
-- `usage(sub: dict, since: datetime | None)` — 
+- `claude_code_usage(since: datetime | None, root: Path=CLAUDE_PROJECTS, until: datetime | None=None)` — Tokens per Claude model in the Claude Code transcripts (each API call once), between `since` and `until`.
+- `_rollout(path: Path)` — 
+- `codex_cli_usage(since: datetime | None, root: Path=CODEX_SESSIONS, until: datetime | None=None)` — Per-model deltas in persisted Codex rollouts, including resumed threads and archives.
+- `codex_activity(since: datetime, until: datetime, *, journal: Path | None=None, root: Path=CODEX_SESSIONS, prices: dict | None=None)` — Combine disjoint observations from the gateway and persistent Codex sessions.
+- `walter_claude_usage(since: datetime | None, sub: dict | None=None, until: datetime | None=None)` — Actual model usage of the subscription bridge (not the CLI's synthetic acknowledgement), for one account:
+- `usage(sub: dict, since: datetime | None, until: datetime | None=None)` — 
+- `_points_moved(readings: list[dict])` — Meter points one account consumed over a run of readings: the rises inside a window, and the new window's
+- `measured_claude(conn, subs: list[dict], prices: dict, now: datetime | None=None)` — Real capacity of ONE Claude subscription (Monsieur, 2026-12-14: « le calcul en parallèle » of ModelDial's
 - `list_prices(conn)` — $ per million tokens at list API rates (OpenRouter's first-party pricing) per model.
 - `priced(acc: dict, prices: dict)` — Totals of a usage dict + its API value; models without a list price are counted but not valued.
 - `read_codex()` — Live Codex windows of the owner's ChatGPT account, read with W.Alter's own Codex session (read-only;
@@ -851,12 +1133,20 @@ The owner's subscriptions: meters, usage and the cost price of a token through e
 
 ## plan/watch.py
 
-Plan research on the web (part of `research plans` and of the 48 h cycle): one mission of the Router's agent
+RETIRED 2026-12-03 (owner): no longer called — ModelDial measures each plan's quota. Kept for rollback.
 
 - `known(conn)` — 
 - `parse(text: str)` — The JSON array of the agent's answer (tolerates text or a code fence around it).
 - `store(conn, items: list[dict], origin: str='web')` — 
 - `run(conn)` — 
+
+## plan/work.py
+
+What became of each work of Walter Engine (docs/PLAN.md, lot 1, 2026-12-22): the bus event `turn.ended` → one row
+
+- `record(conn, event: dict)` — One `turn.ended` event {id, at, payload}; True when it counted.
+- `sync(conn, limit: int=5000)` — Every `turn.ended` of the engine not read yet, in order.
+- `verdict(row: dict)` — ok | failed | unserved (no model answered) | open (cancelled by the owner, or unknown).
 
 ## research/__init__.py
 
@@ -903,7 +1193,9 @@ Artificial Analysis Intelligence Index and its cost per task, per model x reason
 - `flight_text(page: str)` — The page's whole flight stream, decoded (a row may span several pushes).
 - `leaderboard_models(page: str)` — The `initialModels` array of the leaderboard page: one object per model x reasoning level.
 - `task_cost(value: Any)` — Cost per AA task: a number on the leaderboard page, {'cost': {'total': …}} on the older model pages.
-- `records(raw_models: list[dict[str, Any]], api: dict[str, dict] | None=None)` — One record per scored model x reasoning level; the API's score wins over the page's. Costs use the page's
+- `api_resolution(scores: dict[str, dict])` — The step the API publishes its scores at (1.0 when every score is a whole number, 0.1 for one decimal...).
+- `score_tolerance(scores: dict[str, dict])` — Largest page/API gap that is only the API's rounding (half its step, never below SCORE_TOLERANCE).
+- `records(raw_models: list[dict[str, Any]], api: dict[str, dict] | None=None)` — One record per scored model x reasoning level; the API's score wins over the page's when they differ beyond
 - `api_key()` — The instance's AA key, read from its vault through walter-secrets (host.json `aa_api_key`: item + field).
 - `api_scores()` — {slug: {'score', 'name'}} from the free Data API, and an error label when it could not be read.
 - `index_version()` — The current Intelligence Index version from AA's methodology page; None when it cannot be read.
@@ -935,6 +1227,7 @@ Artificial Analysis evaluations and domain indexes, one score per model x reason
 
 - `_objects(page: str)` — Every model object (has a slug and at least one evaluation field) in the page's flight data.
 - `_index_models(page: str)` — The initialModels list of an AA index page: weightedIndex, costPerTask.total, timePerTaskSeconds per model.
+- `page_scores(page: str, key: str)` — The evaluation page's own leaderboard as model objects carrying the evaluation field (merge() reads them like any
 - `_num(v: Any)` — 
 - `merge(objects: list[dict[str, Any]])` — slug -> {name, slug, <key>: value} keeping the first non-null value of each evaluation.
 - `source_aa_eval()` — 
@@ -1074,6 +1367,7 @@ Google AI Pro through the official Antigravity CLI: the account's model list, as
 - `_path(value: str)` — 
 - `base_id(cli_id: str)` — Offer key of a CLI id: the reasoning level is a route parameter (same rule as walter-llm's adapter).
 - `source_antigravity()` — `agy models` (the CLI's own read of the account); only instance-qualified models become executable offers.
+- `read_usage()` — Live quota windows of the account (`agy usage --json`, the CLI's own read; no token is ever read here).
 
 ## research/prices/claude_pro.py
 
@@ -1167,6 +1461,27 @@ What an agent sees of a routing decision: the choice, why, and every execution r
 - `view(d: dict)` — 
 - `route_line(e: dict)` — One execution route as the agent needs it: who runs it, and what a million tokens costs there (in / out):
 
+## serve/allocation.py
+
+Centralized dynamic multi-subscription & multi-account resource allocation for Walter Router / walter-llm.
+
+- `_cards()` — 
+- `_dt(value)` — 
+- `_route_key(route: dict)` — 
+- `provider_cache_spec(provider: str)` — What a warm cache is worth in this subscription's quota; a provider without quota weights promises nothing.
+- `record_success(session_key: str | None, route: dict, now_ts: float | None=None, *, prefix_tokens: int | None=None, cache_ttl_s: float | None=None, state: RuntimeState | None=None)` — Remember the provider/account & real cached prefix that served `session_key` within its provider cache TTL.
+- `get_affinity_entry(session_key: str | None, now_ts: float | None=None, *, state: RuntimeState | None=None)` — 
+- `get_affinity(session_key: str | None, now_ts: float | None=None, *, state: RuntimeState | None=None)` — 
+- `marginal_cost_factor(route: dict, *, est_input_tokens: int | None=None, affinity_entry: dict | None=None)` — Compute effective marginal input-cost multiplier for the next call on `route`.
+- `record_rate_limit(route: dict, *, exhausted: bool=False, now_ts: float | None=None, state: RuntimeState | None=None)` — Temporarily steer subsequent calls away from a subscription account that just refused for rate/quota limits.
+- `cooldown_until(route: dict, now_ts: float | None=None, *, state: RuntimeState | None=None)` — 
+- `reset_runtime_state(state: RuntimeState | None=None)` — Clear in-RAM cache affinity & rate-limit cooldowns (for tests).
+- `_bg_policy(route: dict, reserved_rules: dict | None)` — Return effective background surplus policy for `route`, or None if strictly hard-reserved against background.
+- `raised_ceiling(percent: float, sub: dict)` — A background limit while the vendor raises the plan's limits (`raised`: how many times further a point goes,
+- `background_surplus_allowed(route: dict, rule: dict, now: datetime | None=None)` — Check if a reserved account with `background_surplus` policy currently has safe surplus for background work.
+- `evaluate_subscription(route: dict, *, priority: str='interactive', agent: str='', correlation: dict | None=None, reserved_rules: dict | None=None, now: datetime | None=None, now_ts: float | None=None, state: RuntimeState | None=None)` — Evaluate one subscription route's live eligibility, surplus score, and next reset time.
+- `order_routes(plan: list[dict], *, priority: str='interactive', access_policy: str='any', agent: str='', correlation: dict | None=None, reserved_rules: dict | None=None, session_key: str | None=None, est_input_tokens: int | None=None, paid_providers: set[str] | frozenset[str]=frozenset({'kie', 'openrouter', 'arnict'}), now: datetime | None=None, now_ts: float | None=None, state: RuntimeState | None=None)` — Dynamically reorder `plan` according to priority, access_policy, live surplus, and cache-aware marginal cost.
+
 ## serve/api.py
 
 Versioned public API descriptions, used by schema output and maintained reference docs.
@@ -1185,6 +1500,18 @@ What an agent must know about Walter Router to use it: what it is for, how to ca
 - `text(conn, owner: str | None=None)` — Compact operational guidance, independent of current model names, prices and provider choices.
 - `document(conn, owner: str | None=None)` — 
 - `write(conn)` — Publish both representations from the same producer; keep unchanged bytes stable.
+
+## serve/cards.py
+
+The card of a model at a provider: how to use it (docs/PLAN.md lot 2, 22/12/2026).
+
+- `_load(name: str)` — 
+- `norm(model: str)` — `anthropic/claude-opus-5.5` and `claude-opus-5-5` are one model.
+- `_put(out: dict, entry: dict, now: datetime)` — 
+- `_media(model: str, provider: str)` — 
+- `card(model: str, provider: str, now: datetime | None=None)` — 
+- `text_card(c: dict)` — 
+- `for_target(conn, target: str | None, poste: str | None)` — The card of `model@provider`, or of the route a poste is served by now, completed with the model's own limits.
 
 ## serve/choose.py
 
@@ -1209,6 +1536,7 @@ walter_run text jobs executed by Walter Engine (lot E5, 2026-11-10) — no secon
 - `_token(b: dict)` — 
 - `_post(b: dict, body: dict, timeout: float)` — 
 - `engine_task(d: dict, spec: dict)` — 
+- `speciality(conn, task: str | None)` — A specialised text task the engine can carry out: its own ranking, not a module's internal poste, not a task
 - `run_text(d: dict, spec: dict, *, memory, persist, caller: str='walter_run')` — One delegation to the engine; the result has the shape of the former text path (ok, output, tools…).
 
 ## serve/execution.py
@@ -1217,10 +1545,13 @@ Ordered provider routes and execution metadata for Walter consumers.
 
 - `kie_codex_models()` — GPT models Kie's Codex API serves, as its free model list last said (2026-11-22: the list written by hand on
 - `_runnable(offer: dict)` — (Hermes provider, model id at that provider, status key) or None when Hermes cannot run this offer.
+- `reliability_batch(conn, pairs: list[tuple[str, str]])` — Batched recent execution reliability across (provider, model) pairs (1 SQL query instead of N+1).
 - `reliability(conn, provider: str, model: str)` — Recent real executions of this provider x model (models.exec_log, skipped attempts excluded: walter-llm logs a
 - `quota_spent(r: dict)` — A subscription route whose weekly quota is spent (provider meter at 100 %), or whose session window is full.
 - `subscription_exhausted(execution: list[dict])` — The model has subscription routes and every one of them is spent (all accounts).
-- `subscription_accounts(conn)` — route provider -> its subscriptions in declaration order, each with its own quota and cost price. Several
+- `subscription_accounts(conn)` — route provider -> its subscriptions, the one to use first ahead (account_order, else declaration order), each
+- `unused_pace(c: dict, now: datetime | None=None)` — Weekly % still to use per hour before the reset; None without a live meter and reset time, 0 once spent.
+- `account_order(subs: list[dict], now: datetime | None=None)` — subs in declaration order; the account that most needs using goes first (see ACCOUNT_SWITCH_GAIN).
 - `subscription_costs(conn)` — route provider (codex) -> its first subscription: cost price, plan name, quotas (see subscription_accounts).
 - `host_order(conn, model_id: str, usage: str='interactive')` — Usable hosts behind OpenRouter for this model, cheapest first (models.usable_endpoints); flex tier only for
 - `routes(conn, model_id: str, variant: str='', preferred: str | None=None, usage: str='interactive', modes: list[str] | None=None)` — Every way Hermes can run this chat model, in the owner's order: subscription (while its weekly quota is not
@@ -1228,7 +1559,7 @@ Ordered provider routes and execution metadata for Walter consumers.
 - `log(conn, entry: dict)` — One routed execution attempt (from the Hermes plugin or the media executor).
 - `_kie_media(kie: str)` — Kie's media API (video, image, music tasks) is another service than its Claude chat API: usable when the
 - `_refused(url: str, body: dict, headers: dict)` — Free liveness check of a paid chat endpoint (owner 2026-11-21: « la vérification du modèle et du provider doit
-- `_get_json(url: str, headers: dict)` — 
+- `_get_json(url: str, headers: dict, data: bytes | None=None)` — 
 - `_journal_provider(entry: dict)` — 
 - `recent_failures(window_h: float=24, last: int=3, tail_bytes: int=4000000)` — Providers whose `last` most recent REAL calls (the gateway journal, within window_h) all failed: the free check
 - `probe(conn, only: str | None=None, timeout: int=90)` — Free check per API provider: never a generation, never a billed token (owner 2026-11-21). Account and credit
@@ -1295,6 +1626,9 @@ One-shot answers for the Router's own needs (lot E6, 2026-11-10: no longer throu
 Ordered providers of the selected model, media provider routes, service poste ids and the free-text entry.
 
 - `with_execution(conn, out: dict)` — Add the selected model's ordered providers; availability never authorises another model.
+- `specialised(conn, out: dict)` — The owner's rule for specialised tasks when `out` is one: a text task of its own ranking. {} for a text tier, a
+- `subscription_substitutes(conn, out: dict, level: str, usage: str, modes: list[str], special: bool=False)` — Routes of other models that do a text tier's work at least as well on a subscription with quota left (owner,
+- `_subscription_routes(conn, out: dict, tier: dict, candidates: list[dict], level: str, usage: str, modes: list[str], max_models: int)` — The candidates' unspent subscription routes, in their order, at most `max_models` models.
 - `route(conn, request: str, task: str | None=None, level: str | None=None, context: str | None=None, web_rules: bool=True)` — Free-text request -> intent by the decision model (task, video role, level, unrestricted) -> decision + routes.
 
 ## serve/run.py

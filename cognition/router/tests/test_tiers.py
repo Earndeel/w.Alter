@@ -60,6 +60,17 @@ def test_divergence_from_declared_tier_raises_one_alert_and_adopting_pins_it(con
         pytest.skip("no L1 on the latest run")
     conn.execute("""update models.preferences set pinned_model_id = %s, pinned_variant = 'zz-other'
                     where task = 'general' and role = 'L1'""", (l1["model_id"],))
+    # The other tiers follow the method in this transaction: a live divergence there (L3 under the owner's
+    # subscription rule, 2026-12-05: gemini-4-neon/high vs the declared claude-opus-5-5) is a real proposal, not
+    # this test's subject.
+    conn.execute("""update models.preferences p set pinned_model_id = s.model_id, pinned_variant = s.variant
+                    from models.selection s where s.run_id = %s and s.task = 'general' and s.level = p.role
+                    and p.task = 'general' and p.role in ('L2', 'L3')""", (run,))
+    # Strip live hold/quota/missing reasons on L1 inside this rolled-back transaction so this test isolates
+    # change-gated tier proposals (hold and quota rules have their own dedicated test suites).
+    conn.execute("""update models.selection
+                    set reasons = coalesce(reasons, '{}'::jsonb) - 'hold' - 'quota_rule' - 'declared_missing'
+                    where run_id = %s and task = 'general' and level = 'L1'""", (run,))
     conn.execute("delete from models.alerts where kind = 'tier'")
     assert alerts.tiers(conn, run, {"new": {}, "nerf": {}, "price_drop": {}}) == []  # nothing changed: silent
     conn.execute("delete from models.alerts where kind = 'tier'")
@@ -119,6 +130,9 @@ def test_a_rebase_puts_each_diverging_tier_to_the_owner(conn):
     run = choose.latest_run(conn)
     conn.execute("""update models.preferences set pinned_model_id = 'gpt-6-luna', pinned_variant = 'zz-none'
                     where task = 'general' and role in ('L1', 'L2', 'L3')""")
+    conn.execute("""update models.selection
+                    set reasons = coalesce(reasons, '{}'::jsonb) - 'hold' - 'quota_rule' - 'declared_missing'
+                    where run_id = %s and task = 'general' and level in ('L1', 'L2', 'L3')""", (run,))
     conn.execute("delete from models.alerts where kind = 'tier'")
     rebased = {"new": {}, "nerf": {}, "price_drop": {},
                "rebased": {"aa_intelligence:intelligence": {"before": None, "after": "5.0"}}}

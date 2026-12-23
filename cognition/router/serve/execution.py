@@ -10,7 +10,7 @@ import os
 import re
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -19,14 +19,18 @@ from walter_router import instance
 from walter_router.analysis import select as sel
 
 # walter-router provider -> Hermes provider (config.yaml / built-in). Kie has one Hermes provider per protocol:
-# `kie` = Anthropic endpoint (/claude, Claude models), `kie-codex` = Responses endpoint (/codex/v1, GPT models).
+# `kie` = Anthropic endpoint (/claude, Claude models), `kie-codex` = Responses endpoint (/codex/v1, GPT models),
+# `kie-gemini` = OpenAI chat completions endpoint (/<model>-openai/v1, Gemini models; 2026-12-04, Monsieur: Neon).
 HERMES_PROVIDERS = {"codex": "openai-codex", "openrouter": "openrouter", "kie": "kie", "arnict": "arnict"}
-NATIVE_ONLY = {"venice", "antigravity"}   # providers walter-llm runs itself (2026-10-30), with no Hermes provider
+NATIVE_ONLY = {"nanogpt", "venice", "antigravity"}   # providers walter-llm runs itself, with no Hermes provider
 # Fallback when the probe has not yet listed them (GET https://api.kie.ai/codex/v1/models, free, 2026-11-22); the live
 # list is the one the kie-codex probe last saved (`kie_codex_models`).
 KIE_CODEX_MODELS = {"gpt-6-2-sol", "gpt-6-2-astra", "gpt-6-1-sol", "gpt-6-1-terra", "gpt-6-astra", "gpt-6-sol",
                     "gpt-5-6-sol", "gpt-5-6-terra", "gpt-5-6-luna", "gpt-5-5", "gpt-5-4"}
 KIE_CODEX_STATE = "kie-codex-models.json"
+# Gemini models whose Kie chat endpoint answered a live call (2026-12-04, text, reasoning levels, json_schema, stream on
+# Neon). gemini-4-argon answered {"code": 500} on every try that day: add it back once a call through it succeeds.
+KIE_GEMINI_MODELS = {"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"}
 
 
 def kie_codex_models() -> set[str]:
@@ -58,6 +62,8 @@ def _runnable(offer: dict) -> tuple[str, str, str] | None:
             return "kie", offer["model_id"], "kie"
         if offer["model_id"] in kie_codex_models():
             return "kie-codex", offer["model_id"], "kie-codex"
+        if offer["model_id"] in KIE_GEMINI_MODELS:   # OpenAI-compatible /<model>-openai/v1 endpoint (2026-12-04)
+            return "kie-gemini", offer["model_id"], "kie-gemini"
         return None
     hp = (offer.get("pricing") or {}).get("hermes_provider") or HERMES_PROVIDERS.get(offer["provider"])
     return (hp, offer["offer_key"], offer["provider"]) if hp else None
@@ -65,9 +71,36 @@ def _runnable(offer: dict) -> tuple[str, str, str] | None:
 
 # the owner's fallback order (2026-10-02): subscription (Codex) first, then Kie if available and not dearer than
 # OpenRouter by more than KIE_MAX_PREMIUM, then OpenRouter as the last resort. Arnict (unrestricted) ranks with Kie.
-PROVIDER_RANK = {"kie": 1, "kie-codex": 1, "arnict": 1, "openrouter": 3}
+PROVIDER_RANK = {"kie": 1, "kie-codex": 1, "kie-gemini": 1, "arnict": 1, "openrouter": 3}
 KIE_MAX_PREMIUM = 1.25
 UNRELIABLE_MIN_RUNS, UNRELIABLE_FAIL_RATE, RELIABILITY_DAYS = 3, 0.5, 14
+
+
+def reliability_batch(conn, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], dict]:
+    """Batched recent execution reliability across (provider, model) pairs (1 SQL query instead of N+1)."""
+    if not pairs:
+        return {}
+    uniq = list(dict.fromkeys(pairs))
+    provs = [p for p, _ in uniq]
+    mods = [m for _, m in uniq]
+    rows = conn.execute(
+        """select req.provider, req.model, count(x.ok) as n, count(x.ok) filter (where not x.ok) as failed
+           from unnest(%s::text[], %s::text[]) as req(provider, model)
+           left join lateral (
+               select ok from models.exec_log e
+               where e.provider = req.provider and e.model = req.model and e.skipped is null
+                 and e.at > now() - make_interval(days => %s)
+               order by e.at desc limit 10
+           ) x on true
+           group by req.provider, req.model""",
+        (provs, mods, RELIABILITY_DAYS),
+    ).fetchall()
+    out: dict[tuple[str, str], dict] = {}
+    for r in rows:
+        n, failed = r["n"], r["failed"]
+        unreliable = n >= UNRELIABLE_MIN_RUNS and failed / n >= UNRELIABLE_FAIL_RATE
+        out[(r["provider"], r["model"])] = {"runs": n, "failed": failed, "unreliable": unreliable}
+    return out
 
 
 def reliability(conn, provider: str, model: str) -> dict:
@@ -101,16 +134,18 @@ def subscription_exhausted(execution: list[dict]) -> bool:
 
 
 def subscription_accounts(conn) -> dict[str, list[dict]]:
-    """route provider -> its subscriptions in declaration order, each with its own quota and cost price. Several
-    accounts may serve one provider (two Claude accounts, 2026-11-07): each becomes its own route. An account with no
-    cost row yet (just declared) still gets a route, with its live meters."""
-    from walter_router.plan import subscriptions
+    """route provider -> its subscriptions, the one to use first ahead (account_order, else declaration order), each
+    with its own quota and cost price. Several accounts may serve one provider (two Claude accounts, 2026-11-07): each
+    becomes its own route. An account with no cost row yet (just declared) still gets a route, with its live meters."""
+    from walter_router.plan import promotions, subscriptions
+    temporary = promotions.load()
     by_sub = {r["sub_id"]: dict(r) for r in conn.execute("select * from models.latest_subscription_costs")}
-    meters = {r["sub_id"]: float(r["used_percent"]) for r in conn.execute(
-        """select sub_id, used_percent from models.latest_subscription_usage
+    weekly = {r["sub_id"]: r for r in conn.execute(
+        """select sub_id, used_percent, resets_at from models.latest_subscription_usage
            where window_name = 'weekly' and source <> 'calibration'""")}
-    sessions = {r["sub_id"]: float(r["used_percent"]) for r in conn.execute(
-        "select sub_id, used_percent from models.latest_subscription_usage where window_name = 'session'")}
+    meters = {k: float(r["used_percent"]) for k, r in weekly.items()}
+    sessions = {r["sub_id"]: r for r in conn.execute(
+        "select sub_id, used_percent, resets_at from models.latest_subscription_usage where window_name = 'session'")}
     out: dict[str, list[dict]] = {}
     for sub in subscriptions.load():
         if not sub.get("route_provider") or sub.get("retired"):
@@ -118,11 +153,52 @@ def subscription_accounts(conn) -> dict[str, list[dict]]:
         cost = by_sub.get(sub["id"])
         if cost is None and sub["id"] not in meters:
             continue
+        srow = sessions.get(sub["id"]) or {}
         out.setdefault(sub["route_provider"], []).append({
             **(cost or {}), "sub_id": sub["id"], "plan": sub.get("plan"),
             "used_percent": meters.get(sub["id"], (cost or {}).get("used_percent")),
-            "session_used_percent": sessions.get(sub["id"])})
-    return out
+            "weekly_resets_at": (weekly.get(sub["id"]) or {}).get("resets_at"),
+            "session_used_percent": float(srow["used_percent"]) if srow.get("used_percent") is not None else None,
+            "session_resets_at": srow.get("resets_at"),
+            "raised": promotions.factor(sub["id"], offers=temporary)})   # a vendor's temporary limits
+    return {p: account_order(subs) for p, subs in out.items()}
+
+
+# Several accounts of one subscription (16/12/2026, Monsieur: « que ça passe par le compte qui doit être le plus
+# consommé »): the account whose week would otherwise go unused leads — the most remaining weekly % per hour left
+# before its reset (a quota is lost at the reset, not carried over). The declared order is kept unless the other
+# account's need is clearly higher (ACCOUNT_SWITCH_GAIN), so a conversation does not flip between accounts and lose
+# its prompt cache at every meter reading. Reservations (who may use which account) stay the gateway's.
+ACCOUNT_SWITCH_GAIN = 1.25
+
+
+def unused_pace(c: dict, now: datetime | None = None) -> float | None:
+    """Weekly % still to use per hour before the reset; None without a live meter and reset time, 0 once spent.
+    Accounts whose 5h session window is already hot (>= 80%) are smoothly dampened so cooler accounts lead first."""
+    used, resets = c.get("used_percent"), c.get("weekly_resets_at")
+    if used is None or resets is None:
+        return None
+    ses = float(c.get("session_used_percent") or 0)
+    if float(used) >= QUOTA_SWITCH or ses >= 100:
+        return 0.0
+    hours = max((resets - (now or datetime.now(timezone.utc))).total_seconds() / 3600, 1.0)
+    base = (QUOTA_SWITCH - float(used)) / hours
+    if ses >= 80.0:
+        base *= max(0.05, (100.0 - ses) / 20.0)
+    return base
+
+
+def account_order(subs: list[dict], now: datetime | None = None) -> list[dict]:
+    """subs in declaration order; the account that most needs using goes first (see ACCOUNT_SWITCH_GAIN)."""
+    if len(subs) < 2:
+        return subs
+    paces = [unused_pace(c, now) for c in subs]
+    if paces[0] is None or any(p is None for p in paces):
+        return subs
+    lead = max(range(len(subs)), key=lambda i: paces[i])
+    if lead == 0 or paces[lead] < paces[0] * ACCOUNT_SWITCH_GAIN and paces[0] > 0:
+        return subs
+    return [subs[lead], *subs[:lead], *subs[lead + 1:]]
 
 
 def subscription_costs(conn) -> dict[str, dict]:
@@ -148,30 +224,34 @@ def routes(conn, model_id: str, variant: str = "", preferred: str | None = None,
     subscription's cost price per token, Kie's price, the chosen OpenRouter host's price."""
     snaps = sel.latest_snapshots(conn)
     status = {r["provider"]: r for r in conn.execute("select * from models.provider_status")}
+    model_offers = sel.load_offers(conn, snaps).get(model_id, [])
     out = []
-    need = set(modes or [])   # inputs the task needs besides text (video): only offers that declare them
-    for o in sel.load_offers(conn, snaps).get(model_id, []):
+    need = set(modes or [])   # inputs the task needs besides text (video/image): only offers that declare them
+    runnable_rows = []
+    for o in model_offers:
         if need and not need <= set(o.get("modes") or []):
             continue
         run = _runnable(o)
         if not run:
             continue
-        hp, model, key = run
+        runnable_rows.append((o, *run))
+    rels = reliability_batch(conn, [(hp or key, model) for _, hp, model, key in runnable_rows])
+    for o, hp, model, key in runnable_rows:
         st = status.get(key)
-        rel = reliability(conn, hp or key, model)
+        rel = rels.get((hp or key, model), {"runs": 0, "failed": 0, "unreliable": False})
         out.append({"provider": o["provider"], "hermes_provider": hp, "model": model,
                     "reasoning": REASONING.get(variant), "access": o["access"],
                     "blended_1m": sel.blended(o), "probe_ok": None if st is None else st["ok"],
                     "unreliable": rel["unreliable"], "recent_runs": rel["runs"], "recent_failures": rel["failed"]})
 
-    list_in = next((o.get("price_in_1m") for o in sel.load_offers(conn, snaps).get(model_id, [])
+    list_in = next((o.get("price_in_1m") for o in model_offers
                     if o["provider"] == "openrouter" and o["interface"] == "chat" and o.get("price_in_1m") is not None), None)
-    list_out = next((o.get("price_out_1m") for o in sel.load_offers(conn, snaps).get(model_id, [])
+    list_out = next((o.get("price_out_1m") for o in model_offers
                      if o["provider"] == "openrouter" and o["interface"] == "chat" and o.get("price_out_1m") is not None), None)
     hosts = None
     accounts = subscription_accounts(conn)
     expanded = []
-    for r in out:   # one route per account of a subscription provider, in declaration order (keeps its prompt cache)
+    for r in out:   # one route per account of a subscription provider, the one to use first ahead (account_order)
         subs = accounts.get(r["provider"]) if r["access"] == "subscription" else None
         if subs and len(subs) > 1:
             expanded += [{**r, "account": c["sub_id"], "_sub": c} for c in subs]
@@ -187,6 +267,10 @@ def routes(conn, model_id: str, variant: str = "", preferred: str | None = None,
             ratio = per_model.get("ratio") or c.get("ratio_pace") or c.get("ratio_full")
             r["subscription"] = {"plan": c.get("plan"), "quota_used_percent": c.get("used_percent"),
                                  "session_used_percent": c.get("session_used_percent"),
+                                 **({"raised": c["raised"]} if (c.get("raised") or 1) > 1 else {}),
+                                 "resets_at": c["weekly_resets_at"].isoformat() if isinstance(c.get("weekly_resets_at"), datetime) else c.get("weekly_resets_at"),
+                                 "session_resets_at": c["session_resets_at"].isoformat() if isinstance(c.get("session_resets_at"), datetime) else c.get("session_resets_at"),
+                                 "capacity_usd_month": float(c["api_value_month_full"]) if c.get("api_value_month_full") else None,
                                  "cost_ratio": round(ratio, 4) if ratio else None,
                                  "cost_source": "modeldial" if per_model.get("ratio") else
                                  ("pace" if c.get("ratio_pace") else "plan")}
@@ -234,13 +318,14 @@ def _uuid(value) -> str | None:
 def log(conn, entry: dict) -> int:
     """One routed execution attempt (from the Hermes plugin or the media executor)."""
     keys = ("task", "role", "model_id", "provider", "model", "ok", "skipped", "seconds", "cost_usd", "fallback_for", "kind",
-            "run_id", "task_id", "usage", "cost_status", "account")
+            "run_id", "task_id", "usage", "cost_status", "account", "reasoning", "root_run_id")
     row = {k: entry.get(k) for k in keys}
     row["ok"] = bool(row["ok"])
     row["kind"] = row["kind"] or "text"
     # Walter Run Plane: the caller's run and sub-agent task travel as WALTER_RUN_ID / WALTER_TASK_ID.
     row["run_id"] = _uuid(entry["run_id"] if "run_id" in entry else os.environ.get("WALTER_RUN_ID"))
     row["task_id"] = _uuid(entry["task_id"] if "task_id" in entry else os.environ.get("WALTER_TASK_ID"))
+    row["root_run_id"] = _uuid(entry.get("root_run_id")) or row["run_id"]
     row["usage"] = json.dumps(row["usage"]) if isinstance(row["usage"], dict) else None
     row["cost_status"] = row["cost_status"] if row["cost_status"] in {"unknown", "reported", "estimated", "legacy"} else \
         ("legacy" if row["cost_usd"] is not None else "unknown")
@@ -296,15 +381,15 @@ def _refused(url: str, body: dict, headers: dict) -> tuple[bool, str]:
         return False, f"{type(exc).__name__}: {exc}"[:200]
 
 
-def _get_json(url: str, headers: dict) -> dict:
-    with urlopen(Request(url, headers={"User-Agent": UA, **headers}), timeout=_TIMEOUT) as resp:  # noqa: S310
+def _get_json(url: str, headers: dict, data: bytes | None = None) -> dict:
+    with urlopen(Request(url, data=data, headers={"User-Agent": UA, **headers}), timeout=_TIMEOUT) as resp:  # noqa: S310
         return json.loads(resp.read())
 
 
 def _journal_provider(entry: dict) -> str | None:
     p, m = entry.get("provider"), str(entry.get("model") or "")
     if p == "kie":
-        return "kie-codex" if m.startswith("gpt-") else "kie"
+        return "kie-codex" if m.startswith("gpt-") else "kie-gemini" if m.startswith("gemini-") else "kie"
     return p
 
 
@@ -370,28 +455,24 @@ def probe(conn, only: str | None = None, timeout: int = 90) -> dict:
             return False, f"crédit épuisé : {left:.2f} $ restant"
         return True, f"HTTP 200, crédit {left:.2f} $"
 
-    def venice() -> tuple[bool, str]:
+    def nanogpt() -> tuple[bool, str]:
         try:
-            d = _get_json("https://api.venice.ai/api/v1/api_keys/rate_limits",
-                          {"Authorization": f'Bearer {key("VENICE_API_KEY")}'})["data"]
+            d = _get_json("https://api.nano-gpt.com/api/check-balance",
+                          {"x-api-key": key("NANOGPT_API_KEY") or ""}, data=b"")
         except HTTPError as exc:
             return False, f"HTTP {exc.code}: {exc.read(200).decode('utf-8', 'replace')}"
         except Exception as exc:  # noqa: BLE001
             return False, f"{type(exc).__name__}: {exc}"[:200]
-        usd = (d.get("balances") or {}).get("USD")
-        if not d.get("accessPermitted") or (usd is not None and usd <= 0):
-            return False, f"crédit épuisé : {usd} $ (accès {'ouvert' if d.get('accessPermitted') else 'fermé'})"
-        return True, f"HTTP 200, crédit {usd} $"
-
-    def arnict() -> tuple[bool, str]:
+        raw = d.get("usd_spendable_balance")
+        if raw is None:
+            raw = d.get("usd_balance")
         try:
-            n = len(_get_json("https://api.arnict.com/v1/models", {"Authorization": f'Bearer {key("ARNICT_API_KEY")}'})
-                    .get("data") or [])
-        except HTTPError as exc:
-            return False, f"HTTP {exc.code}: {exc.read(200).decode('utf-8', 'replace')}"
-        except Exception as exc:  # noqa: BLE001
-            return False, f"{type(exc).__name__}: {exc}"[:200]
-        return (n > 0), f"HTTP 200, {n} modèles listés"
+            usd = float(raw)
+        except (TypeError, ValueError):
+            return False, f"réponse inattendue : {str(d)[:120]}"
+        if usd <= MIN_CREDIT_USD:
+            return False, f"crédit épuisé : {usd:.2f} $ restant"
+        return True, f"HTTP 200, crédit {usd:.2f} $"
 
     def kie_codex() -> tuple[bool, str]:
         """Its model list (free) proves endpoint and key, and keeps the routable GPT models current."""
@@ -417,8 +498,7 @@ def probe(conn, only: str | None = None, timeout: int = 90) -> dict:
         "kie-media": lambda: _kie_media(kie),
         "kie-codex": kie_codex,
         "openrouter": openrouter,
-        "venice": venice,
-        "arnict": arnict,
+        "nanogpt": nanogpt,
     }
     out = {}
     failing = recent_failures()

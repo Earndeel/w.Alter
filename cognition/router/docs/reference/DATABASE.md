@@ -91,6 +91,44 @@ indexes :
 CREATE UNIQUE INDEX aliases_pkey ON models.aliases USING btree (namespace, external_key)
 ```
 
+## models.bench_runs (table)
+
+Our private benchmark (benchmark/): one row per question asked to a model x reasoning level. answered = the provider replied (a refusal by the test reserve or an outage is false and never counts as a wrong answer); passed = the program's verdict; item_hash changes when a question changes, so results are only compared on identical questions. No question or answer text here.
+
+| Colonne | Type SQL | Nullable | Défaut SQL | Signification |
+|---|---|---|---|---|
+| `run_id` | bigint | False | — | Answer id. |
+| `at` | timestamp with time zone | False | now() | When the answer was recorded. |
+| `batch` | text | False | — | One launch of the benchmark (UTC start time). |
+| `suite` | text | False | — | sentinel (five questions) or selection (all). |
+| `item_id` | text | False | — | Question id in the instance's private file. |
+| `item_hash` | text | False | — | Fingerprint of the question, its answer and its judge. |
+| `family` | text | False | — | Kind of work: raisonnement, code, agent, memoire, consignes. |
+| `provider` | text | False | — | Route provider that served the call. |
+| `model_id` | text | False | — | Model asked. |
+| `reasoning` | text | False | ''::text | Reasoning level asked. |
+| `answered` | boolean | False | — | False when nothing was judged (outage, test reserve). |
+| `passed` | boolean | True | — | Verdict of the program; null when not answered. |
+| `detail` | text | False | ''::text | Why it missed or was not answered; never the answer. |
+| `steps` | integer | False | 1 | Model calls used by the question. |
+| `seconds` | numeric | True | — | Wall time, transport start-up included. |
+| `input_tokens` | bigint | True | — | Input tokens over all steps. |
+| `cached_tokens` | bigint | True | — | Input tokens read from a cache. |
+| `output_tokens` | bigint | True | — | Output tokens, reasoning included. |
+
+constraints :
+
+```sql
+PRIMARY KEY (run_id)
+```
+
+indexes :
+
+```sql
+CREATE INDEX bench_runs_model ON models.bench_runs USING btree (model_id, reasoning, provider, at DESC)
+CREATE UNIQUE INDEX bench_runs_pkey ON models.bench_runs USING btree (run_id)
+```
+
 ## models.benchmarks (table)
 
 Measured quality per snapshot: benchmark family, task (sub-board), model_id, variant (reasoning level), score (always higher = better), cost (board-published, e.g. AA $ per task), extra (votes, CI, raw measures)
@@ -482,6 +520,8 @@ Every routed execution attempt (walter_run, generate, walter-llm): provider, mod
 | `usage` | jsonb | True | — | Measured token counts for this execution attempt (in/out/cached); NULL means unavailable, never zero by inference. |
 | `cost_status` | text | False | 'unknown'::text | Cost provenance: unknown when unavailable; reported from provider usage; estimated by transport; legacy for historical values with no provenance. |
 | `account` | text | True | — | Subscription (config subscriptions.json id, e.g. anthropic-pro-2) whose account served this attempt when its provider has several accounts; null otherwise. |
+| `reasoning` | text | True | — | Reasoning level sent to the provider (low, medium, high…); null when none was sent, and for calls before 2026-12-22 (never guessed). |
+| `root_run_id` | uuid | True | — | Run of the whole work this call serves: the owner's turn, sub-agents included (the call's own run when it has no parent work). |
 
 constraints :
 
@@ -495,6 +535,7 @@ indexes :
 ```sql
 CREATE UNIQUE INDEX exec_log_pkey ON models.exec_log USING btree (exec_id)
 CREATE INDEX exec_log_recent ON models.exec_log USING btree (provider, model_id, at DESC)
+CREATE INDEX exec_log_root_run ON models.exec_log USING btree (root_run_id, at) WHERE (root_run_id IS NOT NULL)
 CREATE INDEX exec_log_run ON models.exec_log USING btree (run_id) WHERE (run_id IS NOT NULL)
 ```
 
@@ -994,6 +1035,37 @@ indexes :
 CREATE UNIQUE INDEX provider_status_pkey ON models.provider_status USING btree (provider)
 ```
 
+## models.quota_runs (table)
+
+Controlled quota measurements: weekly meter points moved by calls we made on purpose, and their API list value without cache reads (background use already deducted). Wins over the passive measurement of plan/measure.py.
+
+| Colonne | Type SQL | Nullable | Défaut SQL | Signification |
+|---|---|---|---|---|
+| `run_id` | bigint | False | — | Measurement id. |
+| `measured_at` | timestamp with time zone | False | now() | End of the measurement. |
+| `provider` | text | False | — | Route provider of the subscription measured. |
+| `model_id` | text | False | — | Model called. |
+| `reasoning` | text | False | ''::text | Reasoning level of the calls. |
+| `points` | numeric | False | — | Weekly meter points moved by these calls, background use deducted. |
+| `api_value_usd` | numeric | False | — | API list value of the same calls, without cache reads. |
+| `note` | text | False | ''::text | How it was measured. |
+
+constraints :
+
+```sql
+CHECK ((api_value_usd > (0)::numeric))
+PRIMARY KEY (run_id)
+CHECK ((points > (0)::numeric))
+UNIQUE (provider, model_id, reasoning, measured_at)
+```
+
+indexes :
+
+```sql
+CREATE UNIQUE INDEX quota_runs_pkey ON models.quota_runs USING btree (run_id)
+CREATE UNIQUE INDEX quota_runs_provider_model_id_reasoning_measured_at_key ON models.quota_runs USING btree (provider, model_id, reasoning, measured_at)
+```
+
 ## models.runs (table)
 
 One row per refresh: status and summary (sources, changes, alerts, notifications)
@@ -1351,5 +1423,41 @@ WITH latest AS (
    FROM latest l
      LEFT JOIN vendor v USING (gateway_model)
   WHERE l.price_in_1m IS NOT NULL AND COALESCE(l.uptime_1d, 100::double precision) >= 95::double precision AND (COALESCE(l.quantization, 'unknown'::text) !~ '(fp4|int4|fp6|int6)'::text OR l.quantization = v.native);
+```
+
+## models.work_results (table)
+
+One row per work of Walter Engine (an owner's turn and what continued it), written by plan/work.py from the bus event turn.ended; its calls are in exec_log under the same root_run_id. Counts only, no text.
+
+| Colonne | Type SQL | Nullable | Défaut SQL | Signification |
+|---|---|---|---|---|
+| `root_run_id` | uuid | False | — | Run of the work. |
+| `last_event_id` | bigint | False | — | Last bus event counted: an event read twice changes nothing. |
+| `ended_at` | timestamp with time zone | False | — | End of its last turn. |
+| `channel` | text | True | — | owner, machine, test…: tests never enter the usage table. |
+| `level_first` | text | True | — | Tier it started at (L1, L2, L3); null when the owner chose a model. |
+| `level_last` | text | True | — | Tier it ended at. |
+| `chosen` | boolean | False | false | True when the owner chose the model himself. |
+| `raises` | integer | False | 0 | Tier rises during the work. |
+| `subagents` | integer | False | 0 | Sub-agents it started. |
+| `steps` | integer | False | 0 | Model steps of the main agent. |
+| `tool_calls` | integer | False | 0 | Tool calls of the main agent. |
+| `tool_errors` | integer | False | 0 | Tool calls that failed. |
+| `outcome` | text | False | — | ok, failed or cancelled, as the engine ended its last turn. |
+| `why` | text | True | — | Kind of the failure (http, transport: no model answered; budget…). |
+| `redone` | boolean | False | false | The owner asked the answer again. |
+| `corrected` | boolean | False | false | His next message corrected it (act « correct » of Walter Context). |
+
+constraints :
+
+```sql
+PRIMARY KEY (root_run_id)
+```
+
+indexes :
+
+```sql
+CREATE INDEX work_results_ended ON models.work_results USING btree (ended_at DESC)
+CREATE UNIQUE INDEX work_results_pkey ON models.work_results USING btree (root_run_id)
 ```
 

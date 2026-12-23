@@ -35,6 +35,12 @@ Plusieurs comptes Claude peuvent servir la même route `claude-pro` (deuxième c
 
 Ajouter un compte : connexion PKCE officielle (lien `claude.ai/oauth/authorize`, client public de la CLI, portées `user:profile user:inference`, fenêtre de navigation privée pour ne pas reprendre le compte déjà connecté) → `@instance/state/router/claude-N/session.json` (0600), fiche `accounts/claude-subscription-N.toml`, entrée `accounts` de la passerelle, puis `declared.upsert` + `declared.bind_claude_meter` (écrivain unique des abonnements). Vérifier que le profil est un autre compte que les précédents.
 
+Se reconnecter (jeton de renouvellement refusé, « new owner login needed », ou nouveau compte) : `llm/claude_login.py
+prepare claude-N` donne le lien de connexion officiel à ouvrir en navigation privée avec le bon compte ; Monsieur
+renvoie le code affiché (`code#state`), puis `llm/claude_login.py exchange claude-N --replace` (code sur l'entrée
+standard) écrit la session (0600), garde l'ancienne à côté (`session.json.replaced-…`), vérifie l'offre et que le
+compte diffère des autres comptes Claude de l'instance. Aucun jeton n'est affiché (2026-12-10).
+
 ## Catalogue, quotas et usage
 
 `walter-router research --source claude_pro` lit le catalogue du compte et n'insère comme offres que les modèles qualifiés. Le cycle prix de 48 h inclut cette source. Les listes et dates de qualification appartiennent à l'instance, pas au code partagé.

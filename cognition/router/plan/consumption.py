@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from walter_router.plan import subscriptions
+from walter_router.plan import promotions, subscriptions
 
 MONTH_WEEKS = subscriptions.MONTH_WEEKS
 
@@ -32,7 +32,8 @@ SAME_WINDOW_S = 12 * 3600   # vendors report the reset time with up to an hour o
 
 
 def _windows(conn, sub_id: str, weeks: int) -> list[dict]:
-    """Weekly windows of one plan, newest first: the highest % read in each. Readings whose reset times lie within
+    """Weekly windows of one plan, newest first: the highest % read in each, the latest one (`now_percent`) and what
+    was taken in all (`spent_percent`, more than the highest once a vendor reset was pressed inside the window). Readings whose reset times lie within
     SAME_WINDOW_S of each other belong to one window (the reported reset drifts from one reading to the next)."""
     rows = conn.execute(
         """select resets_at, used_percent, read_at from models.subscription_usage
@@ -43,16 +44,24 @@ def _windows(conn, sub_id: str, weeks: int) -> list[dict]:
         w = out[-1] if out and (r["resets_at"] - out[-1]["_last"]).total_seconds() < SAME_WINDOW_S else None
         if w is None:
             out.append({"resets_at": r["resets_at"], "used_percent": r["used_percent"], "read_at": r["read_at"],
-                        "_last": r["resets_at"]})
+                        "_last": r["resets_at"], "_read": [r]})
             continue
         w["_last"] = r["resets_at"]
+        w["_read"].append(r)
         if r["read_at"] >= w["read_at"]:     # the latest reading names the window's reset
             w.update(resets_at=r["resets_at"], read_at=r["read_at"])
         w["used_percent"] = max(w["used_percent"], r["used_percent"])
+    for w in out:
+        before = peak = last = 0.0
+        for v in (float(r["used_percent"]) for r in sorted(w.pop("_read"), key=lambda r: r["read_at"])):
+            if last - v >= promotions.WORTH:     # pressed: what was used until then stays taken
+                before, peak = before + peak, 0.0
+            peak, last = max(peak, v), v
+        w.update(now_percent=last, spent_percent=before + peak)
     return out[::-1][:weeks + 1]
 
 
-def weekly(conn, weeks: int = 4) -> list[dict]:
+def weekly(conn, weeks: int = 4, *, observed: bool = True) -> list[dict]:
     costs = {r["sub_id"]: (r["detail"] or {}).get("models") or {}
              for r in conn.execute("select sub_id, detail from models.latest_subscription_costs")}
     tier_models = _tier_models()
@@ -75,22 +84,32 @@ def weekly(conn, weeks: int = 4) -> list[dict]:
                "reference_model": ref, "week_api_value_usd": week_value and round(week_value, 2),
                "week_tokens": week_tokens and round(week_tokens), "measured": False, "current": None, "past": []}
         for i, w in enumerate(_windows(conn, sub["id"], weeks)):
-            pct = float(w["used_percent"])
-            value = week_value and week_value * pct / 100
+            current = i == 0 and w["resets_at"] > now
+            pct = w["now_percent"] if current else float(w["used_percent"])
+            spent = w["spent_percent"]
+            value = week_value and week_value * spent / 100
             item = {"resets_at": w["resets_at"].isoformat(), "used_percent": round(pct, 1),
                     "api_value_usd": value and round(value, 2),
-                    "tokens": week_tokens and round(week_tokens * pct / 100),
+                    "tokens": week_tokens and round(week_tokens * spent / 100),
                     "multiple": round(value / row["price_usd_week"], 1) if value and row["price_usd_week"] else None}
-            if i == 0 and w["resets_at"] > now:
+            if current:
                 left = max(0.0, 100 - pct)
                 item.update(left_percent=round(left, 1), read_at=w["read_at"].isoformat(),
                             days_to_reset=round((w["resets_at"] - now).total_seconds() / 86400, 1),
                             tokens_left=week_tokens and round(week_tokens * left / 100),
                             api_value_left_usd=week_value and round(week_value * left / 100, 2))
+                if observed and (sub.get("meter") or {}).get("source") == "codex_usage_api":
+                    try:
+                        _, item["observed_usage"] = subscriptions.codex_activity(
+                            w["resets_at"] - subscriptions.WEEK, w["read_at"])
+                    except OSError:
+                        item["observed_usage"] = None
                 row["current"] = item
             else:
                 row["past"].append(item)
         row["past"] = row["past"][:weeks]
+        spare = promotions.resets(conn, sub["id"], now)
+        row["resets"] = spare and {**spare, "until": spare["until"] and spare["until"].isoformat()}
         row["measured"] = bool(row["current"] or row["past"])
         out.append(row)
     return out

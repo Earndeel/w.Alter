@@ -269,6 +269,33 @@ def unranked(conn) -> list[str]:
     return created
 
 
+def included_models(conn) -> dict:
+    """Models the owner's subscriptions already contain, close enough to be useful and never tried here (owner,
+    2026-12-22: « je suis pas censé avoir à te le dire » — Gemini Helium). One information message per model, once;
+    nothing is called and no route changes: the test and the switch stay separate steps."""
+    from walter_router.analysis import included, route_plan, yield_pareto
+    from walter_router.benchmark import run as bench
+    floor = min(v["fallback"] for v in route_plan.rules()["levels"].values())
+    try:
+        scores = bench.scores(conn)
+    except FileNotFoundError:   # an instance without its own questions: nothing judged yet
+        scores = {}
+    found: dict[tuple, list[dict]] = {}
+    for p in included.to_test(yield_pareto.points(conn), scores, floor, route_plan.BENCH_MIN):
+        found.setdefault((p["provider"], p["model_id"]), []).append(p)
+    created = []
+    for (provider, model), rows in found.items():
+        best = rows[0]
+        ev = {"action": "none", "title_fr": f"{model} est inclus dans un abonnement et n'a jamais été essayé",
+              "why_fr": f"Déjà payé ({provider}). Réglage {best['variant']} : {best['score']:.0f} d'intelligence, environ "
+                        f"{best['per_dollar']:.0f} tâches par dollar (quota estimé).",
+              "consequences_fr": "À passer au benchmark du Router avant tout usage ; rien n'a changé.",
+              "levels": [{k: r[k] for k in ("variant", "score", "per_dollar", "basis", "status")} for r in rows]}
+        if record(conn, "advice", "general", f"included:{provider}/{model}", ev, "open"):
+            created.append(f"{model}@{provider}")
+    return {"to_test": sorted("@".join(reversed(k)) for k in found), "new": created}
+
+
 def stale_sources(conn) -> list[str]:
     created = []
     for r in conn.execute("""select kind, max(fetched_at) as at, now() - max(fetched_at) as age
@@ -283,11 +310,10 @@ def stale_sources(conn) -> list[str]:
     return created
 
 
-def boards_down(conn) -> list[str]:
-    """2026-10-14: tell them when a leaderboard used by a task can no longer be read — the whole source
-    stale for more than its limit, or one board empty in the latest snapshot while an earlier snapshot had rows
-    (Arena image-edit, 2026-10-10: the task silently lost its model). One alert per outage; closed on recovery."""
-    created = []
+def board_states(conn) -> list[dict]:
+    """Every weighted leaderboard and whether it can be read: {subject, tasks, source, last_ok, last_read, stale,
+    empty_now}. Read-only: shared by the owner's alert below and the guardian's `board_empty` incident (2026-12-01)."""
+    out = []
     age = {r["kind"]: r for r in conn.execute("""select kind, max(fetched_at) as at, now() - max(fetched_at) as age
                                                  from models.snapshots group by kind""")}
     for b in conn.execute("""select benchmark, bench_task, array_agg(task order by task) as tasks
@@ -295,15 +321,28 @@ def boards_down(conn) -> list[str]:
         kind = sel.BENCH_KIND.get(b["benchmark"])
         if kind not in age:
             continue
-        subject = f'{b["benchmark"]}:{b["bench_task"]}'
         stale = age[kind]["age"].total_seconds() > STALE_HOURS.get(kind, 60) * 3600
         last_ok = conn.execute("""select max(s.fetched_at) as at from models.snapshots s where s.kind = %s and exists
                                   (select 1 from models.benchmarks x where x.snapshot_id = s.snapshot_id
                                    and x.benchmark = %s and x.task = %s)""", (kind, b["benchmark"], b["bench_task"])).fetchone()["at"]
-        empty_now = last_ok is not None and last_ok < age[kind]["at"]
-        if stale or empty_now:
-            ev = {"board": subject, "tasks": b["tasks"], "last_ok": last_ok, "source": kind,
-                  "reason": "source inaccessible" if stale else "classement vide dans la dernière lecture"}
+        out.append({"subject": f'{b["benchmark"]}:{b["bench_task"]}', "tasks": b["tasks"], "source": kind,
+                    "last_ok": last_ok, "last_read": age[kind]["at"], "stale": stale,
+                    "empty_now": last_ok is not None and last_ok < age[kind]["at"]})
+    return out
+
+
+def boards_down(conn) -> list[str]:
+    """2026-10-14: record when a leaderboard used by a task can no longer be read — the whole source
+    stale for more than its limit, or one board empty in the latest snapshot while an earlier snapshot had rows
+    (Arena image-edit, 2026-10-10: the task silently lost its model). One alert per outage; closed on recovery.
+    Since 2026-12-01 the alert is no longer sent on Telegram: the guardian repairs it (`board_empty` incident) and
+    writes only when it is fixed or needs the owner; the alert stays the red notice of the Portal bell and the page."""
+    created = []
+    for b in board_states(conn):
+        subject = b["subject"]
+        if b["stale"] or b["empty_now"]:
+            ev = {"board": subject, "tasks": b["tasks"], "last_ok": b["last_ok"], "source": b["source"],
+                  "reason": "source inaccessible" if b["stale"] else "classement vide dans la dernière lecture"}
             if record(conn, "board_down", "", subject, ev, "open"):
                 created.append(subject)
         else:
@@ -447,11 +486,33 @@ def pending(conn) -> list[dict]:
     reported only when it ranks above an active model."""
     # 2026-10-02: only « a new model ranks above one of our active models » — favourites ('challenger'),
     # text tiers ('tier'), auto-picked #1 of specialised tasks ('new_best'). No credit, staleness or podium news.
-    return list(conn.execute("""select * from models.alerts where status = 'open'
-                                and kind in ('challenger', 'tier', 'new_best', 'nerf', 'pareto', 'board_down', 'plan_change',
-                                             'advice')
-                                and not (kind = 'tier' and role = 'orchestrator')
-                                order by kind, task, alert_id"""))
+    # 2026-12-01: no 'board_down' either: an unreadable board is the guardian's to repair (`board_empty` incident).
+    # 2026-12-03 (owner): a model no provider sells (Fish Audio S3 Pro, Design Arena's « ohio »: no offer at all)
+    # is no proposal. It stays open, unsent, and goes out the cycle a provider starts selling it — if it still
+    # beats the model in use (re-seen by the last cycle).
+    rows = conn.execute(f"""select a.*, t.interface, t.modes, a.last_seen > now() - interval '{FRESH}' as fresh
+                            from models.alerts a left join models.tasks t on t.task = a.task where a.status = 'open'
+                            and a.kind in ('challenger', 'tier', 'new_best', 'nerf', 'pareto', 'plan_change', 'advice')
+                            and not (a.kind = 'tier' and a.role = 'orchestrator')
+                            order by a.kind, a.task, a.alert_id""").fetchall()
+    out = []
+    for r in rows:
+        interface, modes, fresh = r.pop("interface"), r.pop("modes"), r.pop("fresh")
+        if r["kind"] in ("challenger", "new_best") and interface and \
+                not (fresh and buyable(conn, r["subject"], interface, modes)):
+            continue
+        out.append(r)
+    return out
+
+
+def buyable(conn, model_id: str, interface: str, modes: list[str] | None = None) -> bool:
+    """A provider really sells access to the model for this interface and Walter can call it: a route exists
+    (subscription, paid offer or UI) and, for chat, an endpoint Walter runs (same rule as `callable_via`)."""
+    from walter_router.serve.choose import routes_for
+    if not routes_for(conn, model_id, interface, modes or None)["callable"]:
+        return False
+    offers = sel.load_offers(conn, sel.latest_snapshots(conn)).get(model_id, [])
+    return bool(_callable_via([o for o in offers if o.get("interface") == interface]))
 
 
 FRESH = "50 hours"   # an alert re-seen by the last cycle (48 h) still describes the boards as they are
@@ -573,6 +634,12 @@ def verdict(conn, alert_id: int, decision: str, note: str | None = None, role: s
         return {"alert_id": alert_id, "status": decision, "pinned": a["subject"]}
     if a["kind"] == "new_best" and decision == "dismissed":
         from walter_router.serve.choose import set_preference
+        now = conn.execute("select pinned_model_id from models.preferences where task = %s and role = 'default'",
+                           (a["task"],)).fetchone()
+        if now and now["pinned_model_id"] and now["pinned_model_id"] != a["evidence"]["previous"]:
+            # 2026-12-01: the task moved on since the proposal (padlock, another answer): « Vu » on an overtaken
+            # proposal must not put the old model back
+            return {"alert_id": alert_id, "status": decision, "pinned": now["pinned_model_id"], "overtaken": True}
         set_preference(conn, a["task"], pin=a["evidence"]["previous"], watch="quality",
                        note=f"{instance.owner()} garde {a['evidence']['previous']} (alerte {alert_id} ignorée).")
         return {"alert_id": alert_id, "status": decision, "pinned": a["evidence"]["previous"]}

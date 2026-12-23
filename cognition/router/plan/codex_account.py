@@ -121,9 +121,13 @@ def windows(payload: dict) -> list[dict]:
         reset = w.get("reset_at")
         if isinstance(reset, (int, float)):
             reset = datetime.fromtimestamp(reset, timezone.utc).isoformat()
+        detail = {"plan": payload.get("plan_type")}
+        credits = (payload.get("rate_limit_reset_credits") or {}).get("available_count")
+        if isinstance(credits, int):       # resets the owner can press himself (2026-12-23)
+            detail["reset_credits"] = credits
         out.append({"window": WINDOW_BY_SECONDS.get(int(secs), fallback) if isinstance(secs, (int, float)) else fallback,
                     "used_percent": float(w["used_percent"]), "resets_at": reset,
-                    "detail": {"plan": payload.get("plan_type")}})
+                    "detail": detail})
     return out
 
 

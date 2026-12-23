@@ -40,7 +40,8 @@
   "bindings": {
     "dsh": "walter-llm provider; router tools through the walter MCP + brief in the profile",
     "codex": "router tools through the walter MCP + brief in the profile; primary model native",
-    "claude-code": "router tools through the walter MCP, brief in the server instructions; primary model native"
+    "claude-code": "router tools through the walter MCP, brief in the server instructions; primary model native",
+    "walter": "native Walter Engine via declared HTTP/MCP/CLI interface"
   },
   "limitations": [
     "New model choices remain subject to the owner's approval; no automatic switching introduced.",
@@ -53,8 +54,10 @@
     "walter-router-quota.service"
   ],
   "optional": [
+    "browse",
     "core",
-    "browse"
+    "memory",
+    "secrets"
   ],
   "contract": {
     "schema_version": 1,

@@ -72,7 +72,7 @@ def recommendation(conn, alert: dict, new: dict, cur: dict) -> str:
     f = facts(conn, alert, new, cur)
     prompt = (f"Tu conseilles {instance.owner()} sur le choix d'un modèle pour son router personnel. Voici les faits, en JSON :\n"
               f"{json.dumps(f, ensure_ascii=False)}\n\n"
-              f"Donne TA recommandation en une ou deux phrases courtes, en français, en tutoyant {instance.owner()} : commence par "
+              f"Donne TA recommandation en une ou deux phrases courtes, en français, en vouvoyant {instance.owner()} : commence par "
               "« Passer à <nom> » ou « Garder <nom> », puis la raison qui compte vraiment pour SA stack (usage réel, "
               "volume, coût mensuel, vitesse, besoin d'images). Pas de chiffres déjà connus répétés inutilement, pas de "
               "liste, pas de guillemets. Ne dis « gratuit » ou « coût nul » que pour un modèle réellement gratuit ; un coût "

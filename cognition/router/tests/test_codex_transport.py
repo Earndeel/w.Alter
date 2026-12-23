@@ -136,8 +136,8 @@ def test_installed_transform_applies_to_litellm_chatgpt_requests():
 
 # ── one payload, two cache systems (2026-11-24) ──
 def _layout():
-    ns = _functions("anthropic_protocol", "_all_text_parts", "_unmarked", "cache_layout")
-    ns["KIE_GPT"] = ("gpt-",)
+    ns = _functions("anthropic_protocol", "_all_text_parts", "_unmarked", "_cache_marks", "_with_cache_mark", "cache_layout")
+    ns["KIE_GPT"], ns["ANTHROPIC_MAX_MARKS"] = ("gpt-",), 4
     ns["_CONF"] = {}
     return ns
 
@@ -161,8 +161,8 @@ def test_a_one_shot_claude_call_marks_its_system_only_a_conversation_also_its_la
     assert one["cache_control_injection_points"] == [{"location": "message", "role": "system"}]
     talk = f(claude, {"messages": [{"role": "system", "content": SOCLE}, {"role": "user", "content": "a"},
                                    {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]})
-    assert talk["cache_control_injection_points"] == [{"location": "message", "role": "system"},
-                                                      {"location": "message", "index": -1}]
+    assert "cache_control_injection_points" not in talk                  # LiteLLM would drop them: written by us
+    assert talk["messages"][-1] == {"role": "user", "content": "c", "cache_control": {"type": "ephemeral"}}
     tools = f(claude, {"messages": [{"role": "user", "content": "a"}], "tools": [{"type": "function"}]})
     assert {"location": "message", "index": -1} in tools["cache_control_injection_points"]
     assert talk["messages"][0]["content"] is SOCLE                       # the caller's socle marker is kept
@@ -194,20 +194,81 @@ def test_the_codex_cache_key_of_two_blocks_is_the_key_of_their_marked_socle():
     assert blocks == f("walter-engine", "general", {"messages": [{"role": "system", "content": socle}]}, {})
 
 
-def test_a_caller_marked_system_reaches_anthropic_with_one_marker_on_the_socle():
-    H = pytest.importorskip("litellm.integrations.anthropic_cache_control_hook").AnthropicCacheControlHook
-    T = pytest.importorskip("litellm.llms.anthropic.chat.transformation").AnthropicConfig
-    f = _layout()["cache_layout"]
+# ── the conversation's marker on the real sending path (2026-12-18) ──
+# From 24/11 to 18/12 no Claude conversation was cached past its socle (22 % read instead of 91 %): LiteLLM drops every
+# configured injection point as soon as the caller marked anything (`_should_stand_down`), and the test of 24/11 called
+# the hook directly, after that step. These send through `litellm.acompletion` to a local server and read the body sent.
+def _sent_to_anthropic(messages, **extra):
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    litellm = pytest.importorskip("litellm")
+    bodies = []
+
+    class Anthropic(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            out = json.dumps({"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+                              "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+                              "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    server = HTTPServer(("127.0.0.1", 0), Anthropic)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        kw = _layout()["cache_layout"]({"provider": "claude-pro", "model": "claude-opus-5-5"},
+                                       {"messages": messages, **extra})
+        asyncio.run(litellm.acompletion(model="anthropic/claude-opus-5-5", api_key="local", max_tokens=10,
+                                        num_retries=0, api_base=f"http://127.0.0.1:{server.server_port}", **kw))
+    finally:
+        server.shutdown()
+        server.server_close()
+    return bodies[0]
+
+
+def _marks(body):
+    system = [i for i, b in enumerate(body["system"]) if b.get("cache_control")]
+    talk = [(i, c["type"]) for i, m in enumerate(body["messages"]) if isinstance(m["content"], list)
+            for c in m["content"] if c.get("cache_control")]
+    return system, talk
+
+
+TOOL = [{"type": "function", "function": {"name": "python", "description": "run",
+                                          "parameters": {"type": "object", "properties": {"code": {"type": "string"}}}}}]
+STEP = [{"role": "user", "content": "a"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {
+            "name": "python", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "résultat"}]
+
+
+@pytest.mark.parametrize("system, marked", [(SOCLE, [0]), ("Règles", [0])])
+def test_a_conversation_is_cached_up_to_its_last_message_on_the_real_sending_path(system, marked):
     import copy
-    kw = f({"provider": "claude-pro", "model": "claude-haiku-5-5"},
-           {"messages": [{"role": "system", "content": copy.deepcopy(SOCLE)}, {"role": "user", "content": "a"},
-                         {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]})
-    _, msgs, _ = H().get_chat_completion_prompt(
-        model="claude-haiku-5-5", messages=kw["messages"],
-        non_default_params={"cache_control_injection_points": kw["cache_control_injection_points"]},
-        prompt_id=None, prompt_variables=None, dynamic_callback_params={})
-    body = T().transform_request("claude-haiku-5-5", msgs, {"max_tokens": 10}, {}, {})
-    assert [b.get("cache_control") for b in body["system"]] == [{"type": "ephemeral"}, None]
-    assert [b["text"] for b in body["system"]] == [p["text"] for p in SOCLE]
-    assert "cache_control" in json.dumps(body["messages"][-1])           # the conversation's rolling point
-    assert json.dumps(body).count("cache_control") == 2                  # two of the four allowed
+    messages = [{"role": "system", "content": copy.deepcopy(system)}, *copy.deepcopy(STEP)]
+    before = copy.deepcopy(messages)
+    assert _marks(_sent_to_anthropic(messages, tools=TOOL)) == (marked, [(2, "tool_result")])
+    assert messages == before                                            # the caller's payload is not modified
+
+
+def test_an_image_message_carries_the_marker_on_its_last_part_and_a_one_shot_call_none():
+    import copy
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+    body = _sent_to_anthropic([{"role": "system", "content": copy.deepcopy(SOCLE)}, *copy.deepcopy(STEP),
+                               {"role": "user", "content": [{"type": "text", "text": "vois"}, image]}], tools=TOOL)
+    assert _marks(body)[1] == [(2, "image")]                             # tool result and image: one user message
+    one = _sent_to_anthropic([{"role": "system", "content": copy.deepcopy(SOCLE)}, {"role": "user", "content": "x"}])
+    assert _marks(one) == ([0], [])
+
+
+def test_never_more_than_the_four_markers_anthropic_accepts():
+    m = {"cache_control": {"type": "ephemeral"}}
+    four = [{"type": "text", "text": str(i), **m} for i in range(4)]
+    body = _sent_to_anthropic([{"role": "system", "content": four}, *STEP], tools=TOOL)
+    assert _marks(body) == ([0, 1, 2, 3], [])

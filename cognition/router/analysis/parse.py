@@ -39,6 +39,12 @@ def _mm_unit_price(row: dict) -> tuple[float | None, str | None]:
     return price, unit or None
 
 
+def aa_decision_slug(row: dict) -> str | None:
+    """AA Decision row key 'host_model'. AA renamed `slug` to `contestantSlug` (same values) between 2026-11-23 and 11-25 and added
+    `modelSlug` (model alone): reading only `slug` left the board empty from then on (Monsieur 01/12)."""
+    return row.get("slug") or row.get("contestantSlug")
+
+
 def parse_benchmarks(kind: str, doc: dict) -> list[dict]:
     rows: list[dict] = []
     if kind == "aa":
@@ -145,13 +151,14 @@ def parse_benchmarks(kind: str, doc: dict) -> list[dict]:
     elif kind == "aa_decision":
         for r in doc["rows"]:
             score = _num(r.get("indexScore"))
-            if score is None or not r.get("slug"):
+            slug = aa_decision_slug(r)
+            if score is None or not slug:
                 continue
-            mid, variant = identity.normalize("aa_decision", r["slug"], r.get("name"))
+            mid, variant = identity.normalize("aa_decision", slug, r.get("name"))
             if r.get("kind") == "decisionModel":
                 variant = ""   # 'GPT-6 Luna (Decisions)' is a product, not an effort tier
             cost = _num(r.get("costPerTaskUsd"))
-            rows.append(dict(benchmark="aa_decision", task="decision", external_key=r["slug"], model_id=mid,
+            rows.append(dict(benchmark="aa_decision", task="decision", external_key=slug, model_id=mid,
                              variant=variant, display_name=r.get("name"), score=score, score_unit="AA Decision Index",
                              cost=cost * 1e6 if cost is not None else None, cost_unit="usd_per_1m_tasks", released=None,
                              extra={"kind": r.get("kind"), "host": r.get("hostName"), "creator": r.get("creatorName"),
@@ -357,6 +364,7 @@ def parse_offers(kind: str, doc: dict) -> list[dict]:
                              norm_price=None, norm_unit=None))
     elif kind == "hermes_providers":
         for p in doc["providers"]:
+            unrestricted_only = bool(p.get("unrestricted_only"))
             for m in p["models"]:
                 spec = m.get("model_spec")   # Venice: name, USD prices per 1M tokens and capabilities under model_spec
                 if spec is not None:
@@ -373,12 +381,31 @@ def parse_offers(kind: str, doc: dict) -> list[dict]:
                          "output_modalities": [{"type": "text"}],
                          "input_modalities": [{"type": "text", "pricing": [
                              {"type": t, "cost_usd": v} for t, v in prices.items() if v is not None]}]}
+                elif isinstance(m.get("pricing"), dict):   # NanoGPT (/models?detailed=true): OpenAI-like + USD/1M pricing
+                    if ":" in m["id"]:
+                        continue  # variant duplicates such as :thinking
+                    arch = m.get("architecture") or {}
+                    arch_outs = arch.get("output_modalities") or ["text"]
+                    if "text" not in arch_outs:
+                        continue
+                    pr = m["pricing"]
+                    scale = 1e6 if pr.get("unit") == "per_million_tokens" else 1.0
+                    prices = {side: (v / scale if (v := _num(pr.get(side))) is not None else None)
+                              for side in ("prompt", "completion")}
+                    m = {"id": m["id"], "name": m.get("name"), "created": m.get("created"),
+                         "open_weights": m.get("open_weights"),
+                         "output_modalities": [{"type": "text"}],
+                         "input_modalities": [{"type": "text", "pricing": [
+                             {"type": t, "cost_usd": v} for t, v in prices.items() if v is not None]}]}
                 outs = [x.get("type") for x in m.get("output_modalities") or [] if isinstance(x, dict)] or ["text"]
                 interface = next((i for i in ("video", "image", "audio") if i in outs), "chat")
                 prices = {pr.get("type"): _num(pr.get("cost_usd")) for side in ("input_modalities", "output_modalities")
                           for x in m.get(side) or [] if isinstance(x, dict) for pr in x.get("pricing") or []}
                 mid, _ = identity.normalize("hermes_providers", m["id"])
+                if unrestricted_only and identity.policy(mid)[0] != "unrestricted":
+                    continue
                 pin, pout = prices.get("prompt"), prices.get("completion")
+                ow = True if m.get("hugging_face_id") else (m.get("open_weights") if isinstance(m.get("open_weights"), bool) else None)
                 rows.append(dict(provider=p["provider"], offer_key=m["id"], model_id=mid, interface=interface,
                                  access="free" if m.get("is_free") else "paid",
                                  price_in_1m=pin * 1e6 if pin is not None else None,
@@ -389,27 +416,29 @@ def parse_offers(kind: str, doc: dict) -> list[dict]:
                                  # the base id names the model; a service tier (".../flex") or a raw id is no name
                                  display_name=None if m["id"].count("/") > 1 or "/" in (m.get("name") or "/")
                                  else (m.get("name") or "").split(": ", 1)[-1] or None,
-                                 meta={"open_weights": True if m.get("hugging_face_id") else None,
+                                 meta={"open_weights": ow,
                                        "license": None, "hf": m.get("hugging_face_id")}))
     elif kind == "claude_pro":
         for oid in doc["models"]:
             mid, _ = identity.normalize("claude_pro", oid)
             rows.append(dict(provider="claude-pro", offer_key=oid, model_id=mid, interface="chat", access="subscription",
                              price_in_1m=None, price_out_1m=None, unit_price=None, unit=None, provider_created=None,
-                             pricing={"subscription": "Claude", "transport": "native-cli", "verified": True},
-                             modes=["text"], offer_kind="generation"))
-    elif kind == "antigravity":   # Google AI Pro: official Antigravity CLI, text only (llm/antigravity_subscription.py)
+                             pricing={"subscription": "Claude", "transport": "native-cli", "verified": True, "images": True},
+                             modes=["text", "image"], offer_kind="generation"))
+    elif kind == "antigravity":   # Google AI Pro: official Antigravity OAuth/CLI (verified image_url on gemini/claude 17/12/2026)
         for oid in doc["models"]:
             mid, _ = identity.normalize("antigravity", oid)
+            has_vision = mid.startswith(("gemini-", "claude-"))
             rows.append(dict(provider="antigravity", offer_key=oid, model_id=mid, interface="chat", access="subscription",
                              price_in_1m=None, price_out_1m=None, unit_price=None, unit=None, provider_created=None,
                              pricing={"subscription": "Google AI Pro", "transport": "official-cli", "verified": True,
-                                      "efforts": (doc.get("efforts") or {}).get(oid), "tools": False, "images": False},
-                             modes=["text"], offer_kind="generation"))
+                                      "efforts": (doc.get("efforts") or {}).get(oid), "tools": False, "images": has_vision},
+                             modes=["text", "image"] if has_vision else ["text"], offer_kind="generation"))
     elif kind == "codex":
         for oid in doc["models"]:
             mid, _ = identity.normalize("codex", oid)
             rows.append(dict(provider="codex", offer_key=oid, model_id=mid, interface="chat", access="subscription",
                              price_in_1m=None, price_out_1m=None, unit_price=None, unit=None, provider_created=None,
-                             pricing={"subscription": "ChatGPT Plus (user-declared)"}))
+                             pricing={"subscription": "ChatGPT Plus (user-declared)", "images": True},
+                             modes=["text", "image"], offer_kind="generation"))
     return rows

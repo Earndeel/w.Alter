@@ -118,3 +118,16 @@ recettes explicites séparées. Éviter de multiplier les probes payants pour un
 ## Route d’abonnement Claude
 
 La route `claude-pro` est exécutée dans la passerelle du Router, avec les messages, outils et paramètres du consommateur. Le transport natif ne conserve que l’attribution technique du fournisseur ; sa boucle d’agent et son contexte ne sont pas délégués. Configuration, renouvellement, quotas réels, streaming et limites : [CLAUDE-SUBSCRIPTION.md](CLAUDE-SUBSCRIPTION.md).
+## Consommation de ChatGPT Plus
+
+`walter-router plans consumption` et le bloc Abonnements du Portal affichent la jauge hebdomadaire OpenAI et les
+tokens observés, depuis le début de cette même fenêtre jusqu'au dernier relevé. `walter-router subscriptions show`
+donne la même ventilation sur sept jours glissants.
+
+Le journal de la passerelle fournit les appels servis par Codex pour Walter Memory et les autres appelants W.Alter.
+Les sessions Codex conservées sur la VM fournissent les deltas de tokens de chaque modèle dans la période, y compris
+après reprise d'une session. Les contrôles automatiques de sécurité Codex sont exclus. Les résultats séparent l'entrée
+hors cache, les lectures et écritures de cache et la sortie. Les erreurs de la passerelle sont comptées même quand
+aucun volume de tokens n'est disponible. Les usages distants et les sessions éphémères sans télémétrie détaillée sont
+hors couverture. OpenAI fournit un quota global et le Router affiche les volumes observés sans les convertir en
+points par appelant.

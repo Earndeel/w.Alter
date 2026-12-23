@@ -1,4 +1,6 @@
-"""A new benefit or change on a plan the owner has -> one Telegram notice each (owner, 2026-10-22: « s'il y a un nouvel
+"""RETIRED 2026-12-03 (owner): no longer called — the subscriptions watch is off (ModelDial). Kept for rollback.
+
+A new benefit or change on a plan the owner has -> one Telegram notice each (owner, 2026-10-22: « s'il y a un nouvel
 avantage ou une modification via un des abonnements que l'on possède, on doit être notifié »).
 
 Two sources, both read by `walter-router research plans` (and the 48 h cycle):
