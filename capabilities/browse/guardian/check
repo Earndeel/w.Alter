@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Walter Browse watchdog in Incident v1 (2026-10-28): engines, exits, egress rule (walter-exit-local probe)."""
-import json, subprocess, sys, time, urllib.request
+import json, re, subprocess, sys, time, urllib.request
 
 
 def sh(*cmd, timeout=60):
@@ -68,42 +68,88 @@ def engine_probe(unit, port, timeout=30):
     return None if err is None else {"error": err, "seconds": round(time.time() - t0, 1)}
 
 
-out = units_down("browse", ["camoufox-max", "cloakbrowser-max", "walter-exit-default", "walter-exit-local"])
-for unit, port in (("camoufox-max", 9377), ("cloakbrowser-max", 9378)):
-    if active(unit):
-        bad = engine_probe(unit, port)
-        if bad:
-            mem = sh("systemctl", "show", unit, "-p", "MemoryCurrent,MemoryHigh,MemorySwapCurrent").stdout.split()
-            out.append(inc("browse", f"engine:{unit}", "engine_unresponsive", "high",
-                           f"Le navigateur {unit} tourne mais n'ouvre plus d'onglet en 30 s (bloqué).",
-                           {"unit": unit, **bad, "memory": mem}, "G1"))
-# walter-exit-mac is an ssh tunnel to the owner's Mac. While the Mac sleeps or is offline, systemd restarts it every
-# ~25 s, so `is-active` alternates and the incident used to reopen (and re-notify) all night (2026-10-30). A Mac that
-# does not answer is expected and already fails closed (exit-local:closed): info, no Telegram. High only when the Mac
-# answers but the tunnel stays down.
-if not active("walter-exit-mac"):
-    if mac_reachable():
-        out += units_down("browse", ["walter-exit-mac"])
-    else:
-        out.append(inc("browse", "exit-mac:mac-offline", "host_offline", "info",
-                       "Mac injoignable (veille ou hors ligne) : la sortie réseau via le Mac est suspendue.", {}, "G0"))
-r = sh("walter-exit-local", "probe", timeout=120)
-try:
-    p = json.loads(r.stdout)
-    for v in p.get("violations") or []:
-        out.append(inc("browse", "egress:" + v[:60], "egress_violation", "critical",
-                       f"Règle de sortie réseau enfreinte : {v}.", {"chromium_exit_country": (p.get("chromium_exit") or {}).get("country")}, "G3"))
-    # Chromium's exit gave no answer at all: the selector failed closed (machine flapping, fallback switching, lookup
-    # service down). Nothing left by a wrong IP, so not an egress violation (12 false criticals, 30/10-20/11/2026).
-    if p.get("chromium_exit_unanswered"):
-        st = sh("walter-exit-default", "status", timeout=10).stdout.strip()
-        out.append(inc("browse", "exit-default:unanswered", "exit_unanswered", "warning",
-                       "La sortie France de Chromium n'a pas répondu au contrôle (fermée, rien n'est sorti ailleurs).",
-                       {"selector": st[:200]}, "G0"))
-    loc = p.get("local_exit") or {}
-    if loc.get("route") == "closed":
-        out.append(inc("browse", "exit-local:closed", "exit_closed", "info",
-                       "Sortie locale fermée : Camoufox et les lectures de page sont refusés.", {"why": loc.get("why")}, "G0"))
-except ValueError:
-    out.append(inc("browse", "egress:probe", "check_failed", "high", "La sonde de sortie réseau ne répond pas.", {"rc": r.returncode}))
-print(json.dumps(out, ensure_ascii=False))
+def host_pressure(meminfo="/proc/meminfo", psi="/proc/pressure/io"):
+    """Host-wide memory starvation, outside any engine: swap used share and the share of time every task waited on I/O.
+
+    23/12/2026: camoufox-max sat at 0.6 of 2.5 GB (no swap of its own) yet missed the 30 s probe twice, restart
+    included, because the VM had 0 of 8 GB swap left and every process stalled on I/O (PSI io full avg60 ≈ 54 %).
+    Restarting the engine cannot help then: the pressure comes from other services."""
+    out = {}
+    try:
+        m = dict(re.findall(r"^(\w+):\s+(\d+)", open(meminfo).read(), re.M))
+        total, free = int(m.get("SwapTotal", 0)), int(m.get("SwapFree", 0))
+        out["swap_used"] = round(1 - free / total, 3) if total else 0.0
+    except (OSError, ValueError):
+        pass
+    try:
+        full = re.search(r"^full .*?avg60=([\d.]+)", open(psi).read(), re.M)
+        out["io_full_avg60"] = float(full.group(1)) if full else 0.0
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def engine_starved(mem, host):
+    """True when a failed probe is the host's doing: the engine's cgroup is well below its MemoryHigh while the host
+    has (almost) no swap left or stalls on I/O. Then the incident is not a G1 restart (it did not help, 23/12/2026)."""
+    vals = dict(l.split("=", 1) for l in mem if "=" in l)
+    try:
+        below = int(vals.get("MemoryCurrent", "0")) < 0.8 * int(vals.get("MemoryHigh", "0"))
+    except ValueError:
+        below = False
+    return below and (host.get("swap_used", 0) >= 0.95 or host.get("io_full_avg60", 0) >= 25)
+
+
+def engine_incident(unit, bad, mem, host):
+    """The incident for a failed engine probe: unresponsive (restart it, G1) or starved by the host (no restart, G0)."""
+    if engine_starved(mem, host):
+        return inc("browse", f"engine:{unit}:host-pressure", "engine_starved", "warning",
+                   f"Le navigateur {unit} est trop lent : la machine manque de mémoire (swap plein, disque saturé), "
+                   "le navigateur lui-même va bien.", {"unit": unit, **bad, "memory": mem, "host": host}, "G0")
+    return inc("browse", f"engine:{unit}", "engine_unresponsive", "high",
+               f"Le navigateur {unit} tourne mais n'ouvre plus d'onglet en 30 s (bloqué).",
+               {"unit": unit, **bad, "memory": mem, "host": host}, "G1")
+
+
+def main():
+    out = units_down("browse", ["camoufox-max", "cloakbrowser-max", "walter-exit-default", "walter-exit-local"])
+    for unit, port in (("camoufox-max", 9377), ("cloakbrowser-max", 9378)):
+        if active(unit):
+            bad = engine_probe(unit, port)
+            if bad:
+                mem = sh("systemctl", "show", unit, "-p", "MemoryCurrent,MemoryHigh,MemorySwapCurrent").stdout.split()
+                out.append(engine_incident(unit, bad, mem, host_pressure()))
+    # walter-exit-mac is an ssh tunnel to the owner's Mac. While the Mac sleeps or is offline, systemd restarts it every
+    # ~25 s, so `is-active` alternates and the incident used to reopen (and re-notify) all night (2026-10-30). A Mac that
+    # does not answer is expected and already fails closed (exit-local:closed): info, no Telegram. High only when the Mac
+    # answers but the tunnel stays down.
+    if not active("walter-exit-mac"):
+        if mac_reachable():
+            out += units_down("browse", ["walter-exit-mac"])
+        else:
+            out.append(inc("browse", "exit-mac:mac-offline", "host_offline", "info",
+                           "Mac injoignable (veille ou hors ligne) : la sortie réseau via le Mac est suspendue.", {}, "G0"))
+    r = sh("walter-exit-local", "probe", timeout=120)
+    try:
+        p = json.loads(r.stdout)
+        for v in p.get("violations") or []:
+            out.append(inc("browse", "egress:" + v[:60], "egress_violation", "critical",
+                           f"Règle de sortie réseau enfreinte : {v}.", {"chromium_exit_country": (p.get("chromium_exit") or {}).get("country")}, "G3"))
+        # Chromium's exit gave no answer at all: the selector failed closed (machine flapping, fallback switching, lookup
+        # service down). Nothing left by a wrong IP, so not an egress violation (12 false criticals, 30/10-20/11/2026).
+        if p.get("chromium_exit_unanswered"):
+            st = sh("walter-exit-default", "status", timeout=10).stdout.strip()
+            out.append(inc("browse", "exit-default:unanswered", "exit_unanswered", "warning",
+                           "La sortie France de Chromium n'a pas répondu au contrôle (fermée, rien n'est sorti ailleurs).",
+                           {"selector": st[:200]}, "G0"))
+        loc = p.get("local_exit") or {}
+        if loc.get("route") == "closed":
+            out.append(inc("browse", "exit-local:closed", "exit_closed", "info",
+                           "Sortie locale fermée : Camoufox et les lectures de page sont refusés.", {"why": loc.get("why")}, "G0"))
+    except ValueError:
+        out.append(inc("browse", "egress:probe", "check_failed", "high", "La sonde de sortie réseau ne répond pas.", {"rc": r.returncode}))
+    print(json.dumps(out, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
