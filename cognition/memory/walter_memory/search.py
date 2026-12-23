@@ -198,7 +198,8 @@ def index_pending(limit: int = 20000) -> dict:
         out["retracted_hidden"] = conn.execute(
             """update search.chunks c set hidden = true, hidden_reason = 'retracted' from core.events r
                where r.event_type = 'event.retracted' and r.ingested_at > %s::timestamptz - interval '3 days'
-                 and c.kind = 'event' and c.ref_id::text = r.payload->>'target_event_id'
+                 and c.kind = 'event' and c.ref_id = case when pg_input_is_valid(r.payload->>'target_event_id', 'uuid')
+                                                         then (r.payload->>'target_event_id')::uuid end
                  and c.hidden_reason is distinct from 'retracted'""",
             (since,)).rowcount
         if rows:

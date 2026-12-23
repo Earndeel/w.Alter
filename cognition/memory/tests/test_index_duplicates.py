@@ -24,3 +24,21 @@ def test_the_second_source_of_a_message_is_a_duplicate_whatever_the_batch():
         search._index_rows(conn, [b, later, same], "event")
         assert dup(conn, a) is None and dup(conn, b) is not None
         assert dup(conn, later) is None          # two hours later: said again, not seen twice
+
+
+def test_a_retracted_message_is_hidden_and_a_malformed_retraction_breaks_nothing():
+    from walter_memory import events, ingestion
+    ingestion.register_connector("search_indexer", "walter", "push", "test")
+    now = datetime.now(timezone.utc)
+
+    def ev(kind, content=None, **payload):
+        return events.record_events([{"event_type": kind, "source": "beeper", "source_account": "pytest", "source_id": uuid.uuid4().hex,
+                                      "thread_id": "t", "occurred_at": now, "content": content, "payload": payload,
+                                      "privacy_class": "cloud_allowed"}])["event_ids"][0]
+    m = ev("message.received", f"Un message que son auteur retire {uuid.uuid4()}")
+    search.index_pending()
+    ev("event.retracted", target_event_id=str(m))
+    ev("event.retracted", target_event_id="pas un identifiant")
+    assert search.index_pending()["retracted_hidden"] >= 1
+    with connection() as conn:
+        assert conn.execute("select hidden_reason from search.chunks where ref_id = %s", (m,)).fetchone()["hidden_reason"] == "retracted"
