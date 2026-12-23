@@ -377,3 +377,34 @@ tiroirs = [
   { cle = "ce_qu_on_ne_sait_pas", nom = "Ce qu'on ne sait pas", vitesse = "V", cases = ["question", "importance", "façon naturelle de l'apprendre"], mots = "ce qu on ne sait pas, inconnu, manque comme info, don t know" },
   { cle = "portrait_en_quelques_lignes", nom = "Portrait en quelques lignes", vitesse = "L", cases = ["résumé", "date", "dimensions utilisées", "points incertains"], mots = "portrait, resume, parle moi de, qui est vraiment, presente moi, decris, dis moi tout, tell me about, describe, profil" },
 ]
+
+# Les changements de vie (lot 3) : un fait qui en énonce un fait relire la fiche tout de suite. Un projet ou une envie n'en est
+# pas un (« sauf »). Mêmes règles d'écriture que « mots ».
+[[changement]]
+nom = "déménagement"
+mots = "a demenage, vient de demenager, a emmenage, vient d emmenager, s est installe*, a quitte la france, vit desormais, vit maintenant, habite desormais, habite maintenant, nouvel appartement, nouveau logement, moved to, now lives"
+sauf = "veut, voudrait, aimerait, envisage*, songe*, reve de, compte demenager, pourrait"
+
+[[changement]]
+nom = "travail"
+mots = "nouveau travail, nouvel emploi, nouveau poste, a trouve un travail, a trouve un emploi, a ete embauche*, est embauche*, a signe un cdi, a commence a travailler, a demissionne, demission, a ete licencie*, licenciement, a perdu son travail, a perdu son emploi, est au chomage, a pris sa retraite, a cree son entreprise, a lance son entreprise, a ouvert son, a change de travail, a change de metier, new job, got fired, quit his job, quit her job"
+sauf = "veut, voudrait, aimerait, envisage*, songe*, pourrait, cherche*"
+
+[[changement]]
+nom = "couple"
+mots = "s est separe*, se sont separe*, se separe*, rupture, a rompu, ont rompu, l a quitte*, divorce*, s est mis* en couple, se sont mis* en couple, est en couple avec, s est fiance*, s est marie*, se sont marie*, est celibataire, ne sont plus ensemble, plus en couple, broke up, got married, engaged"
+sauf = "veut, voudrait, aimerait, envisage*, songe*, pourrait, rupture de stock, rupture conventionnelle"
+
+[[changement]]
+nom = "enfant"
+mots = "est enceinte, grossesse, attend un enfant, attend un bebe, a accouche, est ne ce, est nee ce, vient de naitre, naissance de son, naissance de sa, naissance de leur, a eu un bebe, est devenu pere, est devenue mere, fausse couche, pregnant, had a baby"
+sauf = "veut, voudrait, aimerait, envisage*, pourrait"
+
+[[changement]]
+nom = "santé"
+mots = "a ete hospitalise*, est hospitalise*, a l hopital, urgences, a ete opere*, operation chirurgicale, diagnostic, diagnostique*, cancer, avc, infarctus, a fait une crise, chimiotherapie, est en depression, burn out, burnout, a eu un accident, tentative de suicide, hospitalized, surgery"
+sauf = "diagnostic technique, diagnostic du site, diagnostic serveur, diagnostic seo"
+
+[[changement]]
+nom = "décès"
+mots = "est decede*, est mort, est morte, deces de, mort de son, mort de sa, a perdu son pere, a perdu sa mere, a perdu son frere, a perdu sa soeur, obseques, enterrement, passed away"

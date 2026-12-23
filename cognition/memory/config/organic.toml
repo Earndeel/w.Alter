@@ -216,6 +216,18 @@ certainty = "off"
 # « on » = a person is served by what the question asks (persona.py) instead of the whole card.
 drawers = "off"
 
+[kardex.refresh]
+# Lot 3 (2026-12-23) : quand une fiche est relue (refresh.py). "on" = une personne après `facts` faits nouveaux, `hours`
+# heures depuis la dernière lecture et `calm_min` minutes de calme ; tout de suite après une correction de Monsieur ou un
+# changement de vie ; après `quiet_days` jours sans lecture, `quiet_facts` faits suffisent. Un projet : actif seulement, au plus
+# une fois toutes les `hours`. Le reste (outils, lieux, sociétés) : à la demande. "off" = comme avant.
+mode = "off"
+facts = 20
+hours = 8
+calm_min = 60
+quiet_days = 30
+quiet_facts = 5
+
 [rules]
 # Règles de Monsieur injectées à chaque message (couche stable de Context ; plan payload, lot 1, 2026-11-23).
 # "all" = toute règle en vigueur peut remplir la couche, les plus récentes d'abord (comportement d'avant) ;

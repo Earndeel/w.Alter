@@ -76,7 +76,7 @@ def _points(conn, key: str, qvec) -> list[Piece]:
         _POINTS[k] = search.embed([f"{p.get('aspect') or ''} : {p.get('text') or ''}" for p in u["points"]])
     near = _POINTS[k] @ qvec
     return [Piece(p.get("text") or "", "", key, p.get("aspect") or "", float(near[i]), list(p.get("items") or []),
-                  str(p.get("latest") or ""), kind="point", point=p, cls=u["cls"]) for i, p in enumerate(u["points"])]
+                  str(p.get("latest") or ""), drawer=p.get("drawer"), kind="point", point=p, cls=u["cls"]) for i, p in enumerate(u["points"])]
 
 
 def _facts(conn, entity_id: str, qvec, max_privacy: str) -> list[Piece]:
@@ -189,7 +189,8 @@ def _lines(conn, picked: list[Piece]) -> None:
     facts = [p for p in picked if p.kind == "fact"]
     corr = understanding._corrections(conn, [p.point for p in pts]) if pts else {}
     for p, doubt in zip(pts, certainty.points_said(conn, [p.point for p in pts], "person")):
-        until = f", preuves jusqu'au {p.at}" if p.at else ""
+        true = understanding.true_said(p.point)
+        until = (f", {true}" if true else "") + (f", preuves jusqu'au {p.at}" if p.at else "")
         p.line = f"- {p.text} [{p.point.get('kind', 'interprétation')}{until}]{doubt}{understanding._flag(p.point, corr)}"
     sure = certainty.for_items(conn, [p.items[0] for p in facts]) if facts and certainty.enabled() else {}
     for p in facts:

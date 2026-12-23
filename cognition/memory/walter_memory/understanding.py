@@ -29,6 +29,7 @@ import collections
 import json
 import logging
 import re
+from functools import lru_cache
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -946,7 +947,7 @@ def support(p: dict, rs: list[dict]) -> str:
 
 def meta_said(p: dict) -> str:
     """« fait · préférence · dit par Monsieur » — qualification, nature, provenance, each when known."""
-    return " · ".join(x for x in (p.get("kind"), p.get("nature") if p.get("nature") != p.get("kind") else None,
+    return " · ".join(x for x in (p.get("kind"), true_said(p) or None, p.get("nature") if p.get("nature") != p.get("kind") else None,
                                   ", ".join(p.get("provenance") or [])[:80] or None,
                                   f"preuves {p['support']}" if p.get("support") else None) if x)
 # A connection a point makes (Builder investigations, owner 04/12/2026: « distingue les relations factuelles, les associations,
@@ -1658,6 +1659,40 @@ MORE_RULE = ("\n- more (facultatif, 0 à 2) : si une période ou un sujet manque
 LINKS_FORM = ',\n "links": [{"from": "E0", "link": "client_of|supplier_of|works_with|works_on|family_of|friend_of|owns|part_of", "to": "E1", "refs": ["K3"]}]'
 LINKS_RULE = ("\n- links : seulement un lien que les preuves citées établissent, entre les E… listés (E0 = l'objet) ; jamais parce que deux "
               "noms apparaissent ensemble ; « A client_of B » = A est le client de B ; liste vide sinon.")
+
+
+# Lot 3 (23/12/2026): a point about a person says which drawer of her card it belongs to and when it is true. The list is
+# fixed text at the end of the system prompt (cached), added for people only.
+DATED = re.compile(r"(?:19|20)\d\d(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?")
+
+
+@lru_cache(maxsize=1)
+def drawer_rule() -> str:
+    from . import drawers
+    by: dict[str, list[str]] = {}
+    for d in drawers.drawers().values():
+        by.setdefault(d.domain, []).append(d.key.partition(".")[2])
+    return ("\n- trois champs de plus, pour chaque point nouveau ou révisé : drawer = la case de la fiche où il se range, une seule, écrite "
+            "« domaine.case » d'après la liste ci-dessous (null si aucune ne convient, jamais une case inventée) ; true_from et true_to = "
+            "depuis quand et jusqu'à quand c'est vrai (AAAA, AAAA-MM ou AAAA-MM-JJ), d'après les preuves seulement : la date où l'on en "
+            "parle n'est pas celle où cela commence ; null quand les preuves ne le disent pas, true_to null si c'est encore vrai.\n"
+            "Cases :\n" + "\n".join(f"{k} : {', '.join(v)}" for k, v in by.items()) + "\n")
+
+
+def _placed(p: dict) -> dict:
+    """The drawer and the dates a point gives, only when they are real ones."""
+    from . import drawers
+    out = {"drawer": p["drawer"]} if isinstance(p.get("drawer"), str) and p["drawer"] in drawers.drawers() else {}
+    out |= {k: p[k] for k in ("true_from", "true_to") if isinstance(p.get(k), str) and DATED.fullmatch(p[k])}
+    if out.get("true_to") and out.get("true_from") and out["true_to"] < out["true_from"][:len(out["true_to"])]:
+        out.pop("true_from"), out.pop("true_to")
+    return out
+
+
+def true_said(p: dict) -> str:
+    """« vrai depuis 2024-03 », « vrai de 2019 à 2022 »."""
+    a, b = p.get("true_from"), p.get("true_to")
+    return f"vrai de {a} à {b}" if a and b else f"vrai depuis {a}" if a else f"vrai jusqu'à {b}" if b else ""
 
 
 def _name(conn, target: str) -> str:
@@ -2586,10 +2621,10 @@ def _render_delta(use: Use, title: str, ev: list[dict], prev: dict, ents: list[d
 
 
 def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: str = "recurring", tag: str | None = None,
-               chat=None, decide=None) -> dict:
+               chat=None, decide=None, urgent: str | None = None) -> dict:
     """Develop or revise one understanding using complexity-driven cumulative cognition (S0/S1 -> L1 -> L2 -> L3).
     Existing points are preserved as reusable cognitive capital; L3 is strictly exceptional; chronological chunking
-    guarantees 0% silent drop of fresh evidence."""
+    guarantees 0% silent drop of fresh evidence. `urgent` (refresh.gate: a correction, a change of life) = never put off."""
     from . import llm, privacy, processing
     key = merged_key(key)
     use_name, target = split(key)
@@ -2624,7 +2659,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
             c = course["course"]
             if c == "skip":
                 return {"status": "latent", "course": c, "why": course.get("why")}
-            if c == "wait":
+            if c == "wait" and not urgent:
                 return {"status": "waiting", "course": c, "why": course.get("why"), "by": course.get("by")}
             if c == "investigate":
                 q = investigate.queue_deep(key, course)
@@ -2732,11 +2767,16 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
         PAIR_QUESTION.format(who=_name_of(base)) if pair else \
         PERSON_QUESTION.format(who=_name_of(base)) if use_name == "entity" and etype == "person" else use.question
 
+    from . import refresh
+    placed = refresh.enabled() and etype == "person"
+
     def ask(more: bool, cur_tier: str, cur_delta: bool, cur_text: str):
         if cur_delta:
             system, lead = delta_prompt(question, _room(ev), links=bool(ents))
         else:
             system, lead = prompt(question, _room(ev), more=more, links=bool(ents))
+        if placed:
+            system += drawer_rule()
 
         def call():
             route = {"poste": "memory_extraction"} if chat else route_for_tier(cur_tier)
@@ -2747,6 +2787,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
             else:
                 ck = f"understanding:{cur_tier}:{int(more)}:{int(bool(ents))}"
                 max_tok = 32000 if cur_tier == "L3" else 16000
+            ck += ":p" if placed else ""
             extra_kw = {} if chat else {"cache_key": ck}
             out = (chat or llm.chat)([{"role": "system", "content": system}, {"role": "user", "content": lead + cur_text}], **route,
                                      **extra_kw,
@@ -3053,7 +3094,7 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
         if keep and "point" in keep and not (isinstance(p.get("text"), str) and p["text"].strip()):
             # 15/12/2026: a kept point is not copied out again; « from » + new refs only = the same point, more proofs
             old = keep["point"]
-            p = {**{k: old[k] for k in ("text", "detail", "kind", "duration", "aspect", "nature", "provenance", "connects")
+            p = {**{k: old[k] for k in ("text", "detail", "kind", "duration", "aspect", "nature", "provenance", "connects", "drawer", "true_from", "true_to")
                     if old.get(k)}, **{k: v for k, v in p.items() if v not in (None, "", [])},
                  "refs": [p["from"], *[x for x in (p.get("refs") or []) if x != p["from"]]]}
         if not isinstance(p, dict) or not isinstance(p.get("text"), str) or not p["text"].strip():
@@ -3090,6 +3131,7 @@ def _checked(use: Use, data: dict, refs: dict, prev: dict | None, rewrite: bool 
         extra = {**({"nature": nature} if nature else {}), **({"provenance": prov} if prov else {}),**({"detail": _whole(p["detail"])} if isinstance(p.get("detail"), str) and p["detail"].strip() else {}),
                  **({"duration": p["duration"]} if p.get("duration") in DURATIONS else {}),
                  **({"aspect": " ".join(p["aspect"].split())[:40].lower()} if isinstance(p.get("aspect"), str) and p["aspect"].strip() else {})}
+        extra |= {**{k: old[k] for k in ("drawer", "true_from", "true_to") if old and old.get(k)}, **_placed(p)}
         conns = _connections(p.get("connects"), refs) or ((old or {}).get("connects") if old else None)
         if conns:
             extra["connects"] = conns

@@ -341,7 +341,7 @@ def _run_one(processor: str, row: dict) -> dict:
         return {"changed": r["contested"] + r["points"]}
     if processor == "memory.understanding":
         from . import understanding
-        r = understanding.understand(key)
+        r = understanding.understand(key, urgent=row.get("urgent"))
         return {"changed": int(r.get("status") == "stored")}
     if processor == "episodic.episodes":
         return episodic.build_day(date.fromisoformat(key))
@@ -444,7 +444,11 @@ def work(now: datetime | None = None, max_seconds: float = 50.0) -> dict:
         # min); its round starts with the tick, beside the deterministic steps, in Monsieur's order of priorities
         if not organic.paused("understanding"):
             from . import understanding
-            rows_u = understanding.ordered(processing.due("memory.understanding", now, limit=2000))
+            from . import refresh
+            rows_u, held = refresh.gate(processing.due("memory.understanding", now, limit=2000), now)
+            if held:
+                out["memory.understanding"] = {"keys": 0, "changed": 0, "errors": 0, "held": held["wait"], "dropped": held["drop"]}
+            rows_u = understanding.ordered(rows_u)
             if rows_u:
                 side = threading.Thread(target=_understand_round, name="understand-round", daemon=True,
                                         args=(rows_u, t0, t0, max_seconds,
