@@ -169,7 +169,9 @@ def _index_rows(conn, rows: list[dict], kind: str) -> int:
                     where c.dup_of is null and c.kind = 'event' and o.kind = 'event' and c.content_hash = o.content_hash
                       and o.chunk_id < c.chunk_id and o.source <> c.source
                       and abs(extract(epoch from c.occurred_at - o.occurred_at)) < 180
-                      and c.created_at > now() - interval '10 minutes'""")
+                      and c.content_hash = any(%s) and c.created_at > now() - interval '10 minutes'""",
+                 (list({hashlib.md5(part.encode()).hexdigest() for _, _, part in items}),))   # by its index: this ran over the
+    # whole table (1.9 GB) at every batch, several at a time (23/12/2026, machine out of memory)
     return len(items)
 
 
