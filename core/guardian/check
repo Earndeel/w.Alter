@@ -12,10 +12,26 @@ Replaces the Hermes-era health watchdog (~/.hermes/scripts/walter-health-watchdo
              incident `deploy:stale:<unit>` per stale service; the guardian's repair is `walter deploy restart <unit>`
              (re-checked, deferred while an engine turn is in flight, at most once per service per hour)
 Standard library, system python3; numbers only in the evidence, never a token.
+
+Time budget (2026-12-23): the supervisor kills this watchdog after its declared 240 s and then knows nothing at all
+(`guardian:unreachable`, rc 124). Under host pressure (swap full, OOM kills, load 120 on 4 cores, 23/12 20:10) the
+two slow probes, run one after the other with 90 s + 120 s of their own plus the systemctl calls, overran it. They now
+start together at once and every wait is cut to one deadline (BUDGET_S, under the declaration's timeout): a probe that
+does not answer in time becomes its own incident (door:telegram / deploy:unreadable, rc 124) and the rest of the
+report still arrives.
 """
-import json, os, shutil, subprocess, urllib.request
+import json, os, shutil, signal, subprocess, time, urllib.request
 
 MODULE = "core"
+BUDGET_S = float(os.environ.get("WALTER_CORE_CHECK_BUDGET_S", "200"))   # < timeout_seconds of contracts/maintenance.json
+DEADLINE = time.monotonic() + BUDGET_S
+
+
+def left(cap):
+    """Seconds a wait may still take: its own cap, never past the watchdog's deadline (at least 1 s)."""
+    return max(1.0, min(cap, DEADLINE - time.monotonic()))
+
+
 def _enabled(unit):
     try:
         return subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True,
@@ -32,9 +48,36 @@ LOAD_PER_CORE, MIN_AVAILABLE_MIB, MAX_DISK_PCT = 2.0, 1000, 90
 
 def sh(*cmd, timeout=60):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=left(timeout))
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(cmd, 124, "", str(exc))
+
+
+def start(*cmd):
+    """A slow probe started now, read later by finish(): the slow ones run side by side, not one after the other."""
+    try:
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd, 124, "", str(exc))
+
+
+def finish(p, timeout):
+    """Its result within min(timeout, the deadline); past it, the probe and its children are stopped and rc = 124."""
+    if isinstance(p, subprocess.CompletedProcess):
+        return p
+    try:
+        so, se = p.communicate(timeout=left(timeout))
+        return subprocess.CompletedProcess(p.args, p.returncode, so, se)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return subprocess.CompletedProcess(p.args, 124, "", "timeout")
 
 
 def inc(key, kind, severity, summary, evidence=None, level="G0"):
@@ -55,13 +98,16 @@ def engine_health():
         token = open(f"{instance()}/bootstrap/engine/api.token").read().strip()
         req = urllib.request.Request("http://127.0.0.1:8895/v1", data=json.dumps({"version": 1, "op": "health"}).encode(),
                                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=left(10)) as r:
             return json.loads(r.read())
     except Exception as exc:  # noqa: BLE001 — the error class only (no URL with a secret here, no token)
         return {"_error": type(exc).__name__}
 
 
 out = []
+# the two slow probes first, together (each one tens of seconds under load), then the quick checks while they run
+door_probe = start("walter-telegram", "check") if active("walter-telegram") else None
+deploy_probe = start("walter", "deploy", "check", "--json")
 for unit, severity in UNITS.items():
     if not active(unit):
         out.append(inc(f"service:{unit}", "service_down", severity, f"Le service {unit} n'est pas actif.", {"unit": unit}, "G1"))
@@ -69,8 +115,8 @@ if active(ENGINE):
     h = engine_health()
     if h.get("_error") or h.get("ok") is False:
         out.append(inc("engine:api", "service_unhealthy", "critical", "Walter Engine ne répond pas sur son API (:8895).", h, "G1"))
-if active("walter-telegram"):
-    r = sh("walter-telegram", "check", timeout=90)
+if door_probe is not None:
+    r = finish(door_probe, 90)
     try:
         door = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -86,7 +132,7 @@ if _enabled("walter-voice"):
                        {"unit": "walter-voice"}, "G1"))
     else:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8892/health", timeout=10) as resp:
+            with urllib.request.urlopen("http://127.0.0.1:8892/health", timeout=left(10)) as resp:
                 vh = json.loads(resp.read())
         except Exception as exc:  # noqa: BLE001
             vh = {"_error": type(exc).__name__}
@@ -112,7 +158,7 @@ pct = int(d.used * 100 / d.total)
 if pct >= MAX_DISK_PCT:
     out.append(inc("host:disk", "resource", "high", f"Disque / plein à {pct} %.", {"used_pct": pct}))
 # Deploy freshness (2026-11-11 incident: fixed library on disk, old code in RAM for 4 h while every check said ok).
-r = sh("walter", "deploy", "check", "--json", timeout=120)
+r = finish(deploy_probe, 120)
 try:
     dep = json.loads(r.stdout)
     if r.returncode not in (0, 1) or not isinstance(dep.get("services"), list):
@@ -132,5 +178,5 @@ try:
                             "behind_s": row.get("behind_s"), "repair": plan.get(u)}, "G1"))
 except (ValueError, AttributeError, TypeError):
     out.append(inc("deploy:unreadable", "check_failed", "warning", "walter deploy check ne répond pas correctement.",
-                   {"rc": r.returncode}))
+                   {"rc": r.returncode, **({"timeout_s": round(BUDGET_S)} if r.returncode == 124 else {})}))
 print(json.dumps(out, ensure_ascii=False))
