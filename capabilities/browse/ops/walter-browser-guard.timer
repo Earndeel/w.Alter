@@ -1,0 +1,11 @@
+# Every 5 min. See walter-browser-guard.service.
+[Unit]
+Description=Walter browse — memory guard of the browser engines
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

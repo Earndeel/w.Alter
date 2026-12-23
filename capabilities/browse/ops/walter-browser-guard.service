@@ -1,0 +1,16 @@
+# Memory guard of the browser engines (owner 2026-12-01, « gérer ces problèmes de saturation navigateur »): before an
+# engine reaches its cgroup MemoryHigh (throttled into swap, tabs frozen), close the tabs nobody uses, reload the
+# pre-loaded tab, and only if that is not enough and nothing is in use, restart the browser or its server process.
+# Deterministic, no model; the guardian's engine_unresponsive restart stays the last resort. Code: runtime/conversation.py guard.
+# Install: copy this unit and the timer to /etc/systemd/system/, then `systemctl enable --now walter-browser-guard.timer`.
+[Unit]
+Description=Walter browse — memory guard of the browser engines
+After=cloakbrowser-max.service camoufox-max.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/walter-python /walter/capabilities/browse/runtime/conversation.py guard
+Nice=10
+TimeoutStartSec=420
+SuccessExitStatus=2

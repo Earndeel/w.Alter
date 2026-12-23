@@ -40,7 +40,14 @@ HOMES = {"/tmp", str(Path.home() / ".camoufox-max-data")}
 
 IDENTITIES = {"anonymous", "personal", "temporary"}
 NETWORK_MODES = {"local", "vpn", "proxy"}
-KNOWN_COUNTRIES = {"FR", "US", "TH", "NL", "JP", "SG"}
+# Broad ISO 3166-1 alpha-2 allowlist (common NordVPN / exit countries) + format validation
+KNOWN_COUNTRIES = {
+    "AE", "AL", "AR", "AT", "AU", "BA", "BE", "BG", "BR", "CA", "CH", "CL", "CO", "CR", "CY", "CZ",
+    "DE", "DK", "EE", "ES", "FI", "FR", "GB", "GE", "GR", "HK", "HR", "HU", "ID", "IE", "IL", "IN",
+    "IS", "IT", "JP", "KR", "LT", "LU", "LV", "MD", "MK", "MX", "MY", "NL", "NO", "NZ", "PE", "PH",
+    "PL", "PT", "RO", "RS", "SE", "SG", "SI", "SK", "TH", "TR", "TW", "UA", "UK", "US", "VN", "ZA",
+}
+_ISO_COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 SESSION_TTL_SECONDS = 30 * 60
 STATE_FILENAME = "state.json"
 STORAGE_FILENAME = "storage-state.json"
@@ -199,8 +206,10 @@ class SessionManager:
             raise SessionError(f"unknown identity {identity!r}")
         if network not in NETWORK_MODES:
             raise SessionError(f"unknown network mode {network!r}")
-        if country and country.upper() not in KNOWN_COUNTRIES:
-            raise SessionError(f"unknown country {country!r}")
+        if country:
+            code = country.strip().upper()
+            if not _ISO_COUNTRY_RE.match(code) or code not in KNOWN_COUNTRIES:
+                raise SessionError(f"unknown country {country!r}")
         sid = session_id or f"wb-{uuid.uuid4().hex[:12]}"
         with self._lock:
             if sid in self._live:

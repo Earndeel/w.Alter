@@ -31,8 +31,10 @@ RestartSec=10
 TimeoutStartSec=120
 TimeoutStopSec=30
 KillMode=mixed
-MemoryHigh=1G
-MemoryMax=2G
+# Memory ceiling synced with camoufox-max (2026-11-29: pre-loaded chat tab + conversation tab exceed 1G and
+# throttle into swap at MemoryHigh=1G; same budget as camoufox-max-memory.conf).
+MemoryHigh=2560M
+MemoryMax=3584M
 OOMPolicy=continue
 StandardOutput=append:/var/log/cloakbrowser-max.log
 StandardError=append:/var/log/cloakbrowser-max.log

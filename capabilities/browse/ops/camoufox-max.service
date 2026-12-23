@@ -1,0 +1,35 @@
+# Camoufox MAX stealth Firefox server (W.Alter, :9377).
+# Install: copy to /etc/systemd/system/, then install drop-ins from ops/camoufox-max-*.conf into
+# /etc/systemd/system/camoufox-max.service.d/.
+[Unit]
+Description=Camoufox MAX stealth browser server (W.Alter)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/walter/capabilities/browse/engine
+# 2026-11-11: no longer loads ~/.hermes/.env (Hermes API keys); the server reads only CAMOFOX_* settings set here and in the drop-ins
+# Node and Python Camoufox use incompatible cache formats; keep Node isolated.
+Environment=HOME=/root/.camoufox-node-home
+Environment=CAMOFOX_MAX_PORT=9377
+Environment=CAMOFOX_MAX_HOST=127.0.0.1
+Environment=CAMOFOX_DATA_DIR=/root/.camoufox-max-data
+Environment=NODE_ENV=production
+ExecStartPre=/usr/bin/test -x /root/.camoufox-node-home/.cache/camoufox/camoufox-bin
+ExecStart=/usr/bin/node /walter/capabilities/browse/engine/server-max.js
+Restart=always
+RestartSec=10
+TimeoutStartSec=120
+TimeoutStopSec=30
+KillMode=mixed
+StandardOutput=append:/var/log/camoufox-max.log
+StandardError=append:/var/log/camoufox-max.log
+
+[Install]
+WantedBy=multi-user.target
+
+# Memory guard is maintained separately in camoufox-max.service.d/10-memory-guard.conf.

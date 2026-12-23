@@ -19,9 +19,15 @@ const { expandMacro } = require('./lib/macros');
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
+app.use((req, res, next) => {
+  inflight += 1;
+  if (req.path !== '/health') lastRequestAt = Date.now();
+  res.on('close', () => { inflight -= 1; });
+  next();
+});
 
 const PORT = parseInt(process.env.CAMOFOX_MAX_PORT || '9378');
-const HOST = process.env.CAMOFOX_MAX_HOST || '0.0.0.0';
+const HOST = process.env.CAMOFOX_MAX_HOST || '127.0.0.1';
 // Engine (2026-10-26): camoufox (Firefox, default) or chromium (CloakBrowser: Chromium patched at the C++ level, for
 // sites that need a Chromium browser). Same HTTP API, exit, identity rules and owner-cookie rule on both; one server
 // process per engine (camoufox-max :9377, cloakbrowser-max :9378).
@@ -29,6 +35,61 @@ const ENGINE = process.env.CAMOFOX_ENGINE === 'chromium' ? 'chromium' : 'camoufo
 const CAMOUFOX_HEADLESS = process.env.CAMOUFOX_HEADLESS !== 'false';
 const CONTEXT_DIR = process.env.CAMOFOX_DATA_DIR || 
   path.join(process.env.HOME || os.homedir(), '.camoufox-max-data');
+const STATE_TOKEN_FILE = process.env.CAMOFOX_STATE_TOKEN_FILE ||
+  path.join(CONTEXT_DIR, 'state-api.token');
+
+function loadOrCreateStateToken() {
+  const fromEnv = (process.env.CAMOFOX_STATE_TOKEN || '').trim();
+  if (fromEnv) return fromEnv;
+  fs.mkdirSync(CONTEXT_DIR, { recursive: true, mode: 0o700 });
+  try {
+    const existing = fs.readFileSync(STATE_TOKEN_FILE, 'utf8').trim();
+    if (existing) {
+      try { fs.chmodSync(STATE_TOKEN_FILE, 0o600); } catch (_) {}
+      return existing;
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(STATE_TOKEN_FILE, generated + '\n', { mode: 0o600, flag: 'wx' });
+    fs.chmodSync(STATE_TOKEN_FILE, 0o600);
+    return generated;
+  } catch (e) {
+    if (e.code === 'EEXIST') {
+      const existing = fs.readFileSync(STATE_TOKEN_FILE, 'utf8').trim();
+      if (existing) {
+        try { fs.chmodSync(STATE_TOKEN_FILE, 0o600); } catch (_) {}
+        return existing;
+      }
+    }
+    fs.writeFileSync(STATE_TOKEN_FILE, generated + '\n', { mode: 0o600 });
+    fs.chmodSync(STATE_TOKEN_FILE, 0o600);
+    return generated;
+  }
+}
+
+const STATE_API_TOKEN = loadOrCreateStateToken();
+
+function extractStateToken(req) {
+  const headerToken = req.get('x-walter-session-token');
+  if (typeof headerToken === 'string' && headerToken.trim()) return headerToken.trim();
+  const auth = req.get('authorization');
+  if (typeof auth === 'string') {
+    const match = auth.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1].trim()) return match[1].trim();
+  }
+  return '';
+}
+
+function isValidStateToken(provided) {
+  if (typeof provided !== 'string' || !provided || !STATE_API_TOKEN) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(STATE_API_TOKEN, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_SNAPSHOT_NODES = 500;
@@ -365,6 +426,7 @@ async function getSession(userId) {
       const context = await b.newContext({ viewport: { width: 1280, height: 720 } });   // no owner state, ever
       session = { context, tabGroups: new Map(), lastAccess: Date.now(), route: 'third-party-exit', exitServer: proxy.server };
       sessions.set(key, session);
+      followPopups(session);
       console.log(`🦊 MAX Session ${key} created on the third-party exit ${proxy.server} (own browser, no owner state)`);
       session.lastAccess = Date.now();
       return session;
@@ -396,10 +458,29 @@ async function getSession(userId) {
     const context = await b.newContext(contextOptions);
     session = { context, tabGroups: new Map(), lastAccess: Date.now(), route };
     sessions.set(key, session);
+    followPopups(session);
     console.log(`🦊 MAX Session created for user ${key}`);
   }
   session.lastAccess = Date.now();
   return session;
+}
+
+// A window a page opens by itself (« Continuer avec Google », an OAuth or payment pop-up) becomes a tab of the same
+// session, listed by GET /tab/popups, so a caller can drive it like any tab (2026-12-14: Claude's Google sign-in).
+function followPopups(session) {
+  session.popups = [];
+  session.context.on('page', async (page) => {
+    let opener = null;
+    try { opener = await page.opener(); } catch (e) { opener = null; }
+    if (!opener) return;                                       // a tab opened through /tab/new, already registered
+    const group = getTabGroup(session, 'popups');
+    const tabState = createTabState(page);
+    const tabId = crypto.randomUUID();
+    group.set(tabId, tabState);
+    forgetOnClose(group, tabId, tabState);
+    session.popups.push({ tabId, at: Date.now() });
+    if (session.popups.length > 20) session.popups.shift();
+  });
 }
 
 function getTabGroup(session, listItemId) {
@@ -425,6 +506,37 @@ function createTabState(page) {
     networkCaptureErrors: [],
     removeNetworkCapture: null,
   };
+}
+
+// A page closed by itself or crashed is forgotten with its captures (it stayed in its group until /tab/close).
+function forgetOnClose(group, tabId, tabState) {
+  tabState.page.once('close', () => {
+    if (tabState.removeNetworkCapture) tabState.removeNetworkCapture();
+    tabState.networkCaptures = [];
+    if (group.get(tabId) === tabState) group.delete(tabId);
+  });
+}
+
+// Memory seen from inside (2026-12-01): this process, its cgroup (browser + this server) and the tabs it holds, so
+// the callers' keepalive can recycle before the cgroup reaches MemoryHigh (throttled into swap, tabs frozen).
+let inflight = 0;
+let lastRequestAt = Date.now();
+function cgroupMemory() {
+  try {
+    const rel = fs.readFileSync('/proc/self/cgroup', 'utf8').trim().split('\n').find((l) => l.startsWith('0::'));
+    const dir = path.join('/sys/fs/cgroup', rel.slice(3));
+    const num = (f) => { const v = fs.readFileSync(path.join(dir, f), 'utf8').trim(); return v === 'max' ? null : Number(v); };
+    return { current: num('memory.current'), high: num('memory.high'), max: num('memory.max') };
+  } catch (e) { return null; }
+}
+function memoryView() {
+  let tabs = 0;
+  for (const session of sessions.values()) for (const group of session.tabGroups.values()) tabs += group.size;
+  const m = process.memoryUsage();
+  let swap = 0;   // a leaked heap is swapped out: rss alone hides it
+  try { swap = 1024 * Number((fs.readFileSync('/proc/self/status', 'utf8').match(/VmSwap:\s+(\d+)/) || [])[1] || 0); } catch (e) {}
+  return { node_rss: m.rss, node_swap: swap, node_heap: m.heapUsed, cgroup: cgroupMemory(), tabs, sessions: sessions.size,
+           inflight: Math.max(0, inflight - 1), idle_s: Math.round((Date.now() - lastRequestAt) / 1000) };
 }
 
 function attachNetworkCapture(tabState) {
@@ -690,6 +802,23 @@ app.post('/exits/reset', async (req, res) => {
   }
 });
 
+// Pop-ups the session's pages opened (newest last): tab id, address without query, open or closed. Never cookies.
+app.get('/tab/popups', async (req, res) => {
+  try {
+    const session = await getSession(String(req.query.userId || 'default'));
+    const group = session.tabGroups.get('popups') || new Map();
+    const out = (session.popups || []).map((p) => {
+      const t = group.get(p.tabId);
+      let url = null;
+      try { url = t ? t.page.url().replace(/[?#].*$/, '') : null; } catch (e) { url = null; }
+      return { tabId: p.tabId, at: new Date(p.at).toISOString(), open: !!t, url };
+    });
+    res.json({ ok: true, popups: out });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.post('/tab/new', async (req, res) => {
   try {
     const { userId, listItemId } = req.body;
@@ -702,9 +831,12 @@ app.post('/tab/new', async (req, res) => {
       if (msg.type() === 'error') console.error('🦊 MAX browser console.error:', msg.text());
     });
     const tabState = createTabState(page);
-    attachNetworkCapture(tabState);
+    // 2026-12-01 (owner « saturation navigateur »): network capture keeps up to 80 parsed JSON responses per tab in
+    // this process; a chat tab (ChatGPT) never reads them, so a caller can say `capture: false`.
+    if (req.body.capture !== false) attachNetworkCapture(tabState);
     const tabId = crypto.randomUUID();
     group.set(tabId, tabState);
+    forgetOnClose(group, tabId, tabState);
     res.json({ ok: true, tabId, listItemId: listItemId || 'default' });
   } catch (e) {
     console.error('Error creating tab:', e);
@@ -758,6 +890,7 @@ app.post('/tabs', async (req, res) => {
     attachNetworkCapture(tabState);
     const tabId = crypto.randomUUID();
     group.set(tabId, tabState);
+    forgetOnClose(group, tabId, tabState);
     if (url) {
       const finalUrl = expandMacro(url);
       tabState.visitedUrls.add(finalUrl);
@@ -1073,7 +1206,10 @@ app.post('/tab/screenshot', async (req, res) => {
     // optional clip {x, y, width, height} in CSS pixels of the viewport: one element of the page as an image
     // (a chat service's map or chart widget, 2026-11-29)
     const ok = clip && ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(clip[k])) && clip.width > 0 && clip.height > 0;
-    const buffer = await found.tabState.page.screenshot(ok ? { clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } } : { fullPage: false });
+    const opts = ok ? { clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } } : { fullPage: false };
+    // optional JPEG (Portal live view, 2026-12-01): a fraction of the PNG's weight at large viewports
+    if (req.body.type === 'jpeg') { opts.type = 'jpeg'; opts.quality = Math.max(30, Math.min(95, Number(req.body.quality) || 80)); }
+    const buffer = await found.tabState.page.screenshot(opts);
     res.json({ ok: true, buffer: buffer.toString('base64') });
   } catch (e) {
     console.error('Error taking screenshot:', e);
@@ -1204,9 +1340,23 @@ app.post('/session/cookies', async (req, res) => {
   }
 });
 
+// List active session metadata (userId + route + tab count only; never cookies or secrets).
+app.get('/sessions', (req, res) => {
+  const list = [];
+  for (const [userId, s] of sessions) {
+    let tabs = 0;
+    for (const g of s.tabGroups.values()) tabs += g.size;
+    list.push({ userId, route: s.route || 'direct', tabs, lastAccess: s.lastAccess });
+  }
+  res.json({ ok: true, engine: ENGINE, sessions: list });
+});
+
 // Export full storage state (cookies + localStorage origins) in Playwright
 // storageState format, for the Walter Session Manager save/load lifecycle.
 app.get('/session/state', async (req, res) => {
+  if (!isValidStateToken(extractStateToken(req))) {
+    return res.status(403).json({ ok: false, error: 'session state export requires internal token' });
+  }
   try {
     const userId = String(req.query.userId || req.query.user_id || 'default');
     const session = await getSession(userId);
@@ -1246,17 +1396,28 @@ app.get('/session/state', async (req, res) => {
   }
 });
 
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, session] of sessions) {
-    if (now - session.lastAccess > SESSION_TIMEOUT_MS) {
-      session.context.close().catch(() => {});
-      sessions.delete(key);
-      releaseExitBrowser(session.exitServer).catch(() => {});
-      console.log(`🦊 MAX Expired session: ${key}`);
+function startBackgroundTimers() {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [key, session] of sessions) {
+      if (now - session.lastAccess > SESSION_TIMEOUT_MS) {
+        session.context.close().catch(() => {});
+        sessions.delete(key);
+        releaseExitBrowser(session.exitServer).catch(() => {});
+        console.log(`🦊 MAX Expired session: ${key}`);
+      }
     }
-  }
-}, 60000);
+  }, 60000);
+  if (DEFAULT_PROXY) setInterval(resyncExitIdentity, 5 * 60 * 1000).unref();
+  // Health check every 30 seconds
+  setInterval(async () => {
+    try {
+      await ensureBrowserHealthy();
+    } catch (e) {
+      console.error('🦊 MAX Health check failed:', e.message);
+    }
+  }, 30000);
+}
 
 // Health check endpoint
 app.get('/health', async (req, res) => {
@@ -1270,12 +1431,23 @@ app.get('/health', async (req, res) => {
     geoip: true,
     persistent_context: true,
     sessions: sessions.size,
-    browserConnected: alive
+    browserConnected: alive,
+    memory: memoryView(),
   });
 });
 
 // Restart browser endpoint
 app.post('/restart', async (req, res) => {
+  // `process: true` (2026-12-01): this server's own heap grows over days (camoufox-max: 1.7 GB after 18 days); the
+  // caller asks for it only when nothing is in use; systemd (Restart=always) starts a fresh process.
+  if (req.body && req.body.process === true) {
+    res.json({ ok: true, message: 'Server process restarting' });
+    setTimeout(async () => {
+      if (browser) await browser.close().catch(() => {});
+      process.exit(0);
+    }, 200);
+    return;
+  }
   try {
     if (browser) {
       await browser.close().catch(() => {});
@@ -1287,20 +1459,6 @@ app.post('/restart', async (req, res) => {
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
-});
-
-const httpServer = app.listen(PORT, HOST, () => {
-  console.log(`🦊 MAX server (${ENGINE}) running on ${HOST}:${PORT}`);
-  console.log(`   humanize: 2.0, geoip: true, persistent_context: true`);
-  console.log(`   health: http://localhost:${PORT}/health`);
-});
-
-// Boot the browser under systemd supervision, rather than waiting for the
-// first request. A failed launch makes the service fail and lets systemd
-// restart it; a listening Node process with no browser is not "healthy".
-ensureBrowser().catch((error) => {
-  console.error('🦊 MAX startup failed:', error?.stack || error);
-  httpServer.close(() => process.exit(1));
 });
 
 // Browser health check and auto-restart
@@ -1324,7 +1482,6 @@ async function resyncExitIdentity() {
     console.log(`🦊 MAX exit identity check failed: ${e.message}`);
   }
 }
-if (DEFAULT_PROXY) setInterval(resyncExitIdentity, 5 * 60 * 1000).unref();
 
 async function isBrowserAlive() {
   if (!browser) return false;
@@ -1346,15 +1503,6 @@ async function ensureBrowserHealthy() {
   }
   return browser;
 }
-
-// Health check every 30 seconds
-setInterval(async () => {
-  try {
-    await ensureBrowserHealthy();
-  } catch (e) {
-    console.error('🦊 MAX Health check failed:', e.message);
-  }
-}, 30000);
 
 // Keyboard type endpoint - types text character by character
 app.post('/tab/keyboard-type', async (req, res) => {
@@ -1391,6 +1539,23 @@ app.post('/tab/keyboard-press', async (req, res) => {
   }
 });
 
+// Viewport of one tab (Portal browser pane, owner 2026-12-01: the page takes the pane's size, or a device preset)
+app.post('/tab/viewport', async (req, res) => {
+  try {
+    const { userId, tabId } = req.body;
+    const width = Math.round(Number(req.body.width)), height = Math.round(Number(req.body.height));
+    if (!(width >= 200 && width <= 3840 && height >= 200 && height <= 2400)) return res.status(400).json({ error: 'width 200-3840, height 200-2400' });
+    const session = await getSession(userId || 'default');
+    const found = findTab(session, tabId);
+    if (!found) return res.status(404).json({ error: 'Tab not found' });
+    await found.tabState.page.setViewportSize({ width, height });
+    res.json({ ok: true, width, height });
+  } catch (e) {
+    console.error('Error setting viewport:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Mouse click at coordinates
 app.post('/tab/click-at', async (req, res) => {
   try {
@@ -1407,3 +1572,34 @@ app.post('/tab/click-at', async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
+
+if (require.main === module) {
+  startBackgroundTimers();
+  const httpServer = app.listen(PORT, HOST, () => {
+    console.log(`🦊 MAX server (${ENGINE}) running on ${HOST}:${PORT}`);
+    console.log(`   humanize: 2.0, geoip: true, persistent_context: true`);
+    console.log(`   health: http://localhost:${PORT}/health`);
+  });
+
+  // Boot the browser under systemd supervision, rather than waiting for the
+  // first request. A failed launch makes the service fail and lets systemd
+  // restart it; a listening Node process with no browser is not "healthy".
+  ensureBrowser().catch((error) => {
+    console.error('🦊 MAX startup failed:', error?.stack || error);
+    httpServer.close(() => process.exit(1));
+  });
+}
+
+module.exports = {
+  app,
+  HOST,
+  PORT,
+  ENGINE,
+  CONTEXT_DIR,
+  STATE_TOKEN_FILE,
+  STATE_API_TOKEN,
+  extractStateToken,
+  isValidStateToken,
+  loadOrCreateStateToken,
+  sessions,
+};

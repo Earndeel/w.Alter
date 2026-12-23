@@ -141,6 +141,23 @@ seulement après 3 échecs de suite (une fois par série). Coût mesuré : ≈ 1
 Retour arrière : `systemctl disable --now walter-chat-warm@chatgpt.com.timer` (le code ne sert alors plus que s'il
 reste un état `_warm`, qui expire de lui-même).
 
+**Garde mémoire des navigateurs (2026-12-01, Monsieur : « gérer ces problèmes de saturation navigateur »).** Un moteur qui
+atteint son `MemoryHigh` de cgroup (2,5 Go) est freiné dans le swap et ses onglets gèlent (cloakbrowser-max l'a touché
+323 465 fois en 12 h le 30/11 ; le serveur Node de camoufox-max tenait 1,7 Go après 18 jours). Quatre changements :
+(1) `/tab/new` accepte `capture: false` (les onglets de conversation le passent : la capture réseau gardait jusqu'à
+80 réponses JSON par onglet dans le serveur, que seul `universal_router` lit) ; un onglet fermé ou planté est oublié
+avec ses captures ; (2) `/health` donne `memory` (Node rss + swap, cgroup current/high/max, onglets, requêtes en cours,
+secondes sans requête) et `/restart {"process": true}` relance le processus serveur (systemd `Restart=always`) ;
+(3) `keepalive --idle-close-min 30` ferme aussi l'onglet de conversation le plus récent après 30 min sans usage (il
+reprend à son URL) ; un onglet pré-chargé remplacé après un redémarrage du moteur n'est plus refermé à tort ;
+(4) `conversation.py guard` (`walter-browser-guard.timer`, toutes les 5 min, sans modèle) : au-delà de 75 % du
+`MemoryHigh`, il ferme les onglets que personne n'utilise, fait recharger l'onglet pré-chargé par son keepalive, puis,
+si cela ne suffit pas et que rien n'est en cours (aucune requête depuis 2 min, aucun verrou de conversation), relance
+le navigateur, ou le processus serveur au-delà de 700 Mo (rss + swap) ; l'onglet pré-chargé est recréé aussitôt.
+Le redémarrage `engine_unresponsive` du gardien reste le dernier recours. Retour arrière :
+`systemctl disable --now walter-browser-guard.timer` ; fichiers d'avant dans
+`@instance/backups/changes/2026-12-01-navigateur-saturation/`.
+
 **Réponse riche en Markdown (2026-11-29, mode GPT web du Portal).** En plus de `reply` (texte affiché), une conversation
 rend `reply_markdown` : la réponse convertie depuis le DOM (titres, listes imbriquées, tableaux, code avec langage,
 citations, gras/italique, images `![alt](src)`). Les sources de ChatGPT deviennent une mention discrète `*(Source +1)*`
@@ -164,6 +181,42 @@ paragraphe se fermait et les pastilles sortaient vides). Côté Portal (`ui/app.
 Cloud « Genai » servie au Portal connecté par `/ui/config`, accès `google-maps`), repli automatique sur Leaflet 1.9.4
 (copié dans `ui/`, tuiles OpenStreetMap assombries) si la clé manque ou si Google la refuse, popover des sources (feuille en
 bas sur téléphone). La page figée ne lance toujours aucun code : le Portal l'écoute de l'extérieur.
+
+**Fiche d'un élément souligné (2026-11-30, Monsieur : « Oui, construis »).** Sur chatgpt.com, un clic sur un mot
+souligné en pointillés (`<Entity value category/>` dans la conversation) ouvre une fiche à droite. Browse la demande
+directement au site, sans ouvrir la fiche dans la page : `conversation.entity(host, capability, name, conversation=,
+category=, message_id=, extra=)` (client public `walter_browse.converse.entity`) exécute `_ENTITY_JS` dans un onglet
+léger du même site (`/robots.txt`, mêmes cookies, sans l'application ; état `conversations/entity-tabs/`, fermé après
+15 min sans usage par le keepalive) : jeton de `/api/auth/session` (gardé 20 min), entités lues dans
+`/backend-api/conversation/<id>` (nom normalisé : exact, préfixe, contient), puis `POST /backend-api/sidebar/conversation`
+(`generic_entity`). Le flux SSE (delta v1 : messages entiers, `patch`/`append`/`remove`, suites nues) est rejoué par
+`_sse_message` ; `_entity_panel` en tire texte (Markdown avec jetons ⟦cN⟧ pastille, ⟦gN⟧ galerie, ⟦vN⟧ vidéo), citations,
+galeries d'éléments liés (image, nom, sous-titre, catégorie + désambiguïsation pour ouvrir leur propre fiche), vidéos
+YouTube, sources. Images téléchargées côté serveur (jamais liées à distance, ≤ 48). Fiche en cache chez ChatGPT : ≈ 1 s ;
+fiche générée à la demande : 14–22 s. Fiche vide = `empty_panel` (jamais mise en cache). Portes : walter-llm
+`POST /v1/web/entity`, moteur op `gpt.entity` (cache disque 7 jours par session, demandes simultanées fusionnées), Portal
+`#gpt-entity` (panneau 420 px, superposé ≤ 1180 px, feuille en bas sur téléphone ; retour, Échap ; éléments liés
+préchargés à l'ouverture et au survol).
+**Fiche d'un lieu (2026-12-01, Monsieur : « ça n'a pas fonctionné la fiche »).** Les lieux (restaurants…) sont des
+références `turnXbusinessN` : `<Entity ref value={…name}/>` sans valeur littérale, ou `\ue200entity\ue202["turn…business7","Nom"]`
+(référence d'abord). `_ENTITY_JS` reconnaît les deux formes et lit dans les métadonnées de la réponse l'action
+`open_entity_detail` (requête, catégorie `local_business`, `extraParams`, envoyés comme le fait l'interface avec
+`genui_place`). La fiche d'un lieu arrive en deux messages : `_sse_messages` les lit tous, `_panel_side` prend dans le
+premier `entity_metadata` → `panel.place` (`_place_facts` : note, avis, prix, adresse, téléphone, site, lien Maps,
+horaires lundi → dimanche) et ses photos pour le carrousel. Le Portal affiche « ouvert / fermé · ferme à… » à l'heure de
+celui qui regarde, Itinéraire / Appeler / Site web, adresse et téléphone en clair, horaires dépliables.
+**Fiche complétée (2026-11-30, « on y est loin encore… vidéos YouTube, carrousel, deep black, vitesse »).** ChatGPT ne
+met une bande-annonce et un carrousel d'ouverture que dans certaines versions d'une fiche (vérifié en faisant défiler sa
+propre fiche GTA VI : aucune vidéo). `_entity_enrich` complète : carrousel d'ouverture = l'`image_group` du début
+(`images[].image_result`, `panel.hero`), sinon ses requêtes, sinon le nom de l'élément (+ désambiguïsation), cherchés par
+`search_lite.media_images` (page d'images Bing en grand format paysage, sans clé ni quota, copie Bing 1280×720 ; Brave
+images en secours, 2 000 requêtes par mois) ; pour une œuvre (catégorie jeu, film, série, musique) sans vidéo, la
+bande-annonce ou le clip par `search_lite.media_videos` (page de résultats YouTube, vidéos longues ; Brave vidéos en
+secours), placée après la première section (« Bande-annonce » / « Clip »). Cadences partagées `youtube` 0,5 s, `bing` 0,4 s.
+Mesuré : fiche complète 1,4–3,5 s côté Browse (ChatGPT 0,7–2,6 s, compléments ≈ 0,5 s en parallèle, images ≈ 0,1 s).
+Portal : panneau noir, en-tête flottant (titre visible une fois le titre de la fiche passé), carrousel avec points et
+flèches (visionneuse au clic), vidéo lue sur place (lecteur youtube-nocookie chargé seulement au clic), fiches d'une
+réponse préchargées dès qu'elle est à l'écran (12 au plus, 3 à la fois). Cache du moteur en v2 (fichiers 0600).
 
 **Réponse figée, fidèle au site (2026-11-29, « on est quand même loin »).** Le Markdown perd les cartes de lieux,
 notes, vignettes et pastilles de sources ; `wc.snapshot` fige donc la réponse telle que le service l'affiche : son DOM
@@ -210,6 +263,29 @@ découverte et la réparation) :
   comme externe. Limite : sur ChatGPT ce contrôle n'a pas d'attribut stable, la recette retient
   son libellé `aria-label` dans la langue de l'empreinte (thaï) ; si elle change, déclarer le nouveau libellé.
 
+
+## Transcription du service (dictée ChatGPT, 2026-12-14)
+
+`conversation.transcribe(host, capability, audio, mime=, duration_ms=, session=)` (client public
+`walter_browse.converse.transcribe`) fait l'appel de la dictée de chatgpt.com (`POST /backend-api/transcribe`, multipart
+`file` + `duration_ms` → `{text}`) depuis l'onglet léger de la session (le même que les fiches d'entités, jeton de
+`/api/auth/session`), comme la page connectée de Monsieur. `audio=None` prépare seulement l'onglet et la connexion.
+WebM/Opus et WAV acceptés ; ≤ 4 Mio par enregistrement. Utilisé par la dictée en direct du Portal via walter-llm
+(adaptateur `WebDictation`, README de `cognition/router/llm`). Après une modification : redémarrer walter-llm (il importe
+Browse dans son processus).
+
+## Dot, l'agent ChatGPT persistant de Monsieur (2026-12-14)
+
+`runtime/dot.py` (client public `walter_browse.converse.dot(op, …)`, ops `info`, `messages`, `file`, `send`, `answer`) :
+Dot est un salon de messagerie (chatgpt.com/dots/…), pas un échange question/réponse. Lecture = API JSON de la session
+connectée, depuis l'onglet léger (`/backend-api/tbo` → `messaging_room_id`, `/backend-api/messaging/rooms/<salon>/messages
+?limit=N[&before=id]`, les N derniers dans l'ordre ; N ≤ 30 sinon 422, et le « ~ » de l'id encodé dans `before`, vérifié 16/12 ; les choix numérotés de Dot sont dans `message_metadata.option_picker.options` → `choices`) : messages normalisés (auteur owner|dot, Markdown, pièces jointes
+`file`/`link`, autorisation `approval` avec ses choix). Envoi = seulement par la page (le POST porte un
+`OpenAI-Sentinel-Token` que la page calcule) : le texte est collé dans la saisie de la page Dot puis Entrée, et confirmé
+dans l'API. Autorisation = clic sur son bouton dans la page (« Allow once », « Allow for this session », « Always
+allow » + confirmation, « Deny »). L'onglet Dot se ferme après 15 min sans usage. Une requête au service prend ~1 s
+quelle que soit sa taille (mesuré le 14/12). Utilisé par walter-llm `POST /v1/web/dot` (règle `web_services.dot`) et
+le moteur (`walter_engine/dot.py`, conversation Dot du Portal).
 
 ## Choix de la voie par intention et ressource (2026-11-27)
 

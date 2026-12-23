@@ -256,6 +256,35 @@ class CamoufoxMaxClient:
     ) -> dict[str, Any]:
         data = None
         headers = {"Accept": "application/json"}
+        if path.startswith("/session/state"):
+            tok = (os.environ.get("CAMOFOX_STATE_TOKEN") or "").strip()
+            if not tok:
+                cands: list[str | None] = [
+                    os.environ.get("CAMOFOX_STATE_TOKEN_FILE"),
+                    os.path.join(os.environ.get("CAMOFOX_DATA_DIR", ""), "state-api.token") if os.environ.get("CAMOFOX_DATA_DIR") else None,
+                ]
+                _ir = None
+                try:
+                    import subprocess as _sub
+                    _out = _sub.run(["walter", "instance", "path"], capture_output=True, text=True, timeout=3).stdout.strip()
+                    if _out:
+                        _ir = Path(_out)
+                except Exception:
+                    _ir = None
+                if _ir is not None:
+                    _srv = "cloakbrowser-max" if ":9378" in str(self.base_url) else "camoufox-max"
+                    cands.append(str(_ir / "state" / "browse" / _srv / "state-api.token"))
+                cands.append(str(Path.home() / ".camoufox-max-data" / "state-api.token"))
+                for cand in cands:
+                    if cand and Path(cand).is_file():
+                        try:
+                            tok = Path(cand).read_text(encoding="utf-8").strip()
+                            if tok:
+                                break
+                        except OSError:
+                            pass
+            if tok:
+                headers["X-Walter-Session-Token"] = tok
         if payload is not None:
             data = json.dumps(payload, ensure_ascii=False).encode()
             headers["Content-Type"] = "application/json"
@@ -1093,8 +1122,18 @@ class UniversalRouter:
         reading = _wants_content(spec)
 
         authenticated_session = session is not None and (session.identity != 'anonymous' or session.authenticated or session.cookie_count > 0)
-        if authenticated_session and mode != 'auto':
+        live_browser_session = bool(authenticated_session and isinstance(getattr(session, 'labels', None), dict) and session.labels.get('live_browser_session'))
+        if authenticated_session and not live_browser_session and mode != 'auto':
             return RoutedResult(self._error_result(url, spec, 'authenticated browser adapter not qualified; use managed HTTP auto mode'), 'session-http', [])
+        if live_browser_session:
+            # World A managed browser session (created by browser_session / walter-browser):
+            # route strictly through the authenticated browser engine, never anonymous HTTP/Scrapling.
+            if self.camoufox is None:
+                return RoutedResult(self._error_result(url, spec, 'managed browser engine unavailable; anonymous fallback refused'),
+                                    'camoufox-max', [{'backend': 'camoufox-max', 'usable': False}], trace=['LIVE_BROWSER_SESSION'])
+            res = await self._run_backend("camoufox-max", url, spec)
+            ok = not res.error and bool(res.records or res.best_candidate)
+            return RoutedResult(res, 'camoufox-max', [{'backend': 'camoufox-max', 'usable': ok}], trace=['LIVE_BROWSER_SESSION'])
         attempts: list[dict[str, Any]] = []
         last_result: ExtractionResult | None = None
         signals: dict[str, Any] | None = None
@@ -1747,7 +1786,32 @@ async def _run_cli(args: argparse.Namespace) -> int:
             try:
                 session = sctx.load(args.session_id)
             except SessionError:
-                raise SessionError('requested managed session unavailable; anonymous fallback refused') from None
+                # Bridge World A (browser_session / walter-browser live sessions in ~/.cache/walter-browser/)
+                # so `walter_browse(session_id="google-me")` works seamlessly without anonymous fallback.
+                browser_cache = Path.home() / ".cache" / "walter-browser"
+                tab_file = browser_cache / f"{args.session_id}.tab"
+                eng_file = browser_cache / f"{args.session_id}.engine"
+                if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", args.session_id) and tab_file.is_file():
+                    live_eng = "camoufox"
+                    try:
+                        if eng_file.is_file():
+                            live_eng = eng_file.read_text(encoding="utf-8").strip() or "camoufox"
+                    except OSError:
+                        pass
+                    from browse_session import BrowseSession
+                    session = BrowseSession(
+                        id=args.session_id,
+                        identity="personal",
+                        network="local",
+                        persistent=True,
+                        engine=live_eng,
+                        authenticated=True,
+                        labels={"live_browser_session": True},
+                    )
+                    if live_eng in ("chromium", "cloak", "cloakbrowser") and args.camoufox_url == DEFAULT_CAMOFOX_URL:
+                        args.camoufox_url = "http://127.0.0.1:9378"
+                else:
+                    raise SessionError('requested managed session unavailable; anonymous fallback refused') from None
             if args.network != "local" and (session.network, (session.country or "").lower()) != \
                     (args.network, (args.country or "").lower()):
                 raise SessionError(f"session {session.id} leaves through network={session.network} "
@@ -1761,7 +1825,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
                 country=args.country,
             )
         session_trace = session.summary()
-        camoufox_user_id = f"session-{session.id}"
+        is_live_world_a = isinstance(getattr(session, "labels", None), dict) and session.labels.get("live_browser_session")
+        camoufox_user_id = session.id if is_live_world_a else f"session-{session.id}"
         # Session-scoped network: only when explicitly requested (network=vpn + country = NordVPN exit of that
         # country). The browser AND the page reads of this session use that exit; unavailable = refused, never
         # another exit (2026-11-11).

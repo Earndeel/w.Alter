@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 # Seconds between two request starts, before the provider has declared its limits.
-DEFAULT_INTERVAL = {"brave": 1.1, "ddg": 1.5, "parallel": 0.2}
+DEFAULT_INTERVAL = {"brave": 1.1, "ddg": 1.5, "parallel": 0.2, "youtube": 0.5, "bing": 0.4}
 SAFETY = 1.1          # margin over the declared rate (window edges, clock skew between processes)
 MIN_INTERVAL, MAX_INTERVAL = 0.05, 10.0
 

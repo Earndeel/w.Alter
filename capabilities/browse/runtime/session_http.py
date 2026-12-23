@@ -63,5 +63,15 @@ def session_opener(session, url):
         raise SessionError('no managed credential applies to this origin')
     # Only the server-side jar handles values; redirect scope and RFC cookie
     # domain/path/expiry/secure checks remain enforced on each request.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}),
+    # Loopback fixture URLs bypass proxies; external URLs respect configured exit proxy
+    # (never silently leaking the bare server IP via ProxyHandler({})).
+    host = origin[1].lower()
+    if host in ('127.0.0.1', 'localhost', '::1'):
+        proxy_handler = urllib.request.ProxyHandler({})
+    else:
+        proxy = (os.environ.get('WALTER_BROWSE_PROXY') or os.environ.get('HTTPS_PROXY')
+                 or os.environ.get('https_proxy') or os.environ.get('HTTP_PROXY')
+                 or os.environ.get('http_proxy') or '').strip()
+        proxy_handler = urllib.request.ProxyHandler({'http': proxy, 'https': proxy}) if proxy else urllib.request.ProxyHandler()
+    return urllib.request.build_opener(proxy_handler,
         urllib.request.HTTPCookieProcessor(jar), _SameOrigin(origin))
