@@ -12,6 +12,8 @@
 #   nature      durable  : vraie une fois pour toutes ; deux valeurs différentes = contradiction signalée, jamais tranchée
 #               state    : vraie jusqu'à ce qu'une plus récente la remplace (l'ancienne reste, datée, dans « passé »)
 #               many     : plusieurs valeurs vraies ensemble (langues, surnoms…)
+#   speed       J | L | V : vitesse à laquelle la chose change (jamais, sur des années, en quelques semaines) ; par défaut
+#               L pour un « state », J sinon. Sert à la certitude (certainty.py), pas au rangement.
 #   sensitive   true : jamais transmise à un modèle cloud depuis une fiche (lisible par Monsieur localement)
 #   aliases     autres noms de la clé (modèles, sources)
 
@@ -55,6 +57,7 @@ aliases = ["sex", "genre"]
 label = "dernière localisation connue"
 types = ["person", "object"]
 nature = "state"
+speed = "V"
 aliases = ["location", "location_current", "lieu_actuel", "position"]
 
 [residence]

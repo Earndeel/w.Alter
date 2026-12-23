@@ -102,6 +102,11 @@ def nature(key: str) -> str:
     return (vocab().get(key) or {}).get("nature", "state")
 
 
+def speed(key: str) -> str:
+    """How fast the thing itself changes (certainty.HALF_LIFE_DAYS): J never, L over years, V over weeks."""
+    return (vocab().get(key) or {}).get("speed") or ("L" if nature(key) == "state" else "J")
+
+
 def applies(key: str, entity_type: str) -> bool:
     if key.startswith("x."):
         return True
