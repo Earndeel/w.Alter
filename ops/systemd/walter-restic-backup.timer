@@ -1,0 +1,9 @@
+[Unit]
+Description=W.Alter: deduplicated offsite backup every night (after the local PostgreSQL and state.db snapshots)
+
+[Timer]
+OnCalendar=*-*-* 05:10:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

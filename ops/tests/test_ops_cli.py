@@ -39,6 +39,10 @@ def test_installer_is_planned_not_pretended(capsys):
 def test_unknown_and_bad_usage_fail(capsys):
     assert ops_cli.main(["recovery", "everything"]) == 2
     assert ops_cli.main(["nope"]) == 2
+    assert ops_cli.main(["install", "migrations-check", "--keep-dumps"]) == 2
+    assert ops_cli.main(["install", "clean-db-check", "--seeds"]) == 2
+    assert ops_cli.main(["install", "clean-db-check", "--keep-seeds"]) == 2
+    assert ops_cli.main(["install", "clean-db-check", "--seeds", "--keep-seeds", "/tmp/x"]) == 2
 
 
 def test_job_parameters_come_from_configuration(tmp_path, monkeypatch):
@@ -65,9 +69,14 @@ def test_job_parameters_come_from_configuration(tmp_path, monkeypatch):
 
 def test_scripts_carry_no_location_of_their_own():
     from pathlib import Path
+    helpers = {"walter-pg-ordered-dump", "walter-pg-relocate"}
     for script in (Path(__file__).resolve().parents[1] / "backup" / "scripts").iterdir():
+        if not script.is_file():
+            continue
         text = script.read_text()
-        assert "walter-ops backup env" in text and str(Path.home()) + "/" not in text and "/home/" not in text, script.name
+        assert str(Path.home()) + "/" not in text and "/home/" not in text, script.name
+        if script.name not in helpers:
+            assert "walter-ops backup env" in text, script.name
 
 
 def test_a_restore_proven_seconds_ago_counts(monkeypatch):
@@ -76,3 +85,20 @@ def test_a_restore_proven_seconds_ago_counts(monkeypatch):
     assert core.restorability(cfg)["offsite_restore_test"]["ok"] is True
     monkeypatch.setattr(core, "unit_last", lambda unit: {"unit": unit, "result": "success", "last_success_age_h": None})
     assert core.restorability(cfg)["offsite_restore_test"]["ok"] is False
+
+
+def test_a_restore_proof_survives_the_journal_and_reboots(monkeypatch, tmp_path):
+    """2026-12-10: the monthly test's success was read from systemd and a journal that keeps ~5 days; after a reboot
+    or a rotation the proof was gone and the status said « not proven » for most of the month."""
+    import json
+    import time
+    monkeypatch.setattr(core, "unit_last", lambda unit: {"unit": unit, "result": "success", "last_success_age_h": None})
+    monkeypatch.setattr(core, "state_dir", lambda: tmp_path)
+    cfg = {"kinds": {"restore_test": {"unit": "u", "max_age_hours": 840}}}
+    (tmp_path / "restic-restore-test.json").write_text(json.dumps({"at": time.time() - 7 * 86400, "ok": True}))
+    got = core.restorability(cfg)["offsite_restore_test"]
+    assert got["ok"] is True and got["report"]["ok"] is True and 167 < got["last_success_age_h"] < 169
+    (tmp_path / "restic-restore-test.json").write_text(json.dumps({"at": time.time() - 3600, "ok": False}))
+    assert core.restorability(cfg)["offsite_restore_test"]["ok"] is False      # the last run failed: not proven
+    (tmp_path / "restic-restore-test.json").write_text(json.dumps({"at": time.time() - 900 * 3600, "ok": True}))
+    assert core.restorability(cfg)["offsite_restore_test"]["ok"] is False      # too old

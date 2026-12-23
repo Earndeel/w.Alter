@@ -45,6 +45,7 @@ def conn(database):
                      devboard.documents, devboard.sections, devboard.decisions, devboard.decision_links,
                      devboard.readings, devboard.sessions, devboard.activity, devboard.live, devboard.state, devboard.resumes
                      restart identity cascade""")
+        c.execute("delete from devboard.projects where slug <> 'walter'")
     with db.connection() as c:
         yield c
 

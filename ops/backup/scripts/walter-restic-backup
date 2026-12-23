@@ -20,6 +20,7 @@ export RESTIC_CACHE_DIR="${WALTER_RESTIC_CACHE:-/var/cache/walter-restic}"
 WORK=$(mktemp -d "$WALTER_OFFSITE_WORKDIR/walter-restic.XXXXXX"); trap 'rm -rf "$WORK"' EXIT
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 SUMMARY="$WORK/summary.jsonl"
+: > "$SUMMARY"
 FAILED=0
 R=(restic)
 B=(restic backup --host "$(hostname -s)")
@@ -85,21 +86,33 @@ fi
 
 # Retention, pruning and checks. Snapshots tagged `keep` (e.g. the Memory cleanup phase-0 archive, 2026-11-09) are
 # never forgotten by the rotation: removing one is a deliberate `restic forget <id>`.
-"${R[@]}" forget --quiet --keep-tag keep --group-by host,tags --keep-daily "$WALTER_OFFSITE_KEEP_DAILY" --keep-weekly "$WALTER_OFFSITE_KEEP_WEEKLY" \
-  --keep-monthly "$WALTER_OFFSITE_KEEP_MONTHLY" >/dev/null
-if [ "$(date -u +%u)" = 7 ]; then "${R[@]}" prune --quiet >/dev/null && echo "pruned"; "${R[@]}" check --quiet >/dev/null && echo "check ok" || { FAILED=1; echo "ERROR: restic check" >&2; }; fi
-if [ "$(date -u +%d)" = 01 ]; then "${R[@]}" check --quiet --read-data-subset 2% >/dev/null && echo "data check ok" || { FAILED=1; echo "ERROR: restic data check" >&2; }; fi
+if ! "${R[@]}" forget --quiet --keep-tag keep --group-by host,tags --keep-daily "$WALTER_OFFSITE_KEEP_DAILY" \
+  --keep-weekly "$WALTER_OFFSITE_KEEP_WEEKLY" --keep-monthly "$WALTER_OFFSITE_KEEP_MONTHLY" >/dev/null; then
+  FAILED=1; echo "ERROR: restic forget" >&2
+fi
+if [ "$(date -u +%u)" = 7 ]; then
+  if "${R[@]}" prune --quiet >/dev/null; then echo "pruned"; else FAILED=1; echo "ERROR: restic prune" >&2; fi
+  if "${R[@]}" check --quiet >/dev/null; then echo "check ok"; else FAILED=1; echo "ERROR: restic check" >&2; fi
+fi
+if [ "$(date -u +%d)" = 01 ]; then
+  if "${R[@]}" check --quiet --read-data-subset 2% >/dev/null; then echo "data check ok"; else FAILED=1; echo "ERROR: restic data check" >&2; fi
+fi
 
 # What this night really sent, for walter-ops backup status
 stats=$("${R[@]}" stats --mode raw-data --json 2>/dev/null || echo '{}')
 mkdir -p "$WALTER_RESTIC_STATE"
-python3 - "$SUMMARY" "$TS" "$FAILED" "$stats" > "$WALTER_RESTIC_STATE/restic-last.json" <<'PY'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1])] if sys.argv[1] else []
+python3 - "$SUMMARY" "$TS" "$FAILED" "$stats" "$WALTER_RESTIC_STATE/restic-last.json" <<'PY'
+import json, os, sys
+rows = [json.loads(l) for l in open(sys.argv[1])] if sys.argv[1] and os.path.exists(sys.argv[1]) else []
 stats = json.loads(sys.argv[4] or "{}")
-print(json.dumps({"at": sys.argv[2], "ok": sys.argv[3] == "0", "snapshots": rows,
-                  "repository_bytes": stats.get("total_size"), "repository_uncompressed": stats.get("total_uncompressed_size")},
-                 indent=1))
+dest = sys.argv[5]
+tmp = dest + ".tmp"
+with open(tmp, "w") as f:
+    f.write(json.dumps({"at": sys.argv[2], "ok": sys.argv[3] == "0", "snapshots": rows,
+                        "repository_bytes": stats.get("total_size"), "repository_uncompressed": stats.get("total_uncompressed_size")},
+                       indent=1) + "\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, dest)
 PY
 python3 - "$WALTER_RESTIC_STATE/restic-last.json" <<'PY'
 import json, sys

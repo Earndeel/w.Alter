@@ -38,13 +38,17 @@ def export(dest: Path) -> dict:
         if spec["class"] != "reference":
             continue
         where = data.shipped_where(spec)
-        r = _live(["-c", f"copy (select * from {table} where {where}) to stdout with (format csv, header true)"],
-                  timeout=1800)
+        sql = (
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+            f"SELECT count(*) FROM {table} WHERE {where};\n"
+            f"COPY (SELECT * FROM {table} WHERE {where}) TO STDOUT WITH (FORMAT csv, HEADER true);\n"
+            "COMMIT;\n"
+        )
+        r = _live(["-X", "-q", "-A", "-t", "-f", "-"], docker=["-i"], input=sql.encode(), timeout=1800)
         if r.returncode:
             raise RuntimeError(f"export {table}: " + r.stderr.decode()[-300:])
-        raw = r.stdout
-        rows = max(raw.count(b"\n") - 1, 0) if b'"' not in raw else None      # exact count below
-        n = int(_live(["-Atc", f"select count(*) from {table} where {where}"], text=True).stdout.strip())
+        count_line, _, raw = r.stdout.partition(b"\n")
+        n = int(count_line.strip())
         out = dest / f"{table}.csv.zst"
         z = subprocess.run(["zstd", "-q", "-19", "-T2", "-o", str(out)], input=raw, capture_output=True)
         if z.returncode:
@@ -52,7 +56,6 @@ def export(dest: Path) -> dict:
         manifest["tables"][table] = {"module": spec["module"], "rows": n, "bytes": len(raw),
                                      "sha256": hashlib.sha256(raw).hexdigest(),
                                      "columns": raw.split(b"\n", 1)[0].decode()}
-        del rows
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     return manifest
 
@@ -131,16 +134,19 @@ def clean_db_check(*, seeds: Path | None = None, keep_seeds: Path | None = None)
             end loop; end $$""")
         mismatched = sorted(t for t, v in loaded.items() if v["expected"] != v["loaded"])
         others = {t: after_migrations[t] for t in tables if t not in loaded and after_migrations[t]}
-        rx = data.pattern(data.markers())
+        words = data.markers()
+        rx = data.pattern(words)
         all_tables = _psql(name, db, "select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on "
                                      "n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname not in "
                                      "('pg_catalog', 'information_schema')").split()
         leaks = {}
-        for t in all_tables:
-            n = int(_psql(name, db, f"select count(*) from {t} x where x::text ~* $m${rx}$m$").strip())
-            if n:
-                leaks[t] = n
-        report.update(tables_scanned=len(all_tables), markers_checked=len(data.markers()),
+        if rx:
+            quoted_rx = data.dollar_quote(rx)
+            for t in all_tables:
+                n = int(_psql(name, db, f"select count(*) from {t} x where x::text ~* {quoted_rx}").strip())
+                if n:
+                    leaks[t] = n
+        report.update(tables_scanned=len(all_tables) if rx else 0, markers_checked=len(words),
                       reference_loaded=loaded, mismatched=mismatched,
                       rows_written_by_migrations_outside_reference=others,
                       rows_with_private_markers=leaks,

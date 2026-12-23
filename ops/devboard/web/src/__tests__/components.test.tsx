@@ -35,12 +35,16 @@ test("CardPanel ouvre un fichier dans la vue Doc", () => {
   expect(open).toHaveBeenCalledWith("/walter/docs/VISION.md", undefined);
 });
 
-test("Sidebar affiche le compteur de l'inbox", () => {
-  render(<Sidebar view="inbox" summary={{ inbox: 4, open: 6, late_or_stale: 1, decisions: 170, replaced: 3, live: 0,
-                                           pause: null, owner_name: "Camille" }}
-                  docs={[]} vision={[]} onNavigate={() => {}} onSearch={() => {}} />);
-  const nav = screen.getByText("Attend ton accord").closest("button")!;
-  expect(nav).toHaveTextContent("4");
+test("Sidebar (page seule) affiche les projets et le compteur de l'inbox", () => {
+  const go = vi.fn();
+  render(<Sidebar items={[{ id: "home", label: "Accueil" }, { id: "inbox", label: "À toi de jouer", count: 4 },
+                          { id: "h:p", label: "Projets", heading: true },
+                          { id: "p:elie/sir-edmund", label: "Sir Edmund", tone: "wait", count: "45 %" }]}
+                  active="home" onGo={go} onSearch={() => {}} />);
+  expect(screen.getByText("À toi de jouer").closest("button")!).toHaveTextContent("4");
+  act(() => screen.getByText("Sir Edmund").click());
+  expect(go).toHaveBeenCalledWith("p:elie/sir-edmund");
+  expect(screen.getByText("Projets").tagName).toBe("DIV");
 });
 
 test("LiveBadge est masqué si rien n'est en direct", () => {
@@ -79,6 +83,7 @@ test("CardPanel sans actions : pas de bouton, renvoi vers Walter Web", () => {
 test("Reprendre explique ce qui va se passer puis envoie la consigne", async () => {
   const calls: { url: string; body: string; headers: Record<string, string> }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (!init || init.method !== "POST") return new Response("[]");          // the mission's live feed
     calls.push({ url, body: String(init.body), headers: init.headers as Record<string, string> });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }));

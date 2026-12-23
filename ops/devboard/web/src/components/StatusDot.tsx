@@ -1,6 +1,6 @@
 const STYLE: Record<string, string> = {
   wait: "border-wait border-dashed",
-  prog: "border-walter bg-[conic-gradient(#01B7FF_0_50%,transparent_0)]",
+  prog: "border-walter bg-[conic-gradient(#2f7cf6_0_50%,transparent_0)]",
   late: "border-late",
   done: "border-ok bg-ok",
   idle: "border-muted",

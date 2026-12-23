@@ -20,12 +20,16 @@ dir = "store/migrations"
 module = "skills"
 dir = "migrations"
 
+[[migrations]]
+module = "ops"
+dir = "devboard/migrations"
+
 [compare]
 # Schemas the software owns. Retired or personal schemas (public = retired Hindsight, walter_voice, user_model,
 # walter_audit, x_research) are not part of Walter Clean and are not compared.
 # legacy holds the retired pre-2026-10 pipeline tables of the first instance (kept read-only for provenance): the
 # migrations create the empty schema only, so it is not compared either.
-schemas = ["bus", "core", "ingestion", "kardex", "models", "privacy", "runs", "search", "skills", "system", "triage",
+schemas = ["bus", "core", "devboard", "ingestion", "kardex", "models", "privacy", "runs", "search", "skills", "system", "triage",
            "vault", "views", "walter_logs"]
 # Objects created at run time, not by migrations ("TYPE schema.name" patterns): monthly partitions of core.events.
 runtime_objects = ["TABLE core.events_*", "TABLE ATTACH core.events_*", "INDEX core.events_*", "INDEX ATTACH core.events_*",
@@ -41,3 +45,6 @@ module = "router"
 
 [[data]]
 module = "skills"
+
+[[data]]
+module = "ops"

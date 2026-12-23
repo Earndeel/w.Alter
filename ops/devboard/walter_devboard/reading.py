@@ -8,7 +8,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from . import cards, llm
+from . import cards, llm, projects
 from .config import Config
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
@@ -17,18 +17,22 @@ LABEL = {"waiting_owner": "attend le propriétaire", "in_progress": "en cours", 
 KIND = {"user": "propriétaire", "assistant": "agent", "file": "fichier", "compaction": "résumé"}
 NULL_STR = {"type": ["string", "null"]}
 SESSION_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["is_walter_development", "cards", "approvals"],
+    "type": "object", "additionalProperties": False, "required": ["is_development", "cards", "approvals"],
     "properties": {
-        "is_walter_development": {"type": "boolean"},
+        "is_development": {"type": "boolean"},
         "cards": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
             "required": ["ref", "title", "module", "status", "owner", "change", "deadline", "decisions", "files",
-                         "blocks", "evidence"],
+                         "blocks", "evidence"],             # project and steps (2026-12-14): asked, not required
             "properties": {
-                "ref": NULL_STR, "title": {"type": "string"}, "module": NULL_STR,
+                "ref": NULL_STR, "title": {"type": "string"}, "project": NULL_STR, "module": NULL_STR,
                 "status": {"type": "string", "enum": list(cards.STATUSES)},
                 "owner": {"type": "string", "enum": list(cards.OWNERS)},
                 "change": {"type": "string"}, "deadline": NULL_STR,
+                "steps": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False, "required": ["title", "state"],
+                    "properties": {"title": {"type": "string"},
+                                   "state": {"type": "string", "enum": list(cards.STEP_STATES)}}}},
                 "decisions": {"type": "array", "items": {"type": "string"}},
                 "files": {"type": "array", "items": {"type": "string"}},
                 "blocks": {"type": "array", "items": {"type": "string"}},
@@ -70,13 +74,15 @@ def _session_prompt(conn, d: dict) -> list[dict]:
     decisions = conn.execute("""select anchor, date, title from devboard.decisions where removed_at is null
                                 order by date desc, id desc limit 60""").fetchall()
     system = (PROMPTS / "session.md").read_text().replace("{modules}", ", ".join(sorted(cards.known_modules()))) \
+        .replace("{projects}", "\n".join(f"{k} · {v}" for k, v in projects.known(conn).items())) \
         .replace("{decisions}", "\n".join(f"{r['anchor']} · {r['date']} · {r['title']}" for r in decisions) or "(aucune)")
-    known = conn.execute("""select ref, title, module, status from devboard.cards
+    known = conn.execute("""select ref, title, project, module, status from devboard.cards
                             where status not in ('done', 'abandoned') or updated_at > now() - interval '14 days'
                             order by last_activity_at desc limit 150""").fetchall()
     s = d.get("session") or {}
     lines = [f"Chantiers déjà connus (réutilise le numéro si c'est le même) :"]
-    lines += [f"{r['ref']} · {r['module'] or '—'} · {LABEL[r['status']]} · {r['title']}" for r in known] or ["(aucun)"]
+    lines += [f"{r['ref']} · {r['project'] or '—'} · {r['module'] or '—'} · {LABEL[r['status']]} · {r['title']}"
+              for r in known] or ["(aucun)"]
     lines += ["", f"Session {s.get('runtime', '?')} « {s.get('title') or 'sans titre'} », "
                   f"événements {d['from_seq']} à {d['to_seq']} :"]
     lines += [f"[{i['seq']}] {KIND.get(i['kind'], i['kind'])} : {i['text']}" for i in d["items"]]
@@ -118,7 +124,7 @@ def read_session(cfg: Config, conn, session_id: str) -> str:
                                   prompt=_session_prompt(conn, d), schema=SESSION_SCHEMA,
                                   validate=lambda r: cards.validate(conn, r, lo, hi, items=_shown(d)))
                 if result is not None:
-                    if result.get("is_walter_development"):
+                    if result.get("is_development"):
                         dev = True
                         cards.apply(conn, session_id, lo, hi, result, at=_when(d["items"][-1].get("at")))
                     read = True
@@ -161,13 +167,13 @@ def read_task(cfg: Config, conn, task: dict) -> str:
             result = llm.read(cfg, conn, key=llm.key("task", f"{ref}@{task.get('updated_at')}", 1, 2), kind="task",
                               source_ref=ref, from_seq=1, to_seq=2, prompt=_session_prompt(conn, d),
                               schema=SESSION_SCHEMA, validate=lambda r: cards.validate(conn, r, 1, 2, items=_shown(d)))
-            if result is not None and result.get("is_walter_development"):
+            if result is not None and result.get("is_development"):
                 cards.apply(conn, ref, 1, 2, result, at=_when(task.get("updated_at")))
     except llm.Paused:
         return "paused"
     if result is None:
         return "failed"
-    return "done" if result.get("is_walter_development") else "skipped"
+    return "done" if result.get("is_development") else "skipped"
 
 
 def read_decision(cfg: Config, conn, decision_id: int) -> str:

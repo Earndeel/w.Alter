@@ -1,0 +1,8 @@
+[Unit]
+Description=W.Alter: daily Hindsight database backup
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+[Install]
+WantedBy=timers.target

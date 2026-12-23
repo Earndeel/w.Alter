@@ -15,6 +15,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import psycopg
+
 from . import correct, db
 
 BY = "walter-reprise"                     # author of the corrections a resume makes (never « owner »)
@@ -60,8 +62,9 @@ def conversation(ref: str) -> str:
     return "devboard-" + ref.lower()
 
 
-def _card(conn, ref: str) -> dict:
-    card = conn.execute("select * from devboard.cards where ref = %s", (ref,)).fetchone()
+def _card(conn, ref: str, *, lock: bool = False) -> dict:
+    sql = "select * from devboard.cards where ref = %s" + (" for update" if lock else "")
+    card = conn.execute(sql, (ref,)).fetchone()
     if card is None:
         raise ActionError(404, f"carte inconnue {ref}")
     return card
@@ -205,27 +208,40 @@ def running(conn, card_id: int) -> dict | None:
 
 
 def resume(conn, cfg, engine: Engine, ref: str, note: str = "") -> dict:
-    """Start the resume of one card: open (or find) its engine conversation, submit the brief, record it."""
+    """Start the resume of one card: reserve the resume slot first (serialized on the card row), then open its engine
+    conversation, submit the brief, and update the reserved row (marking it failed on any RPC error)."""
     note = str(note or "").strip()[:2000]
-    c = _card(conn, ref)
+    c = _card(conn, ref, lock=True)
     if c["status"] not in RESUMABLE:
         raise ActionError(409, f"statut {c['status']}")
     if running(conn, c["id"]):
         raise ActionError(409, f"{ref} est déjà en cours de reprise")
     text = brief(conn, ref, note, cfg.owner_name)
-    opened = engine.op({"op": "session.open", "interface": cfg.engine_interface, "conversation": conversation(ref),
-                        "principal": {"kind": "owner", "id": cfg.engine_account}, "mode": "interactive",
-                        **({"level": cfg.resume_level} if cfg.resume_level else {})})
-    sid = opened["session_id"]
     n = conn.execute("select count(*) n from devboard.resumes where card_id = %s", (c["id"],)).fetchone()["n"] + 1
     request_id = f"devboard-{ref.lower()}-r{n}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-    sub = engine.op({"op": "turn.submit", "session_id": sid, "message": {"text": text}, "channel": "owner",
-                     "idempotency_key": request_id})
-    walter_session = sub.get("walter_session") or opened.get("walter_session")
-    rid = conn.execute("""insert into devboard.resumes (card_id, session_id, walter_session, request_id, note,
-                                                        status_before)
-                          values (%s, %s, %s, %s, %s, %s) returning id""",
-                       (c["id"], sid, walter_session, request_id, note or None, c["status"])).fetchone()["id"]
+    pending_sid = f"{cfg.engine_interface}/{cfg.engine_account}/{conversation(ref)}"
+    try:
+        with conn.transaction():
+            rid = conn.execute("""insert into devboard.resumes (card_id, session_id, request_id, note, status_before)
+                                  values (%s, %s, %s, %s, %s) returning id""",
+                               (c["id"], pending_sid, request_id, note or None, c["status"])).fetchone()["id"]
+    except psycopg.errors.UniqueViolation:
+        raise ActionError(409, f"{ref} est déjà en cours de reprise") from None
+    sid = pending_sid
+    try:
+        opened = engine.op({"op": "session.open", "interface": cfg.engine_interface, "conversation": conversation(ref),
+                            "principal": {"kind": "owner", "id": cfg.engine_account}, "mode": "interactive",
+                            **({"level": cfg.resume_level} if cfg.resume_level else {})})
+        sid = opened["session_id"]
+        sub = engine.op({"op": "turn.submit", "session_id": sid, "message": {"text": text}, "channel": "owner",
+                         "idempotency_key": request_id})
+        walter_session = sub.get("walter_session") or opened.get("walter_session")
+    except Exception as exc:
+        conn.execute("""update devboard.resumes set session_id = %s, status = 'error', summary = %s, ended_at = now()
+                        where id = %s""", (sid, _line(str(exc), 400) or None, rid))
+        raise
+    conn.execute("""update devboard.resumes set session_id = %s, walter_session = %s where id = %s""",
+                 (sid, walter_session, rid))
     if c["status"] != "in_progress":
         correct.correct(conn, {"ref": ref, "field": "status", "value": "in_progress", "by": "owner",
                                "reason": f"repris par {cfg.owner_name} (bouton « Reprendre »)" + (f" : {note}" if note else "")})
@@ -243,7 +259,7 @@ def resume(conn, cfg, engine: Engine, ref: str, note: str = "") -> dict:
 def abandon(conn, engine: Engine | None, ref: str, reason: str = "") -> dict:
     """The card leaves the board (status abandoned, his reason); a running resume of it is interrupted first."""
     reason = str(reason or "").strip()[:500]
-    c = _card(conn, ref)
+    c = _card(conn, ref, lock=True)
     r = running(conn, c["id"])
     if r and engine is not None:
         try:

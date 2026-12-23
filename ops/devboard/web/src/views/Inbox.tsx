@@ -14,7 +14,7 @@ export function Inbox({ tick, selected, onSelect, summary }: { tick: number; sel
           Lecture des sessions en pause : le quota de l'abonnement Claude est trop haut. Elle reprend toute seule.
         </p>
       )}
-      <div className="flex items-center gap-2 border-b border-[#0d1a21] bg-band px-[18px] pb-1 pt-2.5 text-xs text-soft">
+      <div className="flex items-center gap-2 border-b border-[#242424] bg-band px-[18px] pb-1 pt-2.5 text-xs text-soft">
         <StatusDot kind="wait" />Attend ton accord <span className="text-muted">{cards?.length ?? ""}</span>
       </div>
       {cards?.length === 0 && <p className="px-[18px] py-6 text-muted">Rien n'attend ton accord.</p>}

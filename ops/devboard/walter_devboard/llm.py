@@ -21,7 +21,7 @@ import jsonschema
 
 from .config import Config
 
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "projects-2026-12-14"   # command center: projects + steps (was: walter only)
 POSTE = "devboard_reading"
 FRESH_S = 900
 MAX_ATTEMPTS = 4

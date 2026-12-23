@@ -11,11 +11,15 @@ from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
 
-from . import db
+from psycopg.types.json import Jsonb
+
+from . import db, projects
 
 STATUSES = ("waiting_owner", "in_progress", "paused", "done", "abandoned")
 OWNERS = ("owner", "claude_code", "codex", "walter")
-FIELDS = ("title", "module", "status", "owner", "change", "deadline")
+FIELDS = ("title", "project", "module", "status", "owner", "change", "deadline")
+STEP_STATES = ("done", "current", "todo")
+MAX_STEPS = 8
 MERGE_AT = 0.85
 STOP = {"le", "la", "les", "l", "de", "du", "des", "d", "un", "une", "et", "a", "au", "aux", "en", "pour", "sur",
         "the", "of", "to", "and"}
@@ -86,11 +90,20 @@ def validate(conn, result: dict, from_seq: int, to_seq: int, items: dict[int, st
     if not isinstance(result.get("cards", []), list) or not isinstance(result.get("approvals", []), list):
         raise ValueError("cards/approvals must be lists")
     modules = known_modules()
+    known_projects = projects.known(conn)
     refs = {r["ref"] for r in conn.execute("select ref from devboard.cards")}
     anchors = {r["anchor"] for r in conn.execute("select anchor from devboard.decisions")}
     for c in result.get("cards", []):
         if c.get("ref") and c["ref"] not in refs:
             raise ValueError(f"unknown card {c['ref']}")
+        if c.get("project") and c["project"] not in known_projects:
+            raise ValueError(f"unknown project {c['project']}; allowed: {', '.join(sorted(known_projects))} or null")
+        steps = c.get("steps") or []
+        if not isinstance(steps, list) or len(steps) > MAX_STEPS:
+            raise ValueError(f"steps: a list of at most {MAX_STEPS}")
+        for st in steps:
+            if not isinstance(st, dict) or not (st.get("title") or "").strip() or st.get("state") not in STEP_STATES:
+                raise ValueError("each step needs a title and a state done|current|todo")
         if c.get("module") and c["module"] not in modules:
             raise ValueError(f"unknown module {c['module']}; allowed: {', '.join(sorted(modules))}")
         if c.get("status") not in STATUSES:
@@ -129,11 +142,23 @@ def _match(conn, c: dict):
     if c.get("ref"):
         return conn.execute("select * from devboard.cards where ref = %s", (c["ref"],)).fetchone()
     best, score = None, 0.0
-    for row in conn.execute("select * from devboard.cards where module is not distinct from %s", (c.get("module"),)):
+    for row in conn.execute("""select * from devboard.cards where module is not distinct from %s
+                               and project is not distinct from %s""", (c.get("module"), _project(c))):
         s = similarity(row["title"], c["title"])
         if s > score:
             best, score = row, s
     return best if score >= MERGE_AT else None
+
+
+def _project(c: dict) -> str | None:
+    """A Walter module means the Walter project, whatever the reading said."""
+    return projects.WALTER if c.get("module") else (c.get("project") or None)
+
+
+def _steps(c: dict) -> list[dict] | None:
+    out = [{"title": " ".join(str(st["title"]).split())[:120], "state": st["state"]}
+           for st in (c.get("steps") or [])[:MAX_STEPS] if isinstance(st, dict) and st.get("state") in STEP_STATES]
+    return out or None                                   # no steps shown: keep the ones the card has
 
 
 def _owner(value):
@@ -150,16 +175,18 @@ def apply(conn, session_id: str, from_seq: int, to_seq: int, result: dict, *, at
         ev = _evidence_ok(c.get("evidence"), from_seq, to_seq)
         if not ev:
             continue
-        values = {"title": c["title"].strip()[:200], "module": c.get("module"), "status": c["status"],
-                  "owner": _owner(c.get("owner")), "change": (c.get("change") or "").strip() or None,
-                  "deadline": c.get("deadline") or None}
+        values = {"title": c["title"].strip()[:200], "project": _project(c), "module": c.get("module"),
+                  "status": c["status"], "owner": _owner(c.get("owner")),
+                  "change": (c.get("change") or "").strip() or None, "deadline": c.get("deadline") or None,
+                  "steps": _steps(c)}
         row = _match(conn, c)
         if row is None:
-            row = conn.execute("""insert into devboard.cards (title, module, status, owner, change, deadline,
-                                     waiting_since, created_at, updated_at, last_activity_at)
-                                  values (%(title)s, %(module)s, %(status)s, %(owner)s, %(change)s, %(deadline)s,
+            row = conn.execute("""insert into devboard.cards (title, project, module, status, owner, change, deadline,
+                                     steps, waiting_since, created_at, updated_at, last_activity_at)
+                                  values (%(title)s, %(project)s, %(module)s, %(status)s, %(owner)s, %(change)s,
+                                          %(deadline)s, %(steps)s,
                                           case when %(status)s = 'waiting_owner' then %(at)s end, %(at)s, now(), %(at)s)
-                                  returning *""", {**values, "at": at}).fetchone()
+                                  returning *""", {**values, "steps": Jsonb(values["steps"] or []), "at": at}).fetchone()
             what = "créée"
         else:
             locked = _corrected(conn, row["id"])
@@ -201,6 +228,8 @@ def apply(conn, session_id: str, from_seq: int, to_seq: int, result: dict, *, at
 
 def _update(conn, row, new: dict, at: datetime):
     sets = dict(new)
+    if "steps" in sets:
+        sets["steps"] = Jsonb(sets["steps"])
     if "status" in new:
         sets["waiting_since"] = at if new["status"] == "waiting_owner" else None
     cols = ", ".join(f"{k} = %({k})s" for k in sets)

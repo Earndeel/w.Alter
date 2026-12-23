@@ -17,7 +17,7 @@ W=$(mktemp -d "$WALTER_OFFSITE_WORKDIR/walter-restic-restore.XXXXXX")
 C=$WALTER_PG_CONTAINER; U=$WALTER_PG_USER; DB=$WALTER_RESTORE_SCRATCH_DB
 cleanup() { docker exec "$C" dropdb -U "$U" --if-exists "$DB" >/dev/null 2>&1; rm -rf "$W"; }
 trap cleanup EXIT
-FAIL=0; fail() { FAIL=1; echo "FAIL: $*" >&2; }
+FAIL=0; FAILED=(); fail() { FAIL=1; FAILED+=("$*"); echo "FAIL: $*" >&2; }
 
 echo "== memory"
 docker exec "$C" dropdb -U "$U" --if-exists "$DB" >/dev/null 2>&1; docker exec "$C" createdb -U "$U" "$DB" || fail "scratch database"
@@ -55,4 +55,10 @@ for d in soul config accounts; do
   n=$(diff -rq --no-dereference "$user/$d" "$W/f$user/$d" 2>&1 | wc -l); echo "  $d: $n difference(s)"; [ "$n" = 0 ] || fail "$d differs"
 done
 
+# durable proof (2026-12-10): systemd forgets the run at reboot and the journal keeps a few days; `walter-ops backup
+# status` reads this report (walter_backup/core.py RESTORE_REPORT)
+STATE="$(walter instance path)/state/backup"; mkdir -p "$STATE"
+python3 -c 'import json,os,sys,time; p=sys.argv[1]; t=p+".tmp"
+open(t,"w").write(json.dumps({"at": time.time(), "ok": sys.argv[2] == "0", "failed": sys.argv[3:]})); os.chmod(t, 0o600); os.replace(t, p)' \
+  "$STATE/restic-restore-test.json" "$FAIL" "${FAILED[@]}"
 [ "$FAIL" = 0 ] && echo "restic restore test ok" || { echo "restic restore test FAILED" >&2; exit 1; }

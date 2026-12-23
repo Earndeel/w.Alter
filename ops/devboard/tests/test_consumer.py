@@ -120,7 +120,7 @@ def test_backfill_idempotent(conn, logs, router, gateway, monkeypatch):
               "items": [{"seq": 2, "at": "2026-11-10 10:00:00+00:00", "kind": "user", "text": "fais le lot 3"}]}
     monkeypatch.setattr(reading, "_digest", lambda sid, after: digest if after == 0 else {**digest, "items": [],
                                                                                           "from_seq": 5, "to_seq": 4})
-    answer = {"is_walter_development": True, "approvals": [], "cards": [
+    answer = {"is_development": True, "approvals": [], "cards": [
         {"ref": None, "title": "Mémoire : lot 3", "module": "memory", "status": "in_progress", "owner": "codex",
          "change": "x", "deadline": None, "decisions": [], "files": [], "blocks": [],
          "evidence": [{"seq": 2, "quote": "fais le lot 3"}]}]}
@@ -142,7 +142,7 @@ def test_backfill_keeps_only_dev_sessions(conn, logs, monkeypatch):
 
 
 def test_due_records_commits(conn, logs, reads, tmp_path, monkeypatch):
-    cards.apply(conn, CC, 1, 9, {"is_walter_development": True, "approvals": [], "cards": [
+    cards.apply(conn, CC, 1, 9, {"is_development": True, "approvals": [], "cards": [
         {"ref": None, "title": "Tableau", "module": "ops", "status": "in_progress", "owner": "claude_code",
          "change": "x", "deadline": None, "decisions": [], "files": [], "blocks": [],
          "evidence": [{"seq": 3, "quote": "q"}]}]})

@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import tomllib
+import uuid
 
 from walter_backup import core as backup
 
@@ -58,6 +59,14 @@ def pattern(words: list[str]) -> str:
     return "|".join(re.escape(w) for w in words)
 
 
+def dollar_quote(text: str) -> str:
+    """Wrap text in a PostgreSQL dollar-quoted literal with a random tag guaranteed absent from text."""
+    while True:
+        tag = f"$m_{uuid.uuid4().hex[:12]}$"
+        if tag not in text:
+            return f"{tag}{text}{tag}"
+
+
 def live_tables(schemas: list[str]) -> set[str]:
     rows = _psql("select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace "
                  "where c.relkind in ('r', 'p') and not c.relispartition and n.nspname = any(array[%s])"
@@ -77,13 +86,14 @@ def check() -> dict:
     stale = sorted(set(decl) - live)
     words = markers()
     rx = pattern(words)
+    quoted_rx = dollar_quote(rx) if rx else None
     reference = {}
     for table, spec in sorted(decl.items()):
         if spec["class"] != "reference" or table not in live:
             continue
         where = shipped_where(spec)
         total, shipped = _psql(f"select count(*), count(*) filter (where {where}) from {table}")[0].split("|")
-        hits = int(_psql(f"select count(*) from {table} t where {where} and t::text ~* $m${rx}$m$")[0]) if rx else None
+        hits = int(_psql(f"select count(*) from {table} t where {where} and t::text ~* {quoted_rx}")[0]) if quoted_rx else None
         reference[table] = {"rows": int(total), "shipped": int(shipped), "rows_with_private_markers": hits}
     counts = {c: sum(1 for s in decl.values() if s["class"] == c) for c in CLASSES}
     leaking = sorted(t for t, r in reference.items() if r["rows_with_private_markers"])

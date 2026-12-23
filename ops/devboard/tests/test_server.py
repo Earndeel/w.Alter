@@ -42,7 +42,7 @@ def card(conn, title, module="context", status="in_progress", **kw):
     c = {"ref": None, "title": title, "module": module, "status": status, "owner": "claude_code", "change": "x",
          "deadline": None, "decisions": [], "files": [], "blocks": [], "evidence": [{"seq": 3, "quote": "q"}]}
     c.update(kw)
-    return cards.apply(conn, S, 1, 9, {"is_walter_development": True, "approvals": [], "cards": [c]})[0]
+    return cards.apply(conn, S, 1, 9, {"is_development": True, "approvals": [], "cards": [c]})[0]
 
 
 def test_inbox_lists_waiting_with_days(c, api):

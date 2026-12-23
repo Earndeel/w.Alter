@@ -41,6 +41,16 @@ def _print(out) -> None:
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
 
 
+def _opt_path(args: list[str], flag: str):
+    from pathlib import Path
+    if flag not in args:
+        return None
+    idx = args.index(flag)
+    if idx + 1 >= len(args) or args[idx + 1].startswith("--"):
+        raise ValueError(f"{flag} requires a directory path")
+    return Path(args[idx + 1])
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help"):
@@ -66,9 +76,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return subprocess.run(["walter", *DEPLOY[rest[0]], *rest[1:]]).returncode
     if cmd == "install" and rest[:1] == ["migrations-check"]:
-        from pathlib import Path
         from . import clean
-        keep = Path(rest[rest.index("--keep-dumps") + 1]) if "--keep-dumps" in rest else None
+        try:
+            keep = _opt_path(rest, "--keep-dumps")
+        except ValueError as exc:
+            _print({"error": str(exc)}); return 2
         out = clean.migrations_check(keep_dumps=keep)
         _print(out)
         return 0 if out.get("ok") else 1
@@ -85,8 +97,12 @@ def main(argv: list[str] | None = None) -> int:
                 _print({"error": "usage: walter-ops install seed-export <new directory>"}); return 2
             m = seeds.export(Path(rest[1]))
             _print({"tables": {t: v["rows"] for t, v in m["tables"].items()}, "dir": rest[1]}); return 0
-        opt = lambda flag: Path(rest[rest.index(flag) + 1]) if flag in rest else None     # noqa: E731
-        out = seeds.clean_db_check(seeds=opt("--seeds"), keep_seeds=opt("--keep-seeds"))
+        try:
+            seeds_dir = _opt_path(rest, "--seeds")
+            keep_seeds = _opt_path(rest, "--keep-seeds")
+        except ValueError as exc:
+            _print({"error": str(exc)}); return 2
+        out = seeds.clean_db_check(seeds=seeds_dir, keep_seeds=keep_seeds)
         _print(out)
         return 0 if out.get("ok") else 1
     if cmd in ("install", "onboard"):

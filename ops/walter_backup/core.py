@@ -119,13 +119,35 @@ def backup_health(cfg: dict) -> dict:
     return out
 
 
+RESTORE_REPORT = "restic-restore-test.json"     # written by backup/scripts/walter-restic-restore-test at each run
+
+
+def _restore_report() -> dict | None:
+    try:
+        d = json.loads((state_dir() / RESTORE_REPORT).read_text())
+        at = float(d["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return {"ok": d.get("ok") is True if "ok" in d else None, "age_h": _age_h(at), "failed": d.get("failed") or []}
+
+
 def restorability(cfg: dict) -> dict:
     out = {}
     kinds = cfg.get("kinds") or {}
     if "restore_test" in kinds:
         u = unit_last(kinds["restore_test"]["unit"])
-        age = u["last_success_age_h"]                      # 0.0 = just proven, not "unknown"
-        out["offsite_restore_test"] = {**u, "ok": u["result"] == "success" and age is not None
+        result, age = u["result"], u["last_success_age_h"]  # 0.0 = just proven, not "unknown"
+        # the test's own report (2026-12-10): systemd forgets the run at reboot and the journal keeps ~5 days, so the
+        # monthly proof was lost for most of the month; the report outlives both, and its last run decides
+        report = _restore_report()
+        if report is not None:
+            u["report"] = report
+            if report.get("ok") is False:
+                result = "failed"
+            elif report.get("ok") is True and report.get("age_h") is not None:
+                result, age = "success", report["age_h"] if age is None else min(age, report["age_h"])
+        u["last_success_age_h"] = age
+        out["offsite_restore_test"] = {**u, "ok": result == "success" and age is not None
                                        and age <= kinds["restore_test"].get("max_age_hours", 840)}
     if "restore_drill" in kinds:
         k = kinds["restore_drill"]
@@ -150,6 +172,10 @@ def offsite(cfg: dict) -> dict:
     if not o.get("remote"):
         return {"configured": False}
     out = {"remote": o["remote"], "kinds": {}}
+    max_age = float(o.get("max_age_hours", 26))
+    off_state = o.get("state_dir")
+    off_unit_name = o.get("unit") or (cfg.get("kinds") or {}).get("offsite", {}).get("unit") or "walter-offsite-backup"
+    off_unit: dict | None = None
     for kind in o.get("kinds") or []:
         r = sh("rclone", "lsjson", f"{o['remote']}/{kind}/", timeout=120)
         try:
@@ -163,8 +189,18 @@ def offsite(cfg: dict) -> dict:
         last = files[-1]
         ts = datetime.fromisoformat(last["ModTime"].replace("Z", "+00:00")).timestamp()
         age = _age_h(ts)
-        out["kinds"][kind] = {"ok": age <= float(o.get("max_age_hours", 26)), "files": len(files), "newest": last["Name"],
-                              "age_h": age, "gib": round(sum(f["Size"] for f in files) / 2**30, 2)}
+        ok = age is not None and age <= max_age
+        entry = {"ok": ok, "files": len(files), "newest": last["Name"],
+                 "age_h": age, "gib": round(sum(f["Size"] for f in files) / 2**30, 2)}
+        if not ok and off_state and (Path(off_state) / f"offsite-{kind}.sha256").is_file():
+            if off_unit is None:
+                off_unit = unit_last(off_unit_name)
+            u_age = off_unit.get("last_success_age_h")
+            if off_unit.get("result") == "success" and u_age is not None and u_age <= max_age:
+                entry["ok"] = True
+                entry["unchanged"] = True
+                entry["unit_last_success_age_h"] = u_age
+        out["kinds"][kind] = entry
     item = o.get("recovery_key_item")
     if item:
         r = sh("walter-secret", "search", item, timeout=120)
@@ -184,9 +220,20 @@ def restic(cfg: dict) -> dict:
     if not r.get("repository"):
         return {"configured": False}
     out = {"repository": r["repository"]}
+    max_age = float(r.get("max_age_hours") or (cfg.get("kinds") or {}).get("restic", {}).get("max_age_hours") or 26)
     try:
         last = json.loads((Path(r.get("state_dir", "")) / "restic-last.json").read_text())
-        out["last"] = {"at": last.get("at"), "ok": last.get("ok"), "snapshots": last.get("snapshots"),
+        at = last.get("at")
+        age = None
+        if isinstance(at, str):
+            try:
+                ts = datetime.strptime(at, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+                age = _age_h(ts)
+            except ValueError:
+                pass
+        stale = age is not None and age > max_age
+        out["last"] = {"at": at, "ok": last.get("ok"), "age_h": age, "max_age_hours": max_age, "stale": stale,
+                       "snapshots": last.get("snapshots"),
                        "repository_gib": round((last.get("repository_bytes") or 0) / 2**30, 2)}
     except (OSError, ValueError):
         out["last"] = {"ok": False, "error": "no run recorded"}
@@ -408,7 +455,7 @@ def verify(sample: int | None = None) -> dict:
     n_obj = int(sample if sample is not None else (cfg.get("raw_vault") or {}).get("sample", 3))
     if n_obj:
         out["raw_vault_sample"] = _raw_vault_sample(n_obj)
-    out["ok"] = all(v.get("ok", True) for v in out.values() if isinstance(v, dict))
+    out["ok"] = all(v.get("ok") is not False for v in out.values() if isinstance(v, dict))
     return out
 
 
@@ -549,24 +596,38 @@ def check() -> list[dict]:
     for kind, item in st["backup_health"].items():
         if not item["ok"]:
             sev = "critical" if kind == "offsite" else "high"
+            ev = ({**item, "unit_name": item["unit"]["unit"]}
+                  if isinstance(item.get("unit"), dict) and item["unit"].get("unit") else item)
             out.append(incident(f"backup:{kind}", "backup_stale", sev,
                                 f"Sauvegarde {kind} absente ou trop ancienne ({item.get('age_h')} h, limite "
-                                f"{item.get('max_age_hours')} h).", item, "G1"))
+                                f"{item.get('max_age_hours')} h).", ev, "G1"))
     off = st.get("offsite") or {}
+    off_unit_name = ((cfg.get("offsite") or {}).get("unit")
+                     or (cfg.get("kinds") or {}).get("offsite", {}).get("unit")
+                     or "walter-offsite-backup")
     for kind, item in (off.get("kinds") or {}).items():
         if not item.get("ok"):
             out.append(incident(f"offsite:{kind}", "offsite_stale", "critical",
                                 f"Sauvegarde {kind} absente ou trop ancienne sur le Drive ({item.get('age_h')} h) : "
-                                "une perte de la VM la perdrait.", item, "G1"))
+                                "une perte de la VM la perdrait.", {**item, "unit": off_unit_name}, "G1"))
     if off.get("recovery_key_off_vm") is False:
         out.append(incident("offsite:recovery-key", "recovery_key_on_vm_only", "critical",
                             "La clé privée de récupération n'existe que sur la VM : si la VM meurt, toutes les "
                             "sauvegardes du Drive sont illisibles. Une copie doit être rangée dans le coffre du propriétaire.",
                             {"expected_item": (cfg.get("offsite") or {}).get("recovery_key_item")}, "G3"))
     rs = st.get("restic") or {}
-    if rs.get("configured", True) and rs.get("last", {}).get("ok") is False:
-        out.append(incident("restic:last", "restic_failed", "critical",
-                            "La dernière sauvegarde dédupliquée (restic) a échoué ou n'a jamais tourné.", rs.get("last"), "G1"))
+    restic_unit = (cfg.get("kinds") or {}).get("restic", {}).get("unit") or "walter-restic-backup"
+    if rs.get("configured", True):
+        last = rs.get("last") or {}
+        if last.get("ok") is False:
+            out.append(incident("restic:last", "restic_failed", "critical",
+                                "La dernière sauvegarde dédupliquée (restic) a échoué ou n'a jamais tourné.",
+                                {**last, "unit": restic_unit}, "G1"))
+        elif last.get("stale") or (last.get("age_h") is not None and last["age_h"] > float(last.get("max_age_hours") or 26)):
+            out.append(incident("restic:stale", "restic_stale", "critical",
+                                f"La dernière sauvegarde dédupliquée (restic) est trop ancienne ({last.get('age_h')} h, "
+                                f"limite {last.get('max_age_hours')} h).",
+                                {**last, "unit": restic_unit}, "G1"))
     if rs.get("password_off_vm") is False:
         out.append(incident("restic:password", "restic_password_on_vm_only", "critical",
                             "Le mot de passe du dépôt restic n'existe que sur la VM : si la VM meurt, la sauvegarde "

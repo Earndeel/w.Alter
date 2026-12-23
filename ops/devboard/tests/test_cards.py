@@ -23,7 +23,7 @@ def card(title="Preflight P1 : activer le jeu 3", module="context", status="in_p
 
 
 def apply(conn, *cs, approvals=(), lo=1, hi=10, session=S):
-    return cards.apply(conn, session, lo, hi, {"is_walter_development": True, "cards": list(cs),
+    return cards.apply(conn, session, lo, hi, {"is_development": True, "cards": list(cs),
                                                "approvals": list(approvals)})
 
 
@@ -114,7 +114,7 @@ def test_approval_moves_waiting_to_in_progress(conn):
 
 def test_activity_written_per_card(conn):
     at = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
-    cards.apply(conn, S, 1, 10, {"is_walter_development": True, "cards": [card()], "approvals": []}, at=at)
+    cards.apply(conn, S, 1, 10, {"is_development": True, "cards": [card()], "approvals": []}, at=at)
     act = conn.execute("select kind, source_ref, card_id from devboard.activity").fetchall()
     assert act == [{"kind": "reading", "source_ref": f"{S}#1-10", "card_id": 1}]
     assert one(conn, "W-1")["last_activity_at"] == at
@@ -154,7 +154,7 @@ ITEMS = {3: "Le propriétaire : « oui, on active le jeu 3 demain »", 5: "on ac
 
 
 def test_evidence_must_cite_a_shown_event_and_its_text(conn):
-    ok = {"is_walter_development": True, "approvals": [], "cards": [card(seq=3, evidence=[
+    ok = {"is_development": True, "approvals": [], "cards": [card(seq=3, evidence=[
         {"seq": 3, "quote": "« Oui, on active le jeu 3 … demain »"}])]}
     cards.validate(conn, ok, 1, 10, items=ITEMS)          # case, quote marks and an ellipsis are tolerated
     unseen = {**ok, "cards": [card(seq=4)]}                # 4 is in range but was not shown (reasoning, step…)
@@ -167,7 +167,7 @@ def test_evidence_must_cite_a_shown_event_and_its_text(conn):
 
 def test_approval_must_quote_the_text(conn):
     apply(conn, card(status="waiting_owner"))
-    bad = {"is_walter_development": True, "cards": [], "approvals": [{"ref": "W-1", "seq": 7, "quote": "oui vas-y"}]}
+    bad = {"is_development": True, "cards": [], "approvals": [{"ref": "W-1", "seq": 7, "quote": "oui vas-y"}]}
     with pytest.raises(ValueError, match="quote"):
         cards.validate(conn, bad, 1, 10, items=ITEMS)
     good = {**bad, "approvals": [{"ref": "W-1", "seq": 3, "quote": "oui, on active le jeu 3"}]}

@@ -22,6 +22,7 @@ def repository(tmp_path, monkeypatch):
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "initial")
     monkeypatch.setenv("WALTER_INSTANCE", str(tmp_path / "instance"))
     monkeypatch.setattr(core, "repos", lambda cfg=None: [repo])
+    monkeypatch.setattr(core, "engine_kernel", lambda: None)
     monkeypatch.setattr(core, "status", lambda: {
         "conformity": {"ok": True}, "backup_health": {},
         "restorability": {"disk": {"drill_possible_now": True}}})

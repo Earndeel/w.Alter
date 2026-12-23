@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "module": "ops",
+  "note": "Data classes of the ops/devboard schema (addendum 2026-10-29, C.2). The board is built from the instance's sessions, documents and owner corrections; only migrations and doc/live indexes are runtime caches.",
+  "tables": {
+    "devboard.activity": {"class": "instance"},
+    "devboard.card_evidence": {"class": "instance"},
+    "devboard.card_links": {"class": "instance"},
+    "devboard.cards": {"class": "instance"},
+    "devboard.corrections": {"class": "instance"},
+    "devboard.decision_links": {"class": "runtime", "note": "rebuilt from DECISIONS.md"},
+    "devboard.decisions": {"class": "runtime", "note": "rebuilt from DECISIONS.md"},
+    "devboard.documents": {"class": "runtime", "note": "rebuilt from workspace docs"},
+    "devboard.live": {"class": "runtime", "note": "ephemeral live session presence"},
+    "devboard.migrations": {"class": "runtime", "note": "written by walter-devboard migrate"},
+    "devboard.projects": {"class": "instance", "note": "migration seeds the neutral 'walter' row; folder/owner projects belong to the instance"},
+    "devboard.readings": {"class": "instance"},
+    "devboard.resumes": {"class": "instance"},
+    "devboard.sections": {"class": "runtime", "note": "rebuilt from workspace docs"},
+    "devboard.sessions": {"class": "instance"},
+    "devboard.state": {"class": "instance"}
+  }
+}

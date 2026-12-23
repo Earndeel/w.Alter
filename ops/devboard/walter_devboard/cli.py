@@ -11,6 +11,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate", help="apply the schema migrations")
     sub.add_parser("sync-docs", help="read documents and decisions (no model)")
+    sub.add_parser("sync-projects", help="read the project folders (project_roots) into the command center")
+    rr = sub.add_parser("reread-skipped", help="read again the sessions judged « not development » since --days")
+    rr.add_argument("--days", type=int, default=30)
+    rr.add_argument("--include-done", action="store_true", help="also the sessions already read as development")
     sub.add_parser("bus", help="bus consumer: agent turns mark sessions to read (service)")
     sub.add_parser("due", help="read what is due: idle sessions, decisions, tasks; record commits (timer)")
     b = sub.add_parser("backfill", help="register and read past development sessions and tasks")
@@ -59,16 +63,17 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
             return 2
     elif a.cmd in ("due", "backfill", "read-session"):
-        from . import backfill, docs, due, reading
+        from . import backfill, docs, due, projects, reading
         cfg = config.load()
         with db.autocommit() as c:
             if not db.try_lock(c):
                 print(json.dumps({"busy": True}))
                 return 0
             if a.cmd == "due":
-                out = {"docs": docs.sync(c, cfg), **due.run(cfg, c)}
+                out = {"docs": docs.sync(c, cfg), "projects": projects.sync(c, cfg.project_roots), **due.run(cfg, c)}
             elif a.cmd == "backfill":
-                out = {"docs": docs.sync(c, cfg), **backfill.run(cfg, c, since=a.since, limit=a.limit)}
+                out = {"docs": docs.sync(c, cfg), "projects": projects.sync(c, cfg.project_roots),
+                       **backfill.run(cfg, c, since=a.since, limit=a.limit)}
             else:
                 out = {"state": reading.read_session(cfg, c, a.session_id)}
     elif a.cmd == "path-unit":
@@ -81,6 +86,17 @@ def main(argv: list[str] | None = None) -> int:
             out = status.report(c)
     elif a.cmd == "migrate":
         out = {"applied": db.migrate()}
+    elif a.cmd == "sync-projects":
+        from . import projects
+        with db.connection() as c:
+            out = projects.sync(c, config.load().project_roots)
+    elif a.cmd == "reread-skipped":
+        with db.connection() as c:
+            rows = c.execute("""update devboard.sessions set read_seq = 0, dirty = true, state = null
+                                where (state = 'skipped' or (%s and state = 'done')) and eligible
+                                  and last_turn_at > now() - make_interval(days => %s)
+                                returning session_id""", (a.include_done, a.days)).fetchall()
+            out = {"to_read": [r["session_id"] for r in rows]}
     elif a.cmd == "sync-docs":
         from . import docs
         cfg = config.load()

@@ -110,3 +110,58 @@ def test_restic_status_reads_last_run_and_password_copy(tmp_path, monkeypatch):
     out = core.restic({"restic": {"repository": "r", "state_dir": str(tmp_path), "password_item": "P"}})
     assert out["last"]["ok"] is True and out["last"]["repository_gib"] == 1.0 and out["password_off_vm"] is True
     assert core.restic({}) == {"configured": False}
+
+
+def test_restic_freshness_reports_age_and_emits_restic_stale(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    old_at = (datetime.now(timezone.utc) - timedelta(hours=40)).strftime("%Y%m%dT%H%M%SZ")
+    (tmp_path / "restic-last.json").write_text(json.dumps({"at": old_at, "ok": True, "snapshots": [], "repository_bytes": 0}))
+    out = core.restic({"restic": {"repository": "r", "state_dir": str(tmp_path)}})
+    assert out["last"]["age_h"] is not None and 39.5 <= out["last"]["age_h"] <= 40.5
+    assert out["last"]["stale"] is True
+    monkeypatch.setattr(core, "status", lambda: {
+        "conformity": {"ok": True}, "backup_health": {}, "offsite": {"configured": False},
+        "restic": out, "restorability": {"disk": {"drill_possible_now": True}}})
+    monkeypatch.setattr(core, "git_inventory", lambda: [])
+    monkeypatch.setattr(core, "engine_kernel", lambda: None)
+    inc = {i["key"]: i for i in core.check()}
+    assert "restic:stale" in inc and inc["restic:stale"]["kind"] == "restic_stale"
+    assert inc["restic:stale"]["evidence"]["unit"] == "walter-restic-backup"
+
+    fresh_at = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y%m%dT%H%M%SZ")
+    (tmp_path / "restic-last.json").write_text(json.dumps({"at": fresh_at, "ok": True, "snapshots": [], "repository_bytes": 0}))
+    out_fresh = core.restic({"restic": {"repository": "r", "state_dir": str(tmp_path)}})
+    assert out_fresh["last"]["stale"] is False and 1.5 <= out_fresh["last"]["age_h"] <= 2.5
+
+
+def test_offsite_unchanged_dedup_not_falsely_stale(tmp_path, monkeypatch):
+    import subprocess as sp
+    (tmp_path / "offsite-config.sha256").write_text("abc123\n")
+    old_file = [{"Name": "config-old.age", "ModTime": "2020-01-01T00:00:00Z", "Size": 100}]
+    monkeypatch.setattr(core, "sh", lambda *cmd, **kw: sp.CompletedProcess(cmd, 0, json.dumps(old_file), ""))
+    monkeypatch.setattr(core, "unit_last", lambda u: {"unit": u, "result": "success", "last_success_age_h": 3.0})
+    cfg = {"offsite": {"remote": "r:", "kinds": ["config", "pg"], "max_age_hours": 26, "state_dir": str(tmp_path)}}
+    out = core.offsite(cfg)
+    assert out["kinds"]["config"]["ok"] is True and out["kinds"]["config"]["unchanged"] is True
+    assert out["kinds"]["pg"]["ok"] is False  # pg has no dedup state file, stays stale
+    # If the offsite unit itself failed or is stale, unchanged dedup must NOT mask staleness
+    monkeypatch.setattr(core, "unit_last", lambda u: {"unit": u, "result": "failed", "last_success_age_h": 50.0})
+    assert core.offsite(cfg)["kinds"]["config"]["ok"] is False
+
+
+def test_verify_treats_unknown_raw_vault_as_non_failing(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "config", lambda: {"kinds": {}, "raw_vault": {"sample": 2}})
+    monkeypatch.setattr(core, "_raw_vault_sample", lambda n: {"ok": None, "error": "walter-memory objects unavailable"})
+    v = core.verify()
+    assert v["raw_vault_sample"]["ok"] is None and v["ok"] is True
+    monkeypatch.setattr(core, "_raw_vault_sample", lambda n: {"ok": False, "checked": []})
+    assert core.verify()["ok"] is False
+
+
+def test_guardian_playbook_fallback_is_consistent():
+    pb = json.loads((Path(__file__).resolve().parents[1] / "guardian" / "playbook.json").read_text())
+    units = pb["actions"]["run_backup"]["params"]["unit"]
+    assert {"walter-pg-backup", "walter-offsite-backup", "walter-restic-backup"} <= set(units)
+    assert "restic_failed" in pb["evidence"] and "restic_stale" in pb["evidence"]
+    for kind in ("backup_stale", "offsite_stale", "restic_failed", "restic_stale"):
+        assert pb["fallback"][kind]["action"] == "run_backup"

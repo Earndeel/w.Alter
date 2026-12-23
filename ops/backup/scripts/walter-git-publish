@@ -92,7 +92,7 @@ def filtered_clone(src, dest, deny, secrets_root, pattern, rel):
     run('git', 'clone', '--quiet', '--no-local', str(src), str(dest))
     setup = CALLBACK_SETUP % {'secrets': secrets_root, 'pattern': pattern}
     blob_cb = setup + r'''
-if len(blob.data) < 3000000:
+if len(blob.data) < 50000000:
     try:
         t = blob.data.decode('utf-8')
     except UnicodeDecodeError:

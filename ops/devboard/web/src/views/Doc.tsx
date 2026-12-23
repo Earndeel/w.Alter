@@ -18,7 +18,7 @@ export function Doc({ path, anchor, docs, onOpenDoc }: { path: string; anchor?: 
     return (
       <div>{reports.map((r) => (
         <button key={r.path} type="button" onClick={() => onOpenDoc(r.path)}
-          className="grid w-full grid-cols-[52px_1fr] gap-2.5 border-b border-row px-[18px] py-2 text-left hover:bg-[#050f15]">
+          className="grid w-full grid-cols-[52px_1fr] gap-2.5 border-b border-row px-[18px] py-2 text-left hover:bg-[#1f1f1f]">
           <span className="text-xs text-muted">{ddmm(r.mtime)}</span><span className="truncate text-bright">{r.title}</span>
         </button>))}
       </div>

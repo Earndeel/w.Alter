@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from datetime import date
 
-from . import cards, db
+from . import cards, db, projects
 
-FIELDS = ("status", "title", "module", "owner", "change", "deadline", "decision_link")
+FIELDS = ("status", "title", "project", "module", "owner", "change", "deadline", "decision_link")
 
 
 def _value(conn, field: str, value):
@@ -17,6 +17,11 @@ def _value(conn, field: str, value):
     elif field == "owner":
         if value not in cards.OWNERS:
             raise ValueError(f"owner: one of {', '.join(cards.OWNERS)}")
+    elif field == "project":
+        if value in ("", None):
+            return None
+        if value not in projects.known(conn):
+            raise ValueError(f"unknown project {value}")
     elif field == "module":
         if value in ("", None):
             return None

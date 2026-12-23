@@ -38,6 +38,7 @@ class Config:
     sessions_per_pass: int = 20
     dev_cwds: list = field(default_factory=list)      # Claude Code sessions opened there are development sessions
     excluded_cwds: list = field(default_factory=list)   # never read, whatever the runtime (W.Alter mode profiles)
+    project_roots: list = field(default_factory=list)   # /projects: <client>/<projet> folders = projects (2026-12-14)
     owner_name: str = "le propriétaire"              # how the page names the owner (« corrigé par … »)
     # The owner's buttons (2026-11-15): served only on the loopback listener (behind Walter Web's sign-in panel).
     actions_host: str = "127.0.0.1"
@@ -71,6 +72,16 @@ def module_roots() -> list[Path]:
     return out
 
 
+SHIPPED_CONFIG = Path(__file__).resolve().parents[2] / "config" / "devboard.toml"
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for k, v in override.items():
+        out[k] = _deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
 def _config_file() -> Path | None:
     try:
         p = subprocess.run(["walter", "instance", "config", "ops", "devboard.toml"], capture_output=True, text=True,
@@ -92,14 +103,25 @@ def _instance_path(value: str) -> str:
 
 def load() -> Config:
     data: dict = {}
+    if SHIPPED_CONFIG.is_file():
+        data = tomllib.loads(SHIPPED_CONFIG.read_text()).get("devboard", {})
     f = _config_file()
     if f:
-        data = tomllib.loads(f.read_text()).get("devboard", {})
+        data = _deep_merge(data, tomllib.loads(f.read_text()).get("devboard", {}))
     cfg = Config(docs_dir=Path(data.pop("docs_dir", "") or walter_root() / "docs"))
     for key, value in data.items():
         if hasattr(cfg, key):
             if key in ("reports_dir", "token_file", "docs_dir", "engine_token_file"):
-                value = Path(_instance_path(value))
+                if not value:
+                    value = None
+                else:
+                    try:
+                        value = Path(_instance_path(value))
+                    except (OSError, subprocess.SubprocessError):
+                        if key == "engine_token_file":
+                            value = None
+                        else:
+                            raise
             setattr(cfg, key, value)
     if "WALTER_DEVBOARD_DATABASE_URL" in os.environ:
         cfg.dsn = os.environ["WALTER_DEVBOARD_DATABASE_URL"]
@@ -107,8 +129,11 @@ def load() -> Config:
 
 
 def eligible(cfg: "Config", runtime: str, cwd: str | None) -> bool:
-    """A development session: never in an excluded folder; Claude Code only in dev_cwds; Codex anywhere else."""
+    """A development session: never in an excluded folder; any runtime in a project folder; Claude Code only in
+    dev_cwds; Codex anywhere else."""
     c = (cwd or "").rstrip("/")
     if any(c == p.rstrip("/") or c.startswith(p.rstrip("/") + "/") for p in cfg.excluded_cwds):
         return False
+    if any(c == p.rstrip("/") or c.startswith(p.rstrip("/") + "/") for p in cfg.project_roots):
+        return True                                     # a session opened in a project folder (command center)
     return runtime == "codex" or cwd in cfg.dev_cwds

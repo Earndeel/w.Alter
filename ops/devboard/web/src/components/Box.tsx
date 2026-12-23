@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 
-/** An information card of the right panel: 1 px #01B7FF frame (owner's request, 2026-11-14). */
+/** An information card of the mission panel, in the Portal look (#212121 card, 2026-12-14). */
 export function Box({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="my-2.5 rounded-lg border border-walter bg-black px-3 py-2.5">
-      <h3 className="mb-1.5 text-xs uppercase tracking-[.05em] text-walter">{title}</h3>
+    <section className="my-2.5 rounded-2xl bg-card px-3.5 py-3">
+      <h3 className="mb-1.5 text-xs text-faint">{title}</h3>
       {children}
     </section>
   );

@@ -1,0 +1,10 @@
+[Unit]
+Description=W.Alter: encrypted offsite backup (PG dump, state.db, config) to Google Drive
+After=network-online.target walter-pg-backup.service walter-statedb-backup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/walter-offsite-backup

@@ -16,7 +16,7 @@ export function Cards({ tick, selected, onSelect, by, filter }: { tick: number; 
       {groups && visible.length === 0 && <p className="px-[18px] py-6 text-muted">Aucun chantier{filter ? ` pour « ${filter} »` : ""}.</p>}
       {visible.map((g) => (
         <div key={g.key}>
-          <div className="flex items-center gap-2 border-b border-[#0d1a21] bg-band px-[18px] pb-1 pt-2.5 text-xs text-soft">
+          <div className="flex items-center gap-2 border-b border-[#242424] bg-band px-[18px] pb-1 pt-2.5 text-xs text-soft">
             {by === "status" && <StatusDot kind={DOT[g.key]} />}{g.label} <span className="text-muted">{g.cards.length}</span>
           </div>
           {g.cards.map((c) => <CardRow key={c.ref} card={c} selected={c.ref === selected} onSelect={onSelect} />)}

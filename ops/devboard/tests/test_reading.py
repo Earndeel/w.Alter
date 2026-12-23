@@ -22,7 +22,7 @@ def slice_(lo, hi, more):
 
 
 def answer(title, seq, dev=True):
-    return {"is_walter_development": dev, "approvals": [],
+    return {"is_development": dev, "approvals": [],
             "cards": [] if not dev else [{"ref": None, "title": title, "module": "memory", "status": "in_progress",
                                           "owner": "codex", "change": "x", "deadline": None, "decisions": [],
                                           "files": [], "blocks": [], "evidence": [{"seq": seq, "quote": "lot"}]}]}

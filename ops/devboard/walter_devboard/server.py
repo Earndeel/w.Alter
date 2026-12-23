@@ -3,22 +3,22 @@ Reads everywhere; the owner's two buttons (POST /api/actions/abandon|resume, act
 loopback listener (`actions_port`), the one Walter Web's sign-in panel relays to: the tailnet page shows no button."""
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import time
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import threading
-from contextlib import asynccontextmanager
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
-from psycopg.rows import dict_row
 
-from . import actions, cards, config, db
+from . import actions, cards, config, correct, db, projects
 
 DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 COMPONENTS = [("core", "Core"), ("cognition", "Cognition"), ("capabilities", "Capabilities"), ("ops", "Ops"),
@@ -26,16 +26,98 @@ COMPONENTS = [("core", "Core"), ("cognition", "Cognition"), ("capabilities", "Ca
 GROUPS = [("waiting_owner", "Attend ton accord"), ("in_progress", "En cours"), ("late_or_stale", "Oublié · en retard"),
           ("paused", "En pause"), ("done", "Fini cette semaine"), ("abandoned", "Abandonné")]
 ORDER = {k: i for i, (k, _) in enumerate(GROUPS)}
-CARD_COLS = """c.id, c.ref, c.title, c.module, c.status, c.owner, c.change, c.deadline, c.waiting_since, c.created_at,
+CARD_COLS = """c.id, c.ref, c.title, c.project, c.steps, c.module, c.status, c.owner, c.change, c.deadline, c.waiting_since, c.created_at,
                c.updated_at, c.last_activity_at,
                coalesce((select array_agg(distinct field) from devboard.corrections k where k.card_id = c.id), '{}')
                  as corrected"""
 PING_S = 25.0
 
+class _NotifyHub:
+    """Single shared PostgreSQL LISTEN 'devboard' connection fanning out to all SSE subscriber queues."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task | None = None
+        self._dsn: str | None = None
+        self._ready: asyncio.Event | None = None
+        self._subscribers: set[asyncio.Queue[str]] = set()
+
+    async def start(self) -> None:
+        loop = asyncio.get_running_loop()
+        current_dsn = db.dsn()
+        if self._task is not None and not self._task.done() and self._loop is loop and self._dsn == current_dsn:
+            return
+        if self._task is not None and not self._task.done() and self._loop is loop:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+        if self._loop is not loop:
+            self._subscribers = set()
+        self._loop = loop
+        self._dsn = current_dsn
+        self._ready = asyncio.Event()
+        self._task = asyncio.create_task(self._run(current_dsn, self._ready), name="devboard-listen")
+
+    async def _run(self, current_dsn: str, ready: asyncio.Event) -> None:
+        backoff = 0.5
+        while True:
+            try:
+                async with await psycopg.AsyncConnection.connect(
+                    current_dsn, autocommit=True, application_name="walter-devboard-stream"
+                ) as c:
+                    await c.execute("listen devboard")
+                    ready.set()
+                    backoff = 0.5
+                    async for n in c.notifies():
+                        payload = n.payload
+                        for q in list(self._subscribers):
+                            if q.full():
+                                with suppress(asyncio.QueueEmpty):
+                                    q.get_nowait()
+                            with suppress(asyncio.QueueFull):
+                                q.put_nowait(payload)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                ready.clear()
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 10.0)
+
+    @asynccontextmanager
+    async def subscribe(self):
+        await self.start()
+        if self._ready is not None:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._ready.wait(), timeout=5.0)
+        q: asyncio.Queue[str] = asyncio.Queue(maxsize=128)
+        self._subscribers.add(q)
+        try:
+            yield q
+        finally:
+            self._subscribers.discard(q)
+
+    async def stop(self) -> None:
+        if self._task is not None and self._loop is asyncio.get_running_loop():
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+        self._task = None
+        self._loop = None
+        self._dsn = None
+        self._ready = None
+
+
+_hub = _NotifyHub()
+
+
 @asynccontextmanager
 async def _lifespan(_app):
     _start_follower()
-    yield
+    await _hub.start()
+    try:
+        yield
+    finally:
+        await _hub.stop()
 
 
 app = FastAPI(title="walter-devboard", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
@@ -88,8 +170,10 @@ def _owner_name() -> str:
     return _owner[0]
 
 
-def _q(sql: str, args=()) -> list[dict]:
-    with psycopg.connect(db.dsn(), row_factory=dict_row, autocommit=True, application_name="walter-devboard-web") as c:
+def _q(sql: str, args=(), *, conn=None) -> list[dict]:
+    if conn is not None:
+        return conn.execute(sql, args).fetchall()
+    with db.pooled() as c:
         return c.execute(sql, args).fetchall()
 
 
@@ -135,9 +219,9 @@ def _card(row: dict) -> dict:
     return out
 
 
-def _cards(where: str = "true", args=()) -> list[dict]:
+def _cards(where: str = "true", args=(), *, conn=None) -> list[dict]:
     return [_card(r) for r in _q(f"select {CARD_COLS} from devboard.cards c where {where} "
-                                  "order by c.last_activity_at desc", args)]
+                                  "order by c.last_activity_at desc", args, conn=conn)]
 
 
 def _group_key(c: dict) -> str | None:
@@ -169,10 +253,12 @@ def inbox() -> list[dict]:
 
 
 @app.get("/api/cards")
-def list_cards(group: str = "status", q: str = "") -> list[dict]:
+def list_cards(group: str = "status", q: str = "", project: str = "") -> list[dict]:
     where, args = "true", ()
     if q.strip():
         where, args = "(c.title ilike %s or c.ref ilike %s or c.change ilike %s or c.module ilike %s)", (f"%{q}%",) * 4
+    if project:
+        where, args = f"({where}) and c.project = %s", (*args, project)
     items = _cards(where, args)
     if group == "module":
         mods: dict[str, list] = {}
@@ -189,12 +275,12 @@ def list_cards(group: str = "status", q: str = "") -> list[dict]:
     return [{"key": k, "label": label, "cards": groups[k]} for k, label in GROUPS]
 
 
-def _decision_refs(anchors: list[str]) -> dict[str, dict]:
+def _decision_refs(anchors: list[str], *, conn=None) -> dict[str, dict]:
     if not anchors:
         return {}
     rows = _q("select id, anchor, date, title, doc_path, removed_at from devboard.decisions where anchor = any(%s)",
-              (anchors,))
-    links = _links([r["id"] for r in rows])
+              (anchors,), conn=conn)
+    links = _links([r["id"] for r in rows], conn=conn)
     return {r["anchor"]: {**_dec(r), **links.get(r["id"], {"replaces": [], "replaced_by": []})} for r in rows}
 
 
@@ -203,12 +289,12 @@ def _dec(r: dict) -> dict:
             "removed": r.get("removed_at") is not None}
 
 
-def _links(ids: list[int] | None = None) -> dict[int, dict]:
+def _links(ids: list[int] | None = None, *, conn=None) -> dict[int, dict]:
     rows = _q("""select l.newer_id, l.older_id, l.quote, n.anchor n_anchor, n.date n_date, n.title n_title,
                         o.anchor o_anchor, o.date o_date, o.title o_title
                  from devboard.decision_links l join devboard.decisions n on n.id = l.newer_id
                  join devboard.decisions o on o.id = l.older_id
-                 where %s::int[] is null or l.newer_id = any(%s) or l.older_id = any(%s)""", (ids, ids, ids))
+                 where %s::int[] is null or l.newer_id = any(%s) or l.older_id = any(%s)""", (ids, ids, ids), conn=conn)
     out: dict[int, dict] = {}
     for r in rows:
         out.setdefault(r["newer_id"], {"replaces": [], "replaced_by": []})["replaces"].append(
@@ -220,28 +306,29 @@ def _links(ids: list[int] | None = None) -> dict[int, dict]:
 
 @app.get("/api/cards/{ref}")
 def card_detail(ref: str) -> dict:
-    found = _cards("c.ref = %s", (ref,))
-    if not found:
-        raise HTTPException(404, "carte inconnue")
-    c = found[0]
-    cid = _q("select id from devboard.cards where ref = %s", (ref,))[0]["id"]
-    links = _q("select kind, target from devboard.card_links where card_id = %s order by kind, target", (cid,))
-    dec = _decision_refs([l["target"] for l in links if l["kind"] == "decision"])
-    c["decisions"] = [dec[l["target"]] for l in links if l["kind"] == "decision" and l["target"] in dec]
-    c["files"] = [l["target"] for l in links if l["kind"] == "file"]
-    blocks = [l["target"] for l in links if l["kind"] == "blocks"]
-    c["blocks"] = _q("select ref, title, status from devboard.cards where ref = any(%s)", (blocks,)) if blocks else []
-    c["blocked_by"] = _q("""select c.ref, c.title, c.status from devboard.card_links l join devboard.cards c
-                            on c.id = l.card_id where l.kind = 'blocks' and l.target = %s""", (ref,))
-    c["evidence"] = _q("""select kind, source_ref, seq, quote, at from devboard.card_evidence where card_id = %s
-                          order by at desc, id desc limit 50""", (cid,))
-    c["activity"] = _q("""select at, kind, source_ref, text from devboard.activity where card_id = %s
-                          order by at desc, id desc limit 100""", (cid,))
-    c["corrections"] = _q("""select field, value, reason, by, at from devboard.corrections where card_id = %s
-                             order by at desc""", (cid,))
-    c["resumes"] = _q("""select id, walter_session, note, status_before, status, outcome, summary, started_at, ended_at
-                         from devboard.resumes where card_id = %s order by started_at desc limit 5""", (cid,))
-    return c
+    with db.pooled() as conn:
+        rows = _q(f"select {CARD_COLS} from devboard.cards c where c.ref = %s", (ref,), conn=conn)
+        if not rows:
+            raise HTTPException(404, "carte inconnue")
+        cid = rows[0]["id"]
+        c = _card(rows[0])
+        links = _q("select kind, target from devboard.card_links where card_id = %s order by kind, target", (cid,), conn=conn)
+        dec = _decision_refs([l["target"] for l in links if l["kind"] == "decision"], conn=conn)
+        c["decisions"] = [dec[l["target"]] for l in links if l["kind"] == "decision" and l["target"] in dec]
+        c["files"] = [l["target"] for l in links if l["kind"] == "file"]
+        blocks = [l["target"] for l in links if l["kind"] == "blocks"]
+        c["blocks"] = _q("select ref, title, status from devboard.cards where ref = any(%s)", (blocks,), conn=conn) if blocks else []
+        c["blocked_by"] = _q("""select c.ref, c.title, c.status from devboard.card_links l join devboard.cards c
+                                on c.id = l.card_id where l.kind = 'blocks' and l.target = %s""", (ref,), conn=conn)
+        c["evidence"] = _q("""select kind, source_ref, seq, quote, at from devboard.card_evidence where card_id = %s
+                              order by at desc, id desc limit 50""", (cid,), conn=conn)
+        c["activity"] = _q("""select at, kind, source_ref, text from devboard.activity where card_id = %s
+                              order by at desc, id desc limit 100""", (cid,), conn=conn)
+        c["corrections"] = _q("""select field, value, reason, by, at from devboard.corrections where card_id = %s
+                                 order by at desc""", (cid,), conn=conn)
+        c["resumes"] = _q("""select id, walter_session, note, status_before, status, outcome, summary, started_at, ended_at
+                             from devboard.resumes where card_id = %s order by started_at desc limit 5""", (cid,), conn=conn)
+        return c
 
 
 def _guard(request: Request) -> None:
@@ -268,7 +355,7 @@ async def _body(request: Request) -> dict:
 
 def _act_sync(fn):
     try:
-        with psycopg.connect(db.dsn(), row_factory=dict_row, application_name="walter-devboard-actions") as conn:
+        with db.pooled() as conn:
             with conn.transaction():
                 return fn(conn)
     except actions.ActionError as e:
@@ -386,19 +473,93 @@ def doc(path: str, anchor: str = "") -> dict:
 @app.get("/api/stream")
 async def stream():
     async def events():
-        async with await psycopg.AsyncConnection.connect(db.dsn(), autocommit=True,
-                                                         application_name="walter-devboard-stream") as c:
-            await c.execute("listen devboard")
+        async with _hub.subscribe() as q:
             yield ": ok\n\n"
             while True:
-                got = False
-                async for n in c.notifies(timeout=PING_S, stop_after=1):
-                    got = True
-                    yield f"event: change\ndata: {n.payload}\n\n"
-                if not got:
+                try:
+                    payload = await asyncio.wait_for(q.get(), timeout=PING_S)
+                    yield f"event: change\ndata: {payload}\n\n"
+                except asyncio.TimeoutError:
                     yield ": ping\n\n"
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+async def _json(request: Request) -> dict:
+    raw = await request.body()
+    if len(raw) > 16_384:
+        raise HTTPException(413, "trop long")
+    try:
+        data = json.loads(raw or b"{}")
+    except ValueError:
+        raise HTTPException(400, "JSON invalide") from None
+    if not isinstance(data, dict):
+        raise HTTPException(400, "objet JSON attendu")
+    return data
+
+
+@app.post("/api/actions/status")
+async def act_status(request: Request) -> dict:
+    """Kanban: the owner moves a mission to another column = his correction of its state (a reading never undoes it)."""
+    _guard(request)
+    data = await _body(request)
+    status = str(data.get("status") or "")
+    return await _act(lambda conn: correct.correct(conn, {"ref": data["ref"], "field": "status", "value": status,
+                                                          "reason": "déplacée dans le tableau", "by": "owner"}))
+
+
+@app.post("/api/actions/project")
+async def act_project(request: Request) -> dict:
+    """Move a mission to another project (owner correction)."""
+    _guard(request)
+    data = await _body(request)
+    return await _act(lambda conn: correct.correct(conn, {"ref": data["ref"], "field": "project",
+                                                          "value": data.get("project") or None,
+                                                          "reason": "rangée par le propriétaire", "by": "owner"}))
+
+
+@app.post("/api/actions/create")
+async def act_create(request: Request) -> dict:
+    """A mission the owner writes himself (« Nouvelle mission »): to launch (paused), or started at once with Walter."""
+    _guard(request)
+    data = await _json(request)
+    title = " ".join(str(data.get("title") or "").split())[:200]
+    project = str(data.get("project") or "") or None
+    start = bool(data.get("start"))
+    note = str(data.get("note") or "")[:4000]
+    if not title:
+        raise HTTPException(400, "titre vide")
+
+    def create(conn):
+        if project and project not in projects.known(conn):
+            raise ValueError(f"projet inconnu {project}")
+        row = conn.execute("""insert into devboard.cards (title, project, status, owner, change)
+                              values (%s, %s, 'paused', 'owner', %s) returning id, ref""",
+                           (title, project, note or None)).fetchone()
+        conn.execute("""insert into devboard.corrections (card_id, field, value, reason, by)
+                        values (%s, 'title', %s, 'mission créée par le propriétaire', 'owner')""",
+                     (row["id"], json.dumps(title)))
+        conn.execute("""insert into devboard.activity (kind, source_ref, card_id, text)
+                        values ('correction', %s, %s, %s)""", (f"create:{row['ref']}", row["id"],
+                                                               f"{row['ref']} créée par {_owner_name()}"))
+        db.notify(conn, "cards", refs=[row["ref"]])
+        out = {"ok": True, "ref": row["ref"]}
+        if start:
+            out["resume"] = actions.resume(conn, _config(), _engine(), row["ref"], note)
+        return out
+    return await _act(create)
+
+
+@app.post("/api/actions/new-project")
+async def act_new_project(request: Request) -> dict:
+    _guard(request)
+    data = await _json(request)
+    return await _act(lambda conn: projects.create(conn, str(data.get("name") or ""), str(data.get("client") or "")))
+
+
+from . import center  # noqa: E402 — after the API above, before the page's catch-all route
+
+app.include_router(center.router)
 
 
 @app.get("/{rest:path}", include_in_schema=False)

@@ -17,7 +17,7 @@ def modules(monkeypatch):
 
 
 def make(conn, status="in_progress"):
-    return cards.apply(conn, S, 1, 9, {"is_walter_development": True, "approvals": [], "cards": [
+    return cards.apply(conn, S, 1, 9, {"is_development": True, "approvals": [], "cards": [
         {"ref": None, "title": "Tableau", "module": "ops", "status": status, "owner": "claude_code", "change": "x",
          "deadline": None, "decisions": [], "files": [], "blocks": [], "evidence": [{"seq": 3, "quote": "q"}]}]})
 
@@ -43,7 +43,7 @@ def test_correct_writes_and_wins(conn):
     assert c["status"] == "done"
     row = conn.execute("select field, value, reason, by from devboard.corrections").fetchone()
     assert row == {"field": "status", "value": "done", "reason": "fini hier", "by": "owner"}
-    cards.apply(conn, S, 10, 19, {"is_walter_development": True, "approvals": [], "cards": [
+    cards.apply(conn, S, 10, 19, {"is_development": True, "approvals": [], "cards": [
         {"ref": "W-1", "title": "Tableau", "module": "ops", "status": "in_progress", "owner": "claude_code",
          "change": "y", "deadline": None, "decisions": [], "files": [], "blocks": [],
          "evidence": [{"seq": 12, "quote": "q"}]}]})

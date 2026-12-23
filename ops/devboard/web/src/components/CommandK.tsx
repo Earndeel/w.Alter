@@ -3,15 +3,15 @@ import { api, type Card, type Decision, type DocInfo } from "../api";
 import { ddmm, dotKind } from "../labels";
 import { StatusDot } from "./StatusDot";
 
-type Hit = { key: string; kind: "Chantier" | "Décision" | "Document"; label: string; hint: string; dot?: string;
+type Hit = { key: string; kind: "Mission" | "Décision" | "Document"; label: string; hint: string; dot?: string;
              go: () => void };
-type Props = { open: boolean; docs: DocInfo[]; onClose: () => void; onOpenCard: (ref: string) => void;
+type Props = { open: boolean; docs: DocInfo[]; initial?: string; onClose: () => void; onOpenCard: (ref: string) => void;
                onOpenDoc: (path: string, anchor?: string) => void };
 
 const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 /** ⌘K: one box over the cards (server search), the decisions and the documents' sections. */
-export function CommandK({ open, docs, onClose, onOpenCard, onOpenDoc }: Props) {
+export function CommandK({ open, docs, initial, onClose, onOpenCard, onOpenDoc }: Props) {
   const [q, setQ] = useState("");
   const [cards, setCards] = useState<Card[]>([]);
   const [decisions, setDecisions] = useState<Decision[]>([]);
@@ -20,10 +20,10 @@ export function CommandK({ open, docs, onClose, onOpenCard, onOpenDoc }: Props) 
 
   useEffect(() => {
     if (!open) return;
-    setQ(""); setAt(0);
+    setQ(initial ?? ""); setAt(0);
     api.decisions().then(setDecisions).catch(() => setDecisions([]));
     setTimeout(() => input.current?.focus(), 0);
-  }, [open]);
+  }, [open, initial]);
   useEffect(() => {
     if (!open) return;
     const t = setTimeout(() => {
@@ -35,7 +35,7 @@ export function CommandK({ open, docs, onClose, onOpenCard, onOpenDoc }: Props) 
   const hits = useMemo<Hit[]>(() => {
     const n = norm(q.trim());
     const match = (s: string) => !n || norm(s).includes(n);
-    const out: Hit[] = cards.slice(0, 8).map((c) => ({ key: "c" + c.ref, kind: "Chantier", label: c.title,
+    const out: Hit[] = cards.slice(0, 8).map((c) => ({ key: "c" + c.ref, kind: "Mission", label: c.title,
       hint: [c.ref, c.module].filter(Boolean).join(" · "), dot: dotKind(c), go: () => onOpenCard(c.ref) }));
     if (n) {
       decisions.filter((d) => match(d.title)).slice(0, 6).forEach((d) => out.push({ key: "d" + d.anchor, kind: "Décision",
@@ -56,7 +56,7 @@ export function CommandK({ open, docs, onClose, onOpenCard, onOpenDoc }: Props) 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 pt-[12vh]" onClick={onClose}>
       <div role="dialog" aria-label="Chercher" onClick={(e) => e.stopPropagation()}
-        className="w-[min(620px,92vw)] overflow-hidden rounded-lg border border-walter bg-black">
+        className="w-[min(620px,92vw)] overflow-hidden rounded-2xl bg-card ring-1 ring-line2 shadow-2xl">
         <input ref={input} value={q} placeholder="Chercher un chantier, une décision, un document…"
           onChange={(e) => { setQ(e.target.value); setAt(0); }}
           onKeyDown={(e) => {

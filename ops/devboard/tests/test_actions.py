@@ -52,7 +52,7 @@ def c(database, monkeypatch):
 
 
 def card(conn, title="Vocaux Instagram", status="in_progress"):
-    return cards.apply(conn, S, 1, 9, {"is_walter_development": True, "approvals": [], "cards": [
+    return cards.apply(conn, S, 1, 9, {"is_development": True, "approvals": [], "cards": [
         {"ref": None, "title": title, "module": "memory", "status": status, "owner": "claude_code",
          "change": "Les vocaux sont transcrits.", "deadline": None, "decisions": [], "files": ["/walter/x.py"],
          "blocks": [], "evidence": [{"seq": 3, "quote": "les vocaux Instagram sont rangés en vidéo"}]}]})[0]

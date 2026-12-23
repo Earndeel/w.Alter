@@ -10,6 +10,7 @@ port = 3093
 sessions_per_pass = 20
 dev_cwds = []                         # the instance names the folders where development sessions are opened
 excluded_cwds = []                    # folders never read, whatever the runtime (the instance names its personal-mode profiles)
+project_roots = []                    # command center: <root>/<client>/<projet> folders are projects (a root holding a README/.git = one project)
 owner_name = "le propriétaire"           # the instance names its owner
 # The owner's buttons « Abandonner » / « Reprendre » (2026-11-15): POST /api/actions/* answered only on this loopback
 # listener, which the web interface's sign-in panel relays to. 0 = no buttons.
