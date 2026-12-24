@@ -183,7 +183,7 @@ def _asked(conn, entity_id: str, message: str | None, name: str, *, sure: bool, 
     from . import drawers, persona
     if not message or not persona.enabled():
         return None
-    choice = drawers.for_question(message, names=[name])
+    choice = drawers.choose(message, names=[name])
     r = persona.serve(conn, entity_id, message, choice, name=name, sure=sure, props=props, max_privacy=max_privacy)
     empty = persona.said_empty(r, choice, name)
     lines = [(l, None) for l in r["lines"]] + ([(empty, None)] if empty else [])

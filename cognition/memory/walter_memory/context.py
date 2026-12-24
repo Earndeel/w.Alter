@@ -408,10 +408,11 @@ def _drawer_lines(entity_id: str, query: str, *, sure: bool = True, card: bool =
     """A person served by what the question opens (persona.py, [kardex] drawers = "on"): who it is in one line, then what
     answers, within the size asked. A question nobody foresaw keeps the usual card, after what is closest to it."""
     from . import drawers, persona
+    drawers.ask(query)                                            # answered while the card is read
     usual = _card_lines(entity_id, query=query) if card else _thread_lines(
         social.person_card(entity_id, "cloud_allowed")["conversations"])
     name = usual[0][2:].split(" (")[0] if card else ""
-    choice = drawers.for_question(query, names=[name])
+    choice = drawers.choose(query, names=[name])
     with connection() as conn:
         r = persona.serve(conn, entity_id, query, choice, name=name, sure=sure)
     asked = ["  " + l for l in r["lines"]]
