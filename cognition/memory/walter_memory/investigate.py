@@ -1396,7 +1396,7 @@ def consider(key: str, *, reason: str = "", decide=None, importance: dict | None
     from . import llm, organic, privacy, processing
     from .knowledge import _answer_conf, _signal
     from .understanding import OWNER_ABOUT, _of, current, facet, split
-    if organic.paused("understanding"):
+    if organic.paused("investigation"):
         return {"status": "paused"}
     cfg = settings()
     use_name, target = split(key)
@@ -2017,7 +2017,7 @@ def enqueue_deepening(limit: int = 3, *, min_msgs: int = 300, min_g1: int = 50) 
 def run_due(*, dry: bool = False) -> dict:
     """The most important queued investigation, when capacity allows (one per run; the owner first, then by queue order)."""
     from . import organic, processing
-    if organic.paused("understanding"):
+    if organic.paused("investigation"):
         return {"status": "paused"}
     cfg = settings()
     active = course_active()

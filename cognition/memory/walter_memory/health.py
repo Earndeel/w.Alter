@@ -31,7 +31,7 @@ _MASKS = [
 
 
 # processors held by a paused stage (organic.toml [stages]): their keys wait on the owner's decision, not on a fault
-PAUSED_BY = {"memory.understanding": "understanding", "memory.investigation": "understanding"}
+PAUSED_BY = {"memory.understanding": "understanding", "memory.investigation": "investigation"}
 
 
 def queue_problems(rows: list[dict]) -> list[str]:

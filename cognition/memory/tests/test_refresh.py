@@ -180,6 +180,26 @@ def test_an_urgent_card_is_never_put_off(on, monkeypatch):
     assert understanding.understand(f"entity:{e}", chat=Model(m), urgent="changement de vie")["status"] == "stored"
 
 
+def test_a_card_that_asks_for_a_deep_reading_is_read_normally_while_they_are_paused(on, monkeypatch):
+    from walter_memory import investigate, organic
+    e = thing("person")
+    for i in range(6):
+        item([e], f"Fait {i}")
+    m = Model(lambda t: {"points": [point("Vit à Lyon.", ["K1"])], "open_questions": []})
+    queued_deep = []
+    monkeypatch.setattr(investigate, "course_active", lambda: True)
+    monkeypatch.setattr(investigate, "course_last", lambda k: None)
+    monkeypatch.setattr(investigate, "course_record", lambda k, r: None)
+    monkeypatch.setattr(investigate, "queue_deep", lambda k, r=None: queued_deep.append(k) or {"status": "queued"})
+    monkeypatch.setattr(investigate, "weigh", lambda *a, **k: {"course": "investigate", "why": "riche"})
+    base = organic.settings()
+    monkeypatch.setattr(organic, "settings", lambda: {**base, "stages": {**base["stages"], "investigation": "paused"}})
+    assert understanding.understand(f"entity:{e}", chat=m)["status"] == "stored" and queued_deep == []
+    monkeypatch.setattr(organic, "settings", lambda: {**base, "stages": {**base["stages"], "investigation": "active"}})
+    item([e], "A changé de métier")
+    assert understanding.understand(f"entity:{e}", chat=m)["status"] == "to_deep" and len(queued_deep) == 1
+
+
 def test_a_point_says_its_drawer_and_when_it_is_true(on):
     e = thing("person")
     for i in range(6):

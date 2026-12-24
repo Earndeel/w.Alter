@@ -147,7 +147,8 @@ understand = "auto"
 # investigate.consider (code, then Walter Decision signal investigation_due), run one at a time by run_due when an
 # account's week is below its linear pace minus `margin` and below `ceiling` (quota.background); the development
 # account only while no Claude Code session wrote for `dev_quiet_min` minutes (its five-hour window is development's).
-# Switch: [stages] understanding (investigations follow it).
+# Switch: [stages] investigation ("active" | "paused"); left out, it follows [stages] understanding. Paused: a card that
+# would ask for one is read the ordinary way, what is already queued stays queued.
 # 06/12/2026 (Monsieur: « Activer le déclencheur, basé sur les signaux … un mécanisme permanent »): course = "active" — every
 # queued understanding is weighed (investigate.weigh: code, then Walter Decision signal understanding_course): wait | refresh
 # (routine model, subscription only, [understanding] below) | investigate (one deep reading of the element, per_day = a

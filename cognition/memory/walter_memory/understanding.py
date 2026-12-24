@@ -2655,7 +2655,7 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
     pair = _pair(key, use_name, etype, aspect, base, investigated, ev) if not dry_run else None
     course = None
     if not force and not dry_run:
-        from . import investigate
+        from . import investigate, organic
         if investigate.course_active():
             # Reuse already-gathered (ev, gone) so weigh() never duplicates DB/embedding/rerank work
             course = investigate.weigh(key, decide=decide, last=investigate.course_last(key), pre_ev=ev, pre_gone=gone)
@@ -2665,6 +2665,8 @@ def understand(key: str, *, force: bool = False, dry_run: bool = False, budget: 
                 return {"status": "latent", "course": c, "why": course.get("why")}
             if c == "wait" and not urgent:
                 return {"status": "waiting", "course": c, "why": course.get("why"), "by": course.get("by")}
+            if c == "investigate" and organic.paused("investigation"):    # no deep reading will come: an ordinary one now
+                c, course = "refresh", {**course, "course": "refresh", "why": "enquêtes en pause"}
             if c == "investigate":
                 q = investigate.queue_deep(key, course)
                 return {**q, "status": "to_deep", "deep": q.get("status"), "course": c}

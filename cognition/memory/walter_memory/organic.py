@@ -26,7 +26,7 @@ DEFAULTS = {"generations": {"enforce": True}, "extraction": {"mode": "active"}, 
 # The model-driven stages of the organic chain, each with its own switch (A2, 2026-11-19). A stage absent from
 # [stages] follows [extraction] mode (the single switch of 2026-11-14), so an older config keeps its meaning.
 STAGES = ("extraction", "catchup", "reconcile_existing", "retype", "episode_summaries",
-          "reconsolidation_universal", "understanding", "history")
+          "reconsolidation_universal", "understanding", "investigation", "history")
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -69,6 +69,8 @@ def stage(name: str) -> dict:
     if name not in STAGES:
         raise KeyError(f"unknown stage {name!r} (one of {', '.join(STAGES)})")
     own = (settings().get("stages") or {}).get(name)
+    if own is None and name == "investigation":     # the deep readings follow the cards unless they have their own word
+        return stage("understanding")
     mode = own if own is not None else settings().get("extraction", {}).get("mode", "active")
     return {"mode": "paused" if str(mode) == "paused" else "active", "from": "stages" if own is not None else "extraction"}
 
