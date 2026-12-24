@@ -127,6 +127,33 @@ def reduce_output(full: str, cap: int, cell: str, ref: str | None) -> str:
     return "\n".join(x for x in (head_line, body_head, middle, *outline, "…" if outline else "", body_tail) if x)
 
 
+def give_dirs(top: Path, name: str, uid: int, gid: int) -> None:
+    """`top` and its sub-folder `name` belong to the sandbox. What runs in there may have put a link in the place of `name`:
+    a link is never followed (it would hand over the folder it points to), it is replaced."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(top, flags)
+    try:
+        os.fchown(fd, uid, gid)
+        for last in (False, True):
+            try:
+                os.mkdir(name, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            try:
+                sub = os.open(name, flags, dir_fd=fd)
+                break
+            except OSError:                       # a link or a file, not a folder
+                if last:
+                    raise
+                os.unlink(name, dir_fd=fd)
+        try:
+            os.fchown(sub, uid, gid)
+        finally:
+            os.close(sub)
+    finally:
+        os.close(fd)
+
+
 class Kernel:
     def __init__(self, host: "PythonHost", agent):
         self.host = host
@@ -184,12 +211,13 @@ class Kernel:
 
     async def start(self) -> None:
         t0 = time.monotonic()
-        (self.dir / ".snapshot").mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.mode == "sandbox":
             import pwd
             pw = pwd.getpwnam("walter-sandbox")
-            for p in (self.dir, self.dir / ".snapshot"):
-                os.chown(p, pw.pw_uid, pw.pw_gid)
+            give_dirs(self.dir, ".snapshot", pw.pw_uid, pw.pw_gid)
+        else:
+            (self.dir / ".snapshot").mkdir(exist_ok=True, mode=0o700)
         restore = self.snapshot_path.exists()
         argv, env, cwd = self.argv_env()
         self.proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
