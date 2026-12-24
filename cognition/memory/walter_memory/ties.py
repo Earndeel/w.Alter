@@ -341,6 +341,6 @@ def backlog() -> int:
                 then jsonb_array_length(attributes->'entities') else 0 end between 1 and 12
             and not exists (select 1 from processing.decisions p where p.processor = %s and p.version = %s and p.input_key = d.item_id::text)""",
                             (rf"\m(?:{WORD})\M", PROCESSOR, VERSION)).fetchall()
-        for r in rows:
-            processing.mark(conn, PROCESSOR, r["id"], reason="backlog", settle=0)
+        for n, r in enumerate(rows):          # spread out: every answer costs the Router's gateway a few processes (24/12/2026)
+            processing.mark(conn, PROCESSOR, r["id"], reason="backlog", settle=3 * n)
         return len(rows)
