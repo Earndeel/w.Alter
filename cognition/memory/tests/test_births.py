@@ -173,6 +173,13 @@ def test_two_versions_equally_supported_say_so():
     assert "le plus probable" in line and "presque aussi appuyée" in line and "CONTRADICTION" not in line
 
 
+def test_a_year_and_the_full_date_of_that_year_agree():
+    def st(*v):
+        return [e["status"] for e in properties._settle([{"value": x, "source": "memory"} for x in v], "durable")]
+    assert st("2000", "2000-05-23") == ["current"] * 2 and st("2000", "2001-05-23") == ["contested"] * 2
+    assert st("2000", "2000-05-23", "2000-05-24") == ["contested"] * 3
+
+
 def test_off_changes_nothing(monkeypatch):
     base = organic.settings()
     monkeypatch.setattr(organic, "settings", lambda: {**base, "kardex": {**base["kardex"], "births": "off"}})

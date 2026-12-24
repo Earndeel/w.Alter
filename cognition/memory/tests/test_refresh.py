@@ -159,7 +159,8 @@ def test_each_card_counts_its_own_facts():
     assert refresh.kind_of("entity", f"{a}/santé", {a: "person"}) == "aspect" and say("aspect", f=facts(40))["do"] == "drop"
 
 
-def test_off_changes_nothing():
+def test_off_changes_nothing(monkeypatch):
+    monkeypatch.setattr(refresh, "settings", lambda: {**refresh.DEFAULTS, "mode": "off"})      # the instance may have it on
     rows = [{"key": f"entity:{thing('tool')}"}]
     assert refresh.gate(rows) == (rows, {})
 

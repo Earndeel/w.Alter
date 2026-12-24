@@ -72,7 +72,10 @@ def view(who, message, **kw):
 
 def test_off_changes_nothing(known, monkeypatch):
     from walter_memory import context, organic
-    assert organic.DEFAULTS["kardex"]["drawers"] == "off" and not persona.enabled()
+    assert organic.DEFAULTS["kardex"]["drawers"] == "off"
+    base = organic.settings()                       # the instance may have it on
+    monkeypatch.setattr(organic, "settings", lambda: {**base, "kardex": organic.DEFAULTS["kardex"]})
+    assert not persona.enabled()
     monkeypatch.setattr(persona, "serve", lambda *a, **k: pytest.fail("not called when off"))
     assert "Ce qui répond" not in view(known[0], "Karim il habite où")
     monkeypatch.setattr(context, "people_in", lambda q: [known[0]])

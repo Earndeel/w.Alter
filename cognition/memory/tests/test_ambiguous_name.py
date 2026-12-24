@@ -89,7 +89,10 @@ def test_the_conversation_door_ranks_the_same_way(on):
     assert r["status"] == "probable" and r["candidates"][0]["entity_id"] == a
 
 
-def test_off_only_lists_them():
+def test_off_only_lists_them(monkeypatch):
+    from walter_memory import organic
+    base = organic.settings()                       # the instance may have it on
+    monkeypatch.setattr(organic, "settings", lambda: {**base, "kardex": organic.DEFAULTS["kardex"]})
     someone("Bertille Roux", 3000, "Bertille travaille comme fleuriste à Nantes")
     someone("Bertille Morel", 400, days=300)
     assert "sans doute de" not in served("elle fait quoi comme travail Bertille ?")

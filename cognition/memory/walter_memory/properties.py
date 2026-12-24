@@ -147,8 +147,11 @@ def _settle(entries: list[dict], nat: str) -> list[dict]:
         e["status"] = "legacy"
     if nat == "durable":
         distinct = {_norm_value("", e["value"]) for e in real}
+        # « 2000 » and « 2000-05-23 » say the same, one more precisely: no contradiction between them
+        same = lambda a, b: a == b or (a[:4].isdigit() and b[:4].isdigit() and (a.startswith(b) or b.startswith(a)))
+        apart = any(not same(a, b) for a in distinct for b in distinct)
         for e in real:
-            e["status"] = "contested" if len(distinct) > 1 else "current"
+            e["status"] = "contested" if apart else "current"
     elif nat == "many":
         for e in real:
             e["status"] = "current"
