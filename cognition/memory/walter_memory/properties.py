@@ -46,7 +46,7 @@ MONTHS = {"janvier": 1, "février": 2, "fevrier": 2, "mars": 3, "avril": 4, "mai
 MONTH_NAMES = ["", "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
                "novembre", "décembre"]
 M = "(?P<m>" + "|".join(sorted(MONTHS, key=len, reverse=True)) + ")"
-CLEARLY = 1.25                             # two good sources against one: that far apart, one version is the one to give
+CLEARLY = 2                                # one version is the one to give when it is twice as sure (two good sources against one)
 WHO_SAID = {"stated_owner": "Monsieur", "stated_third_party": "la personne ou un tiers", "observed": "observé",
             "agent_reported": "W.Alter", "inferred": "déduit"}
 PRONOUNS = {"elle", "il", "la", "le", "l'", "l’", "lui", "celle-ci", "celui-ci", "la personne", "le contact"}

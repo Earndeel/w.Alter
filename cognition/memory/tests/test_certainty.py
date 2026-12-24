@@ -59,3 +59,13 @@ def test_the_phrase_says_why_and_stays_silent_when_sure():
     assert phrase(score([THIRD], now=NOW)) == " (à confirmer : une seule personne le dit, et ce n'est pas elle-même)"
     assert "autre version" in phrase(score([SELF], against=[THIRD], now=NOW))
     assert phrase(score([Proof("deduit", "x", NOW)], now=NOW)).startswith(" (incertain : déduit")
+
+
+def test_ten_sources_against_one_are_hardly_touched():
+    """Monsieur's own birthday, said by ten sources, stood almost level with one misread sentence (24/12/2026)."""
+    many = [Proof("tiers", f"s{i}") for i in range(8)] + [Proof("document", "tree"), Proof("monsieur", "me")]
+    stray = [Proof("monsieur", "me-misread")]
+    good, bad = score(many, against=stray), score(stray, against=many)
+    assert good.score > .75 and bad.score < .2
+    even = score([Proof("tiers", "a")], against=[Proof("tiers", "b")])
+    assert abs(even.score - .6 * .7) < 1e-6                      # as many on each side: as before

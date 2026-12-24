@@ -7,6 +7,7 @@ core.provenance, entity properties) and write nothing. Settings: organic.toml [k
 The numbers are starting conventions, to be calibrated on Monsieur's corrections (lot 4): only the three bands are shown."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -64,6 +65,11 @@ def _combined(proofs: list[Proof]) -> float:
     return min(1 - left, cap)
 
 
+def _weight(proofs: list[Proof]) -> float:
+    """How much stands on this side, without a ceiling: every independent source adds to it."""
+    return sum(-math.log(1 - BASE.get(p.origin, .40)) for p in proofs)
+
+
 def score(proofs, *, against=(), speed: str = "J", confirmed: bool = False, now: datetime | None = None) -> Certainty:
     now = now or datetime.now(timezone.utc)
     ps, cs = _independent(proofs), _independent(against)
@@ -73,7 +79,8 @@ def score(proofs, *, against=(), speed: str = "J", confirmed: bool = False, now:
         return Certainty(0.0, "basse", 0, len(cs), "aucune preuve")
     p = _combined(ps)
     if cs:
-        p *= 1 - _combined(cs) / 2
+        mine, other = _weight(ps), _weight(cs)         # as many proofs on each side: half; ten against one: hardly touched
+        p *= 1 - _combined(cs) * other / (mine + other)
     half, age = HALF_LIFE_DAYS.get(speed), None
     if half:
         dates = [x.at for x in ps if x.at]
