@@ -1,4 +1,4 @@
-"""The Portal's « Opus 5.5 » choice (owner 2026-12-16: « Opus 5.5 en high … ça va sauter la partie décision … c'est
+"""The Portal's « Opus » choice (5.6 since 2026-12-24) (owner 2026-12-16: « Opus 5.5 en high … ça va sauter la partie décision … c'est
 moi qui choisis »): Walter answers as usual, on exactly that model and effort, never Decision's tier. Offline."""
 import asyncio
 import sys
@@ -26,12 +26,12 @@ def test_a_picked_turn_asks_the_named_model_at_high_effort_and_shows_it(engine, 
     a = engine.create(cwd="/w", door="web", principal={"kind": "test", "id": "e2e"})
     a.meta["level"] = "L1"                               # a tier pinned before: the pick wins over it
     a.pick = E.OWNER_PICKS["opus"]
-    assert a.requested() == {"model": "claude-opus-5-5"}
+    assert a.requested() == {"model": "claude-opus-5-6"}
     sent = {}
 
     async def chat(**kw):
         sent.update(kw)
-        return Answer(text="ok", model="claude-opus-5-5", route="claude-pro/claude-opus-5-5")
+        return Answer(text="ok", model="claude-opus-5-6", route="claude-pro/claude-opus-5-6")
     monkeypatch.setattr(engine.llm, "chat", chat)
     ans = asyncio.run(engine._call_model(a, [{"role": "user", "content": "x"}], None))
     assert sent["extra"] == {"reasoning_effort": "high"} and ans.effort == "high"
@@ -40,12 +40,32 @@ def test_a_picked_turn_asks_the_named_model_at_high_effort_and_shows_it(engine, 
     assert engine._ceilings(plan)["level"] is None                                  # no L1 step budget on his pick
     a.plan = plan
     a.session.append("turn/start", {"turn": 1})
-    a.session.append("assistant/message", {"turn": 1, "step": 1, "text": "ok", "route": "claude-pro/claude-opus-5-5",
-                                           "poste": "exact:claude-opus-5-5", "reasoning_effort": "high"})
+    a.session.append("assistant/message", {"turn": 1, "step": 1, "text": "ok", "route": "claude-pro/claude-opus-5-6",
+                                           "poste": "exact:claude-opus-5-6", "reasoning_effort": "high"})
     served = engine._served(a, 1)
-    assert served == {"level": "Opus 5.5", "tier_by": "chosen", "model": "claude-pro/claude-opus-5-5", "effort": "high"}
+    assert served == {"level": "Opus 5.6", "tier_by": "chosen", "model": "claude-pro/claude-opus-5-6", "effort": "high"}
     a.pick = None
     assert a.requested() == {"pinned_level": "L1"}       # back to Auto: the conversation's own tier again
+
+
+def test_obliterated_asks_the_routers_best_unrestricted_model(engine, monkeypatch):
+    """Owner 2026-12-24: « le meilleur modèle oblitéré choisi par le routeur » — a constraint, never a model named here."""
+    a = engine.create(cwd="/w", door="web", principal={"kind": "test", "id": "e2e"})
+    a.meta.update(level="L1", model={"id": "gpt-6-sol"})      # pins of the conversation: the pick wins over them
+    a.last = {"plan": {"model_level": "L3", "raised": True}}
+    a.pick = E.OWNER_PICKS["obliterated"]
+    assert a.requested() is None
+    sent = {}
+
+    async def chat(**kw):
+        sent.update(kw)
+        return Answer(text="ok", model="m", route="nanogpt/m")
+    monkeypatch.setattr(engine.llm, "chat", chat)
+    asyncio.run(engine._call_model(a, [{"role": "user", "content": "x"}], None))
+    assert sent["model"] == "general?require=obliterated" and sent["extra"] == {"reasoning_effort": "high"}
+    assert engine._serving(a, a.last["plan"])["poste"] == "general?require=obliterated"
+    assert engine._may_raise(a) == "owner"
+    assert "obliterated" in api.ROUTES and set(E.OWNER_PICKS) <= set(api.ROUTES)
 
 
 def _open(door):

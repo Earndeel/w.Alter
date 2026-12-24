@@ -13,7 +13,7 @@
 - **⌥⇧Espace** : la barre rapide, par-dessus n'importe quelle app (même en plein écran) : une saisie seule, qui
   s'agrandit quand Walter répond. Échap ou un clic ailleurs la cache ; rouverte dans les 10 minutes, elle reprend la
   même conversation, ensuite une nouvelle. Bandeau : « Nouvelle » (⌘N) et « Ouvrir dans W.Alter » (⌘O, continue dans
-  la grande fenêtre). Le choix du modèle (Auto, Opus, GPT web, Dot) est celui du Portal, commun aux deux fenêtres.
+  la grande fenêtre). Le choix du modèle (Auto, Opus, Obliterated, GPT web, Dot) est celui du Portal, commun aux deux fenêtres.
 - **⌥⇧W** : afficher / masquer la grande fenêtre.
 - **⌥⇧D** : dicter. Grande fenêtre au premier plan : la dictée s'y fait ; sinon dans la barre rapide. Un 2e appui la
   termine (✓), le texte reste dans la saisie, rien ne part sans Entrée.

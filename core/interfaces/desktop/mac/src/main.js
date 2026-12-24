@@ -234,7 +234,7 @@ function openInMain(sid) {
 
 /* Envoyer un message à une conversation sans toucher à la saisie de la fenêtre (réponse depuis une notification). */
 const SEND_JS = (sid, text, forced) => `(async () => {
-  const rt = document.body.dataset.route, route = ${J(forced || null)} || (['gpt-web', 'dot', 'opus'].includes(rt) && window.walterChat?.current?.() === ${J(sid)} ? rt : null);
+  const rt = document.body.dataset.route, route = ${J(forced || null)} || (['gpt-web', 'dot', 'opus', 'obliterated'].includes(rt) && window.walterChat?.current?.() === ${J(sid)} ? rt : null);
   const r = await fetch('/v1', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ version: 1, op: 'turn.submit', session_id: ${J(sid)}, message: { text: ${J(text)} }, idempotency_key: crypto.randomUUID(), ...(route ? { route } : {}) }) });
   if (r.ok) return 'ok';

@@ -2121,8 +2121,8 @@ function main() {
     let text = input.value.trim();
     if ((!text && !attached.length) || sending) return;
     // GPT web (Monsieur 29/11) : le message part tel quel à ChatGPT ; jamais en pilotage d'un tour en cours
-    // Opus (Monsieur 16/12) : W.Alter répond sur Opus 5.5 High ; il pilote un tour en cours comme Auto
-    const route = ['gpt-web', 'dot', 'opus'].includes(document.body.dataset.route) ? document.body.dataset.route : null;
+    // Opus (Monsieur 16/12) et Obliterated (24/12) : W.Alter répond sur ce modèle ; il pilote un tour en cours comme Auto
+    const route = ['gpt-web', 'dot', 'opus', 'obliterated'].includes(document.body.dataset.route) ? document.body.dataset.route : null;
     const relay = route === 'gpt-web' || route === 'dot';
     // Dot (17/12) : un fichier seul part aussi, comme depuis sa page
     if (route === 'gpt-web' && !splitFiles(text)[0].trim()) { showBanner('GPT web : ajoutez quelques mots avec le fichier'); return; }

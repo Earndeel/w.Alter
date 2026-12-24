@@ -40,7 +40,7 @@ PRESET_OF = {"web": "web-owner", "telegram": "telegram-owner", "api": "api", "co
 KEY_PREFIXES = ("dsh/vm/", "walter/vm/")
 VIAS = ("voice",)                       # a medium an owner message came through inside its door (a call, 2026-11-29)
 RELAYS = ("gpt-web", "dot")            # a message relayed as is to another service instead of Walter (GPT web 2026-11-29, Dot 2026-12-14)
-ROUTES = (*RELAYS, "opus")             # opus (2026-12-16): Walter answers, on the model the owner picked (engine.OWNER_PICKS)
+ROUTES = (*RELAYS, "opus", "obliterated")   # Walter answers, on the model the owner picked (engine.OWNER_PICKS)
 
 
 def reply_ref(msg: dict) -> dict | None:

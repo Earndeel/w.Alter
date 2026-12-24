@@ -12,7 +12,7 @@ from walter_engine.tools import agents
 
 def model_for(model, level, parent="p1", asked=None):
     eng = SimpleNamespace(s=SimpleNamespace(model="auto"))
-    a = SimpleNamespace(model=model, parent_sid=parent, asked_level=asked,
+    a = SimpleNamespace(model=model, pick=None, parent_sid=parent, asked_level=asked,
                         last={"plan": {"model_level": level}} if level else {})
     return Engine._model_for(eng, a)
 

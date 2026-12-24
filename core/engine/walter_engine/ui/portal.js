@@ -761,16 +761,16 @@ function prettyModel(id) {
    Auto / GPT web. Le choix reste d'une conversation à l'autre ; app.js l'envoie avec chaque message. */
 let route = ''; try { route = localStorage.getItem('walter.route') || ''; } catch (_) { /* ok */ }
 function setRoute(r) {
-  route = ['gpt-web', 'dot', 'opus'].includes(r) ? r : '';   // Dot (14/12) : son agent ChatGPT ; Opus (16/12) : W.Alter sur Opus 5.5 High
+  route = ['gpt-web', 'dot', 'opus', 'obliterated'].includes(r) ? r : '';   // Dot (14/12) : son agent ChatGPT ; Opus (16/12), Obliterated (24/12) : W.Alter sur ce modèle
   try { localStorage.setItem('walter.route', route); } catch (_) { /* ok */ }
   refresh();
 }
-const ROUTE_LABEL = { 'gpt-web': 'GPT web', dot: 'Dot', opus: 'Opus 5.5' };
+const ROUTE_LABEL = { 'gpt-web': 'GPT web', dot: 'Dot', opus: 'Opus 5.6', obliterated: 'Obliterated' };
 function reflectRoute() {
   if ((document.body.dataset.route || '') !== route) {
     if (route) document.body.dataset.route = route; else delete document.body.dataset.route;
   }
-  const ph = route === 'dot' ? 'Écrivez à Dot…' : route && route !== 'opus' ? 'Écrivez à ChatGPT…' : 'Écrivez à W.Alter…';
+  const ph = route === 'dot' ? 'Écrivez à Dot…' : route === 'gpt-web' ? 'Écrivez à ChatGPT…' : 'Écrivez à W.Alter…';
   if ($('input').placeholder !== ph) $('input').placeholder = ph;
   const chip = $('route-chip'), label = ROUTE_LABEL[route] || 'Auto';
   if (chip.textContent !== label) chip.textContent = label;
@@ -813,7 +813,8 @@ function reflectModel() {
   const inPanel = !$('panel-view').hidden;
   name.hidden = inPanel;
   name.classList.toggle('web', !!route);
-  if (route === 'opus') { name.textContent = 'Opus 5.5'; name.title = 'W.Alter répond sur Opus 5.5, effort High, choisi par vous (Decision ne choisit ni le palier ni l\'effort) — cliquer pour changer'; name.classList.remove('auto'); }
+  if (route === 'opus') { name.textContent = 'Opus 5.6'; name.title = 'W.Alter répond sur Opus 5.6, effort High, choisi par vous (Decision ne choisit ni le palier ni l\'effort) — cliquer pour changer'; name.classList.remove('auto'); }
+  else if (route === 'obliterated') { name.textContent = 'Obliterated'; name.title = 'W.Alter répond sur le meilleur modèle sans censure du Router, choisi par vous — cliquer pour changer'; name.classList.remove('auto'); }
   else if (route === 'dot') { name.textContent = 'Dot'; name.title = 'Vos messages partent à Dot, votre agent ChatGPT ; ses réponses arrivent ici — cliquer pour changer'; name.classList.remove('auto'); }
   else if (route) { name.textContent = 'GPT web'; name.title = 'Vos messages partent tels quels à ChatGPT (GPT-6.2, réflexion élevée) — cliquer pour changer'; name.classList.remove('auto'); }
   else if (last && !last.title.startsWith('gpt-web/')) { name.textContent = prettyModel(last.title); name.title = 'Modèle de la dernière réponse : ' + last.title + ' — cliquer pour changer'; name.classList.remove('auto'); }

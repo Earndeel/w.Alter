@@ -123,7 +123,10 @@ DOC_FORMS = ("s1", "s2")
 WEB_ROUTE, WEB_SERVICE = "gpt-web", "chatgpt"   # GPT web (owner 2026-11-29): Portal turns relayed verbatim to ChatGPT
 # A model the owner picks himself in the Portal's menu (2026-12-16, « Opus 5.5 en high … c'est moi qui choisis »):
 # Walter answers as usual (context, memory, tools), but the turn's model and effort are his, never Decision's tier.
-OWNER_PICKS = {"opus": {"model": "claude-opus-5-5", "effort": "high", "label": "Opus 5.5"}}
+# `model` = exactly that one; `poste` = the Router's own choice under a constraint (2026-12-24: « le meilleur modèle
+# oblitéré choisi par le routeur »), so a better one is followed without touching the engine.
+OWNER_PICKS = {"opus": {"model": "claude-opus-5-6", "effort": "high", "label": "Opus 5.6"},
+               "obliterated": {"poste": "general?require=obliterated", "effort": "high", "label": "Obliterated"}}
 
 
 def _gpt_css_store(folder: Path, css: str) -> str:
@@ -412,7 +415,7 @@ class Agent:
 
     def requested(self) -> dict | None:
         if self.pick:                          # the model the owner picked for this turn: exactly that one (gateway)
-            return {"model": self.pick["model"]}
+            return {"model": self.pick["model"]} if self.pick.get("model") else None
         m, lv = self.meta.get("model"), self.meta.get("level")
         req = {}
         if isinstance(m, dict) and m.get("id"):
@@ -520,7 +523,7 @@ class Engine:
         """What served the turn (2026-12-10, shown under the reply on hover): its tier and how it was set, the model
         of its last call and that call's effort."""
         out, plan = {}, a.plan or {}
-        if a.pick:                             # his own pick: its name in the tier's place (« Opus 5.5 », effort high)
+        if a.pick:                             # his own pick: its name in the tier's place (« Opus 5.6 », effort high)
             out.update(level=a.pick["label"], tier_by="chosen")
         elif plan.get("model_level"):
             out["level"] = plan["model_level"]
@@ -1428,6 +1431,8 @@ class Engine:
         run on his subscriptions. `coding`, by far the most used, still waits for a mission judged L3.
         A tier its parent asked for (lot 5, 23/12/2026) replaces the judged one and is served as it is, under the same
         rules for the specialities."""
+        if a.pick and a.pick.get("poste"):
+            return a.pick["poste"]
         model = a.model or self.s.model
         plan = (a.last or {}).get("plan") or {}
         if plan.get("raised"):                 # risen while working (lot 4): that tier, whatever the run asked first
@@ -1447,7 +1452,7 @@ class Engine:
         model from them (its cache rules, 22/12/2026). What is not known is left out."""
         last = next((e["data"] for e in reversed(a.session.events) if e["type"] == "assistant/message"), {})
         model, level = self._model_for(a), (plan or {}).get("model_level")
-        if a.pick:
+        if a.pick and a.pick.get("model"):
             poste = f"exact:{a.pick['model']}"
         elif model in ("auto", "walter"):
             poste = f"{(plan or {}).get('task') or 'general'}/{level}" if level else None
