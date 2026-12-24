@@ -88,3 +88,39 @@ ss -ltn | grep ':9333'
 ```
 
 Remove only the temporary browser profiles created for the probe. Document configuration changes, backup locations, deployed build, rollback reference, and observed playback evidence in `docs/EXPLOITATION.md`; then review the diff and commit intended changes only.
+
+## Validate background source checks and language ranking before publishing
+
+Work in `/apps/sagora/code/packages/web`. Inspect both ranking paths and the background verdict pipeline:
+```bash
+cd /apps/sagora/code/packages/web
+sed -n '100,300p' src/lib/playback/play.ts
+grep -nE 'switchesAudio|languageRank|startingAudioLanguage|hopeful' src/lib/playback/play.ts
+grep -nE 'probe|verdict|duration|language' src/lib/playback/{source-check,verdict,fallback}.ts
+```
+
+- Check the title-page and next-episode background examination paths. They should examine up to six leading candidates without blocking an immediate Play request. Reuse examination results across accounts; keep the one-hour failed-source penalty local to the device.
+- Test Chrome, iPhone and TV separately. `switchesAudio()` selects a different ranking path on TV: do not assume a desktop fix covers it. Preserve an unexamined leading 4K candidate on TV, but demote a verified 4K file lacking the requested language. At equal quality, prefer verified language over filename promises.
+- Include a verified single-track file with no usable language tag whose filename explicitly announces a different language. Check that it falls behind a suitable candidate on both ranking paths. Also test unknown original language: `languageRank` can be undefined; guard the rank function before invoking it, including inside comparator closures.
+- Exercise immediate Play during a slow examination, an eight-second notice clip instead of the requested film, and excluded C411/TR4KER/Usenet candidates. Assert that immediate Play does not wait for the background batch, the notice is skipped immediately, and excluded candidates are never opened. Record the selected filename, resolution, actual audio tracks, elapsed launch time and candidates examined before launch.
+- Gate the build on successful static checks; a generated bundle or a readiness marker is not proof of type safety:
+```bash
+cd /apps/sagora/code/packages/web && \
+/apps/sagora/code/node_modules/.bin/prettier --check src/lib/playback/{play,verdict,fallback,source-check}.ts && \
+node_modules/.bin/tsc --noEmit
+```
+Only continue to the build on exit status zero. After scripted edits, inspect `git diff -- src/lib/playback/play.ts`; Prettier can merge lines and make a line-based `sed` replacement silently miss its target.
+
+Before publishing from the shared working tree, check for concurrent changes:
+```bash
+cd /apps/sagora
+git status --short
+git log -3 --oneline
+cat production/web-dist/{BUILD,BASE_COMMIT}
+```
+Coordinate with other active sessions before including their changes. For an already built candidate, set `DIST` to its actual output directory and run `find code/packages/web/src -type f -newer "$DIST/index.html"` as a quick drift check. After publication, verify the served entry bundle rather than relying on the local BUILD marker:
+```bash
+curl -fsSL https://sagora.walter-ai.cloud/jellyfin/web/ | grep -oE 'index\.[[:alnum:]]+\.js' | sort -u
+ls "$DIST"/static/js/index*.js
+```
+Compare bundle names and repeat representative real-title checks. Report simulated iPhone/TV coverage separately from physical-device verification. Record the current and preceding build IDs in `docs/HISTORIQUE.md` and rollback instructions in `docs/EXPLOITATION.md`.
