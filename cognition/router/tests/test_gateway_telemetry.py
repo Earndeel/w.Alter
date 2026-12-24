@@ -515,6 +515,8 @@ def test_a_tier_pinned_on_the_conversation_wins_over_the_preflights(tmp_path,mon
     assert ns['planned_task']('auto',{'pinned_level':'L3'})==('coding/L3','task+level')     # no preflight plan: default task
     assert ns['planned_task']('auto',{'task':'general','level':'L2','pinned_level':'L9'})==('general/L2','task+level')
     assert ns['planned_task']('auto',{'model':'claude-opus-5-5','pinned_level':'L3'})==('exact:claude-opus-5-5','model')
+    # the caller's own constraint (Portal « Obliterated », 2026-12-24): the preflight's task, tier or vision change nothing
+    assert ns['planned_task']('general?require=obliterated',{'task':'coding','level':'L3','require':['vision']})==('general?require=obliterated',None)
 
 
 def test_rule_answer_needs_the_exact_owner_message_and_calls_no_model(tmp_path,monkeypatch):

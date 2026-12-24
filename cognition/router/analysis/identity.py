@@ -87,7 +87,7 @@ def stt_name(model: str, host: str | None = None) -> str:
     return name
 
 
-_UNRESTRICTED = re.compile(r"-(uncensored|unrestricted|abliterated|heretic|nsfw|venice-edition)\b")
+_UNRESTRICTED = re.compile(r"-(uncensored|unrestricted|abliterated|obliterated|heretic|nsfw|venice-edition)\b")
 
 
 def policy(model_id: str) -> tuple[str, str | None]:

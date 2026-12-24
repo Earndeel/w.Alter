@@ -8,6 +8,8 @@ from __future__ import annotations
 from walter_router.analysis import knowledge
 from walter_router.serve import choose, execution, intent
 
+OBLITERATED_FALLBACKS = 3   # models tried after the best unrestricted one
+
 
 def with_execution(conn, out: dict) -> dict:
     """Add the selected model's ordered providers; availability never authorises another model."""
@@ -18,6 +20,10 @@ def with_execution(conn, out: dict) -> dict:
         usage = "background" if background else "interactive"   # level postes (summaries, memory) may use flex hosts
         out["execution"] = execution.routes(conn, out["model_id"], out.get("variant") or "",
                                             preferred=out.get("provider"), usage=usage, modes=modes)
+        if out.get("require") == "obliterated":   # its fallbacks: the next unrestricted models, never a standard one
+            for alt in (out.get("alternatives") or [])[:OBLITERATED_FALLBACKS]:
+                out["execution"] += [{**r, "model_id": alt["model_id"]} for r in
+                                     execution.routes(conn, alt["model_id"], "", usage=usage, modes=modes)]
         level = (out.get("follows") or {}).get("level") or (out.get("level") if out.get("task") == "general" else None)
         spent_pin = knowledge.level_when_quota_spent("general", level) if level else None
         if spent_pin and execution.subscription_exhausted(out["execution"]):

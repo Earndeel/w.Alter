@@ -11,7 +11,10 @@ LEVELS = ("L1", "L2", "L3")
 # Effective content policy = the owner's profile override, else the detected one. 'permissive' models (reputedly
 # lenient, unverified) answer an unrestricted request only after every truly unrestricted one, flagged.
 POLICY = "coalesce(pr.content_policy, c.content_policy)"
-REQUIREMENTS = {"unrestricted": f"{POLICY} in ('unrestricted', 'permissive')", "open_weights": "c.open_weights",
+REQUIREMENTS = {"unrestricted": f"{POLICY} in ('unrestricted', 'permissive')",
+                # the Portal's « Obliterated » (owner 2026-12-24): the best truly unrestricted model, see pick_required
+                "obliterated": f"{POLICY} = 'unrestricted'",
+                "open_weights": "c.open_weights",
                 # the model reads a video or image (OpenRouter input_modalities)
                 "video_input": "'video' = any(o.modes)",
                 "vision": "'image' = any(o.modes)"}
@@ -58,7 +61,9 @@ def pick_required(conn, t: dict, require: str, limit: int = 5) -> dict[str, Any]
 
     Order = the task's weighted composite (as any pick), then the model's own score on the task's boards (primary
     first); an unrestricted fine-tune that no leaderboard measures inherits its base model's score, flagged
-    `score_from_base`."""
+    `score_from_base`. `obliterated` (owner 2026-12-24: « le meilleur modèle oblitéré choisi par le routeur ») ranks on
+    the task's primary board first and ignores the declared favourites: the composite averages the boards that measured a
+    model, so one absent from the primary board (GLM 5.3 on AA) would pass before better ones."""
     if require not in REQUIREMENTS:
         raise KeyError(f"unknown requirement {require}; known: {sorted(REQUIREMENTS)}")
     snaps = sel.latest_snapshots(conn)
@@ -100,6 +105,8 @@ def pick_required(conn, t: dict, require: str, limit: int = 5) -> dict[str, Any]
         if require == "unrestricted" else []
     cands.sort(key=lambda x: (favourites.index(x["model_id"]) if x["model_id"] in favourites else len(favourites),
                               require == "unrestricted" and x["content_policy"] == "permissive",
+                              require == "obliterated" and x["board"] != (order[0] if order else None),
+                              -(x["score"] or 0) if require == "obliterated" and order and x["board"] == order[0] else 0,
                               -(x["composite"] if x["composite"] is not None else -1),
                               order.index(x["board"]) if x["board"] in order else len(order), -(x["score"] or 0),
                               x["price_1m_blended"] or x["cost"] or 0))

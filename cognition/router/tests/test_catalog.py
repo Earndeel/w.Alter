@@ -109,6 +109,7 @@ def test_music_side_operations_are_not_song_prices():
 def test_unrestricted_finetune_points_to_its_base_model():
     from walter_router.analysis import identity
     assert identity.policy("glm-5-3-flash-uncensored") == ("unrestricted", "glm-5-3-flash")
+    assert identity.policy("kimi-k3-1-pro-obliterated") == ("unrestricted", "kimi-k3-1-pro")
     assert identity.policy("gpt-6-1-sol") == ("standard", None)
     assert identity.normalize("hermes_providers", "zai/glm-5.3-flash-uncensored/flex") == ("glm-5-3-flash-uncensored", "")
 
@@ -164,3 +165,21 @@ def test_unrestricted_pick_uses_an_unrestricted_model(conn):
         pytest.skip("no unrestricted provider collected")
     assert conn.execute("select content_policy from models.canonical where model_id = %s",
                         (got["model_id"],)).fetchone()["content_policy"] == "unrestricted"
+
+
+def test_obliterated_is_the_best_on_the_primary_board_and_never_falls_back_to_a_standard_model(conn):
+    """Portal « Obliterated » (owner 2026-12-24): favourites and secondary boards do not lead."""
+    from walter_router.serve import choose, routes
+    t = conn.execute("select * from models.tasks where task = 'general'").fetchone()
+    got = choose.pick_required(conn, t, "obliterated", limit=100)
+    if got["mode"] == "none":
+        pytest.skip("no unrestricted provider collected")
+    everyone = [got, *got["alternatives"]]
+    primary = [c["score"] for c in everyone if c["board"] == "aa_intelligence:intelligence"]
+    assert all(c["content_policy"] == "unrestricted" for c in everyone)
+    assert not primary or got["score"] == max(primary) and primary == [c["score"] for c in everyone[:len(primary)]]
+    served = routes.with_execution(conn, choose.pick(conn, "general", require="obliterated"))["execution"]
+    for r in served:
+        model = r.get("model_id") or got["model_id"]
+        assert conn.execute("select content_policy from models.canonical where model_id = %s",
+                            (model,)).fetchone()["content_policy"] == "unrestricted"

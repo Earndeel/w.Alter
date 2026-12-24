@@ -690,7 +690,8 @@ def litellm_target(route: dict) -> dict | None:
             target["extra_body"] = {"provider": route["or_provider"]}
         return target
     if p == "nanogpt":                                        # NanoGPT: OpenAI-compatible chat completions, own key
-        return {"model": f"openai/{m}", "api_base": "https://api.nano-gpt.com/api/v1", "api_key": provider_key("NANOGPT_API_KEY")}
+        return {"model": f"openai/{m}", "api_base": "https://api.nano-gpt.com/api/v1", "api_key": provider_key("NANOGPT_API_KEY"),
+                "allowed_openai_params": ["reasoning_effort"]}   # LiteLLM knows none of its models: else dropped silently
     if p == "arnict":
         return {"model": f"openai/{m}", "api_base": "https://api.arnict.com/v1", "api_key": provider_key("ARNICT_API_KEY")}
     if p == "venice":                                         # Venice: OpenAI-compatible chat completions, own key
@@ -1321,6 +1322,8 @@ def planned_task(asked: str, requested: dict | None) -> tuple[str, str | None]:
     exact = exact_task(requested) if isinstance(requested, dict) else None
     if exact:   # the owner named a model for this run (Engine API delegation, lot E5): exactly that one
         return exact, "model"
+    if "?require=" in asked:   # the caller's own constraint (Portal « Obliterated », 2026-12-24): the plan changes nothing
+        return asked, None
     task = DEFAULT_TASK if asked in ("auto", "walter") and not requested else asked
     if not requested:
         return task, None
@@ -2133,8 +2136,8 @@ def build_app():
         if plan:
             correlation["plan"] = plan
         stream = bool(body.pop("stream", False))
-        # a model the owner named answers itself (Portal « Opus 5.5 », 2026-12-16): never the preflight's rule answer
-        ruled = None if plan == "model" else rule_answer(requested if isinstance(requested, dict) else None, body)
+        # a model the owner named answers itself (Portal « Opus », 2026-12-16): never the preflight's rule answer
+        ruled = None if plan == "model" or "?require=" in task else rule_answer(requested if isinstance(requested, dict) else None, body)
         if ruled is not None:   # the preflight settled this message by a rule: no model call (lot 2)
             log({"agent": agent, "task": task, "ok": True, "seconds": 0, "rule": requested.get("fast_path"), **correlation})
             if agent == "dsh" and correlation.get("run_id"):
