@@ -132,8 +132,12 @@ def test_background_work_is_announced_as_such_to_the_router(monkeypatch):
 def test_a_paused_stage_is_not_reported_late(monkeypatch):
     from walter_memory import health
     rows = [{"processor": p, "due": 3, "failing": 2, "oldest_due_s": 9000} for p in ("memory.understanding", "memory.investigation", "episodic.plans")]
-    monkeypatch.setattr(organic, "paused", lambda name: name == "understanding")
+    base = organic.settings()
+    stages = lambda **k: monkeypatch.setattr(organic, "settings", lambda: {**base, "stages": k})   # noqa: E731
+    stages(understanding="paused")                  # the deep investigations follow the cards
     late = health.queue_problems(rows)
     assert len(late) == 2 and all("episodic.plans" in p for p in late)
-    monkeypatch.setattr(organic, "paused", lambda name: False)
+    stages(understanding="active", investigation="paused")
+    assert len(health.queue_problems(rows)) == 4
+    stages(understanding="active")
     assert len(health.queue_problems(rows)) == 6
