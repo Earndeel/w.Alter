@@ -164,6 +164,18 @@ def test_two_good_sources_that_disagree_are_both_shown():
     assert len(rows) == 2 and all(c.band != "haute" for _, c in rows)
 
 
+def test_every_source_gathered_under_one_value_counts():
+    """The owner's word filed under the tree's value was worth nothing: one stray mail stood as its equal (24/12/2026)."""
+    lea, me, marc = person(), person("Moi"), person("Marc")
+    mine, stray = fact(lea, me, "Léa est née le 21 mars 1990", epistemic="stated_owner"), fact(lea, marc, "L'anniversaire de Léa est le 6 mars")
+    alone = values({"anniversaire": [entry("03-21", TREE, status="contested"), entry("03-06", "memory", refs=[stray], status="contested")]}, "anniversaire")
+    both = values({"anniversaire": [entry("03-21", TREE, refs=["genealogy:x", mine], status="contested"),
+                                    entry("03-06", "memory", refs=[stray], status="contested")]}, "anniversaire")
+    assert both[0][1].independent == alone[0][1].independent + 1 and both[0][1].score > alone[0][1].score and both[1][1].score < alone[1][1].score
+    book = values({"anniversaire": [entry("03-21", "memory", refs=[mine, "contact:y"])]}, "anniversaire")
+    assert book[0][1].independent == 2
+
+
 def test_a_deduced_year_is_not_a_said_one():
     lea = person()
     i = fact(lea, lea, "Léa a eu 36 ans le 14 novembre 2026")

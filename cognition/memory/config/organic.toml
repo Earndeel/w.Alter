@@ -218,6 +218,9 @@ certainty = "off"
 drawers = "off"
 # Walter Decision choisit les tiroirs, une règle écrite qui est d'accord les complète ; "off" ou sans réponse : règles, puis mots
 drawers_decision = "on"
+# « on » = Walter Decision lit dans l'original de qui une date est l'anniversaire (births.py, signal birth_date), une fois par
+# fait ; une date d'autre chose quitte la fiche. "off" = formules figées seulement (24/12/2026).
+births = "off"
 
 [kardex.refresh]
 # Lot 3 (2026-12-23) : quand une fiche est relue (refresh.py). "on" = une personne après `facts` faits nouveaux, `hours`

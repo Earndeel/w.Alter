@@ -46,6 +46,7 @@ MONTHS = {"janvier": 1, "février": 2, "fevrier": 2, "mars": 3, "avril": 4, "mai
 MONTH_NAMES = ["", "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
                "novembre", "décembre"]
 M = "(?P<m>" + "|".join(sorted(MONTHS, key=len, reverse=True)) + ")"
+CLEARLY = 1.25                             # two good sources against one: that far apart, one version is the one to give
 WHO_SAID = {"stated_owner": "Monsieur", "stated_third_party": "la personne ou un tiers", "observed": "observé",
             "agent_reported": "W.Alter", "inferred": "déduit"}
 PRONOUNS = {"elle", "il", "la", "le", "l'", "l’", "lui", "celle-ci", "celui-ci", "la personne", "le contact"}
@@ -237,6 +238,28 @@ def withdraw(gate, ref: str) -> int:
         n += gate.alter("entities", r["id"], {"attributes": attrs}, op="attribute", key=f"prop-withdraw:{ref}:{r['id']}",
                         verdict="corrects", decided_by=DECIDED, reason="connaissance remplacée ou retirée") == "applied"
     return n
+
+
+def drop(gate, entity_id: str, day: str, ref: str) -> int:
+    """`ref` was read again in its original and does not say this birthday (births.py): that value of this person loses
+    that source; without another one it is kept as withdrawn. The knowledge itself, and its other readings, stay."""
+    row = gate.conn.execute("select attributes from core.entities where entity_id = %s and status <> 'merged'", (entity_id,)).fetchone()
+    attrs = dict((row or {}).get("attributes") or {})
+    props = {k: [dict(e) for e in v] for k, v in (attrs.get("properties") or {}).items()}
+    hit = False
+    for k in ("anniversaire", "naissance"):
+        for e in props.get(k) or []:
+            if ref in (e.get("refs") or []) and str(e.get("value") or "")[-5:] == day:
+                e["refs"], hit = [x for x in e["refs"] if x != ref], True
+                if not e["refs"]:
+                    e["status"] = "withdrawn"
+        if props.get(k):
+            props[k] = _settle(props[k], nature(k))
+    if not hit:
+        return 0
+    attrs["properties"] = props
+    return int(gate.alter("entities", entity_id, {"attributes": attrs}, op="attribute", key=f"prop-drop:{ref}:{entity_id}:{day}",
+                          verdict="corrects", decided_by=DECIDED, reason="relu dans l'original : une autre date que celle de sa naissance") == "applied")
 
 
 # ───────────────────────────── reading the words of a statement (no model) ─────────────────────────────
@@ -446,6 +469,11 @@ def observe(gate, item_id: str) -> dict:
                     got.append({"entity": who, "key": key_of(str(prop["key"])), "value": str(prop["value"])})
             if ACCESS_WORD.search(it["content"] or ""):
                 out["access"] = secure_access(gate, item_id).get("stored", 0)
+            from . import births, processing
+            if births.enabled() and births.wants(it):       # whose birthday is it: read in the original, right after
+                no = births.refused(gate.conn, item_id)
+                got = [g for g in got if g["key"] not in ("anniversaire", "naissance") or (g["entity"], str(g["value"])[-5:]) not in no]
+                processing.mark(gate.conn, births.PROCESSOR, item_id, reason="knowledge", settle=0)
             stated = it["valid_from"] or it["created_at"]
             on = (it["attributes"] or {}).get("on")
             on_d = None
@@ -817,7 +845,13 @@ def lines(props: dict, *, cloud: bool = True, keys=None, past: int = 1) -> list[
                     f"réf. {e['refs'][0][:8]}" if e.get("refs") and src == "memory" else src
                     if src not in ("memory", e.get("said_by")) else None]
             return f"{v} ({' · '.join(str(b) for b in dict.fromkeys(bits) if b)}){doubt}"
-        if con:
+        ranked = sorted(con, key=lambda e: -((e.get("certainty") or {}).get("score") or 0))
+        if len(con) > 1 and all(e.get("certainty") for e in con):     # the proofs decide what is said first, and how
+            best, rest = ranked[0], ranked[1:]
+            near = best["certainty"]["score"] < CLEARLY * rest[0]["certainty"]["score"]
+            out.append(f"- {label(k)} : " + ("le plus probable : " if near else "") + one(best) + " ; autre version, "
+                       + ("presque aussi appuyée : " if near else "bien moins appuyée : ") + " ; ".join(one(e) for e in rest))
+        elif con:
             out.append(f"- {label(k)} : CONTRADICTION entre les sources, non tranchée — " + " ; ".join(one(e) for e in con))
         if cur:
             out.append(f"- {label(k)} : " + " ; ".join(one(e) for e in cur)

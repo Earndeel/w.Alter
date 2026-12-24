@@ -348,7 +348,9 @@ def for_points(conn, points: list[dict], *, now=None) -> list[Certainty | None]:
 
 
 # ───────────────────────────── the values of a person's card ─────────────────────────────
-SOURCES = (("arbre", "document"), ("carnet", "carnet"), ("kardex_legacy", "agent"))
+SOURCES = (("arbre", "document"), ("carnet", "carnet"), ("vœux", "observe"), ("kardex_legacy", "agent"))
+REFS = {"genealogy": "document", "contact": "carnet", "wish": "observe"}        # a source named by its reference
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 BIRTH = ("naissance", "anniversaire")
 _DATE = re.compile(r"(?:(\d{4}))?-?(?:(\d\d)(?:-(\d\d))?)?")
 
@@ -374,16 +376,22 @@ def for_properties(conn, props: dict, *, keys=None, now=None) -> dict[str, list[
     live = {k: [e for e in v if e.get("status") in ("current", "contested", "legacy")] for k, v in (props or {}).items()}
     wanted = {k for k in live if live[k] and (keys is None or k in keys)}
     need = wanted | ({k for k in BIRTH if live.get(k)} if wanted & set(BIRTH) else set())
-    read = _read(conn, [r for k in need for e in live[k] if e.get("source") == "memory" for r in e.get("refs") or []])
+    read = _read(conn, [r for k in need for e in live[k] for r in e.get("refs") or [] if _UUID.fullmatch(str(r))])
 
     def proofs(e: dict) -> list[Proof]:
         at = _when(e.get("last_confirmed") or e.get("stated_at"))
-        if e.get("source") != "memory":
-            src = str(e.get("source") or "?")
-            return [Proof(next((o for w, o in SOURCES if w in src), "agent"), src, at)]
-        got = [p for r in e.get("refs") or [] for p in (read.get(str(r).lower()) or {}).get("proofs", [])]
+        # one entry gathers every source that says this value: the first one names it, all of them count
+        refs = [str(r) for r in e.get("refs") or []]
+        got = [p for r in refs for p in (read.get(r.lower()) or {}).get("proofs", [])]
         if e.get("basis") == "déduction":
             got = [Proof("deduit", p.source, p.at) for p in got]
+        if e.get("source") != "memory":
+            src = str(e.get("source") or "?")
+            got.append(Proof(next((o for w, o in SOURCES if w in src), "agent"), src, at))
+        for r in refs:
+            origin = REFS.get(r.partition(":")[0]) if ":" in r else None
+            if origin and all(p.origin != origin for p in got):
+                got.append(Proof(origin, r.partition(":")[0], at))
         return got or [Proof("agent", "agent", at)]
     out = {}
     for k in wanted:
