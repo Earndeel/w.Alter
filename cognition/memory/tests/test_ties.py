@@ -127,6 +127,28 @@ def test_the_tree_has_the_last_word_on_the_family():
         assert any("frère : Marc Arbre" in l for _, l in kinship.lines(c, lea))
 
 
+def test_kin_of_monsieur_said_once_by_another_waits_and_his_tree_is_not_repeated(monkeypatch):
+    marc, gran, moi = who("Marc"), who("Odile"), me()
+    said = lambda n: say(marc, moi, f"Marc est le frère de Monsieur, dit la voisine ({n})", "frere", "frere", epistemic="stated_third_party")
+    monkeypatch.setattr(resolve, "_index", lambda: {"by_id": {}, "owner": moi})
+    said(1)
+    with connection() as c:
+        assert any("à vérifier" in l for _, l in ties.lines(c, marc))
+    assert all(marc not in ids for _, ids, _ in ties.named("mon grand frère vient demain"))
+    said(2)
+    assert marc in ties.named("mon grand frère vient demain")[0][1]
+    say(gran, moi, "Odile est la grand-mère de Monsieur", "grand_parent", "petit_enfant", epistemic="stated_owner")
+    monkeypatch.setattr(entities, "family", lambda conn, e, limit=30, **k: [{"id": gran}] if e == moi else [])
+    assert (moi, "petit_enfant") not in of(gran) and (gran, "grand_parent") not in of(moi)
+
+
+@pytest.mark.parametrize("text, role", [("mon petit frère", "petit frère"), ("ma petite amie", "petite amie"), ("mon grand père", "grand père"),
+                                        ("ma meilleure amie", "amie"), ("mes grands-parents", "grands-parents")])
+def test_an_adjective_does_not_hide_the_role(text, role):
+    got = ties.REF.search(text)["role"]
+    assert got == role or role.endswith(got) and not role.startswith(("petite amie", "grand père"))
+
+
 def test_a_merge_keeps_every_statement():
     lea, marc, twin = who("Léa"), who("Marc"), who("Marco")
     say(marc, lea, "Marc est l'ami de Léa", "ami", "ami"), say(twin, lea, "Marco est le grand ami de Léa", "ami", "ami")

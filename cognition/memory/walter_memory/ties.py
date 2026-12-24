@@ -196,7 +196,7 @@ def put(gate, a: str, b: str, ab: str, ba: str, it: dict) -> int:
 def of(conn, entity_id: str) -> list[dict]:
     """Who this person is tied to, by what is still in force: [{id, name, me, tie (what the other is to this one), label,
     group, drawer, n (statements), at, by}], the best supported first."""
-    from . import kinship
+    from . import entities, kinship
     rows = conn.execute("""
         select r.subject_id::text s, r.object_id::text o, r.attributes->'says' says, p.entity_id::text id,
                p.canonical_name name, coalesce((p.attributes->>'is_self')::boolean, false) me
@@ -207,6 +207,8 @@ def of(conn, entity_id: str) -> list[dict]:
     live = {r["i"] for r in conn.execute("""select item_id::text i from core.derived_items where item_id = any(%s::uuid[])
                                             and status in ('derived', 'verified')""", (ids,))} if ids else set()
     tree = {r["id"] for r in kinship.circle(conn, entity_id)} if rows else set()
+    mine = {r["id"] for r in entities.family(conn, next((r["o"] if r["s"] == entity_id else r["s"] for r in rows if r["me"]), entity_id),
+                                             limit=2000)} if rows else set()                       # Monsieur's whole tree
     out = []
     who, said = {}, defaultdict(dict)
     for r in rows:                                       # a merge can leave two rows for one pair
@@ -220,14 +222,14 @@ def of(conn, entity_id: str) -> list[dict]:
         for s in says.values():
             by[TIES[s["tie"]][1]][s["tie"]].append(s)
         for group, ties in by.items():
-            if group == KIN and r["id"] in tree:
+            if group == KIN and (r["id"] in tree or (entity_id if r["me"] else r["id"]) in mine):
                 continue                                  # the tree already says it
             last = {t: max(x["at"] for x in s) for t, s in ties.items()}
             tie = max(ties, key=lambda t: (len(ties[t]), last[t]) if group == KIN else (last[t], len(ties[t])))
             label, _, drawer, _ = TIES[tie]
             out.append({"id": r["id"], "name": "Monsieur" if r["me"] else r["name"], "me": r["me"], "tie": tie, "label": label,
                         "group": group, "drawer": drawer, "n": len(ties[tie]), "at": last[tie][:10],
-                        "owner_said": any(s.get("by") == "stated_owner" for s in ties[tie])})
+                        "sure": group != KIN or len(ties[tie]) > 1 or any(s.get("by") == "stated_owner" for s in ties[tie])})
     return sorted(out, key=lambda t: (-t["n"], t["at"]))
 
 
@@ -249,8 +251,9 @@ def lines(conn, entity_id: str) -> list[tuple[str, str]]:
             continue
         said = " ; ".join(t["label"] if t["me"] else t["name"] for t in ts[:12])
         n, at = sum(t["n"] for t in ts), max(t["at"] for t in ts)
+        doubt = "" if any(t["sure"] for t in ts) else ", à vérifier"
         how = f"dit {n} fois, la dernière le {at}" if n > 1 else f"dit une fois, le {at}"
-        out.append((key, f"- {'lien avec Monsieur' if not label else label} : {said} ({how})"))
+        out.append((key, f"- {'lien avec Monsieur' if not label else label} : {said} ({how}{doubt})"))
     return out
 
 
@@ -266,7 +269,8 @@ ASKED = [(re.compile(rf"(?:{rx})", re.I), set(t.split())) for rx, t in (
     (r"patronn?e?|boss|chef|manager|responsable", "responsable"), (r"employ[ée]e?s?|salari[ée]e?s?", "employe"),
     (r"cliente?s?", "client"), (r"fournisseurs?", "fournisseur"), (r"colocs?|colocataires?", "colocataire"), (r"voisine?s?", "voisin"))]
 _ROLE = "|".join(f"(?:{rx.pattern})" for rx, _ in ASKED)
-REF = re.compile(rf"(?<!\w)(?P<det>mon|ma|mes|le|la|les|l['’]|un|une|des|au|aux|du)\s*(?:meilleure?s?\s+)?(?P<role>{_ROLE})(?!\w)"
+REF = re.compile(rf"(?<!\w)(?P<det>mon|ma|mes|le|la|les|l['’]|un|une|des|au|aux|du)\s*(?:(?:meilleure?s?|petite?s?(?!\s+ami)|"
+                 rf"grande?s?(?!\s+(?:p[èe]re|m[èe]re|parent)))\s+)?(?P<role>{_ROLE})(?!\w)"
                  rf"(?:\s+(?:de\s+|d['’]\s*)(?P<of>[\w'’-]+(?:\s+[\w'’-]+){{0,2}}))?", re.I)
 
 
@@ -298,7 +302,8 @@ def named(text: str) -> list[tuple[str, list[str], str]]:
             want = next(t for rx, t in ASKED if rx.fullmatch(m["role"]))
             whose = [w for w in [entities.owner_id(conn)] if w] if own and not m["of"] else _bearers(m["of"]) if m["of"] else []
             for w in whose:
-                got = [t["id"] for t in of(conn, w) if t["tie"] in want]
+                # his own kin said once by somebody else, and not in his tree: on the card « à vérifier », never the answer
+                got = [t["id"] for t in of(conn, w) if t["tie"] in want and (t["sure"] or not own or m["of"])]
                 if not (own and not m["of"]):
                     got += [r["id"] for r in kinship.circle(conn, w) if _tree_tie(r) in want]
                 if got:
