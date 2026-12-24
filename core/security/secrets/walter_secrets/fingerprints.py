@@ -19,6 +19,7 @@ handle, said_on… — 2026-12-10). Notes are not indexed (free text).
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import hmac
 import json
@@ -37,6 +38,8 @@ INDEX_FILE = settings.path("fingerprints", "@instance/state/secrets/fingerprints
 MASK = "«secret:vault»"
 MIN_LEN = 8
 _TOKEN = re.compile(r"[^\s'\"`<>()\[\]{}|,;\\]+")
+_CUT = re.compile(r"['\"`<>()\[\]{}|,;\\]")          # what ends a token: a value holding one is searched whole (_special)
+_WORD = re.compile(r"\w")
 _SPLIT = "=:&?/@#"
 _BOUNDARY = "$.-+"
 _BOUNDARY_RE = re.compile(r"([$.\-+]+)")
@@ -125,13 +128,15 @@ def build() -> dict:
     bw("sync")
     items = json.loads(bw("list", "items"))
     key = _key(create=True)
-    digests, lengths = set(), set()
+    digests, lengths, special = set(), set(), {}
     for item in items:
         for v in secret_values(item):
             digests.add(_digest(key, v))
             lengths.add(len(v))
+            if _CUT.search(v):
+                special.setdefault(_digest(key, "head:" + v[:2]), set()).add(len(v))
     index = {"built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "items": len(items),
-             "values": len(digests), "lengths": sorted(lengths), "digests": sorted(digests)}
+             "values": len(digests), "lengths": sorted(lengths), "special": {h: sorted(x) for h, x in special.items()}, "digests": sorted(digests)}
     _write_private(INDEX_FILE, json.dumps(index).encode())
     _matcher.reset()
     return status()
@@ -153,6 +158,7 @@ class _Matcher:
 
     def reset(self) -> None:
         self._checked, self._mtime, self._key, self._lengths, self._digests = 0.0, None, None, frozenset(), frozenset()
+        self._specials, self._heads = {}, {}
 
     def _load(self) -> bool:
         now = time.monotonic()
@@ -167,6 +173,8 @@ class _Matcher:
                         if key:
                             self._key, self._mtime = key, mtime
                             self._lengths, self._digests = frozenset(idx["lengths"]), frozenset(idx["digests"])
+                            self._specials = {h: sorted(x, reverse=True) for h, x in (idx.get("special") or {}).items()}
+                            self._heads = {}
                 except (OSError, ValueError, KeyError):
                     pass
             return bool(self._key and self._digests)
@@ -214,9 +222,40 @@ class _Matcher:
         hit = self._split_boundary(tok)
         return hit if hit is not None else tok
 
+    def _special(self, chunk: str) -> str:
+        """A value holding ( ; , ' … would be cut by _TOKEN (2026-12-24): such values are tried whole (by the keyed print of their
+        first two characters, then their length), from and to a place where a word may start or end, and only where the piece holds one of these characters."""
+        n = len(chunk)
+        if n < MIN_LEN or not _CUT.search(chunk):
+            return chunk
+        edge = [i for i in range(n + 1) if i in (0, n) or not (_WORD.match(chunk[i - 1]) and _WORD.match(chunk[i]))]
+        ends, cuts = set(edge), [m.start() for m in _CUT.finditer(chunk)]
+        out, done = [], 0
+        if len(self._heads) > 20000:
+            self._heads = {}
+        for i in edge:
+            if i < done:
+                continue
+            k = bisect.bisect_left(cuts, i)
+            if k == len(cuts):
+                break
+            head = chunk[i:i + 2]
+            sizes = self._heads.get(head)
+            if sizes is None:
+                sizes = self._heads[head] = self._specials.get(_digest(self._key, "head:" + head), ())
+            for size in sizes:
+                j = i + size
+                if j in ends and cuts[k] < j and _digest(self._key, chunk[i:j]) in self._digests:
+                    out += [chunk[done:i], MASK]
+                    done = j
+                    break
+        return "".join(out) + chunk[done:]
+
     def scrub(self, text):
         if not text or not isinstance(text, str) or not self._load():
             return text
+        if self._specials and _CUT.search(text):
+            text = re.sub(r"\S+", lambda m: self._special(m.group()), text)
         return _TOKEN.sub(lambda m: self._token(m.group()), text)
 
 

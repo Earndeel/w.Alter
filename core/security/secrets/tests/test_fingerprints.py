@@ -109,3 +109,35 @@ def test_secret_named_text_fields_and_hidden_fields_stay_masked(metadata_index):
 def test_text_field_names(name, expected):
     assert fp.secret_field({"name": name, "type": 0}) is expected
     assert fp.secret_field({"name": name, "type": 1}) is True       # hidden = declared secret, whatever its name
+
+
+@pytest.mark.parametrize("value", ["a(Z9;q,x8!", "(7hJ'kp]Lm", "Vv8|n<2{w}"])
+@pytest.mark.parametrize("before, after", [("mot de passe : ", " merci"), ("PASS=", ""), ('{"p":"', '","k":1}'), ("user:", ","), ("", ".")])
+def test_a_value_holding_separators_is_masked_whole(tmp_path, monkeypatch, value, before, after):
+    """24/12/2026: such a value was cut at its own separators and stayed in clear."""
+    monkeypatch.setattr(fp, "KEY_FILE", tmp_path / "k")
+    monkeypatch.setattr(fp, "INDEX_FILE", tmp_path / "i.json")
+    monkeypatch.setattr(fp, "_RELOAD_S", 0)
+    monkeypatch.setattr("walter_secrets.secrets_sync.bw", lambda *a: json.dumps([{"login": {"password": value}}]))
+    fp._matcher.reset()
+    fp.build()
+    assert fp.scrub(before + value + after) == before + fp.MASK + after
+    same = "f(a, b); x = {'k': [1, 2]}"
+    assert fp.scrub(same) == same
+    fp._matcher.reset()
+
+
+def test_long_machine_text_stays_quick(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setattr(fp, "KEY_FILE", tmp_path / "k")
+    monkeypatch.setattr(fp, "INDEX_FILE", tmp_path / "i.json")
+    values = ["a(Z9;q,x8!" + "é" * n for n in range(12)]
+    monkeypatch.setattr("walter_secrets.secrets_sync.bw", lambda *a: json.dumps([{"login": {"password": v}} for v in values]))
+    fp._matcher.reset()
+    fp.build()
+    text = json.dumps([{"id": i, "name": f"élément-{i}", "v": [i, i + 1]} for i in range(6000)], separators=(",", ":"))
+    t = time.process_time()
+    assert fp.scrub(text) == text
+    assert time.process_time() - t < 3
+    print(len(text), time.process_time() - t)
+    fp._matcher.reset()
