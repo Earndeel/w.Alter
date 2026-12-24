@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-24T04:16:02.918256+00:00",
+ "description": "Use when modifying, publishing or visually verifying the Walter Router model library in Portal, especially Vue générale, specialist cards, rankings and cost charts.",
+ "domain": "walter",
+ "kind": "new",
+ "reason": "The session established a reusable, VM-specific workflow for editing the Router's generated Portal library, distinct from routing audits and generic GUI operation. It identified the generator modules, backup and output locations, dedicated publication command, and interpreter pitfall through an actual failed import. Desktop and mobile screenshots exposed a further responsive-layout improvement that source inspection alone missed. [session claude_code/vm/771914de-4b63-4917-af60-45140b014820]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/771914de-4b63-4917-af60-45140b014820",
+ "target": "walter-router-portal-ui"
+}
