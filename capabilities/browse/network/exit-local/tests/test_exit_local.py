@@ -97,6 +97,53 @@ def test_probe_no_answer_from_chromium_exit_is_failed_closed_not_a_violation(mon
     assert out["chromium_exit_unanswered"] is True
 
 
+def _engines_env(monkeypatch, tmp_path, pids, envs):
+    """systemctl show -p MainPID answers `pids[unit]`; /proc/<pid>/environ holds `envs[pid]` (under tmp_path)."""
+    real_path = X.Path
+    def fake_sh(*cmd, **kw):
+        if cmd[:2] == ("systemctl", "show"):
+            return X.subprocess.CompletedProcess(cmd, 0, pids.get(cmd[2], "0") + "\n", "")
+        return X.subprocess.CompletedProcess(cmd, 0, "", "")
+    for pid, env in envs.items():
+        (tmp_path / pid).mkdir(); (tmp_path / pid / "environ").write_text("\0".join(f"{k}={v}" for k, v in env.items()))
+    monkeypatch.setattr(X, "Path", lambda p: tmp_path / p[len("/proc/"):] if str(p).startswith("/proc/") else real_path(p))
+    monkeypatch.setattr(X, "sh", fake_sh)
+
+
+def test_probe_stopped_engine_is_not_an_egress_violation(monkeypatch, tmp_path, capsys):
+    # 2026-12-24: after a reboot cloakbrowser-max was not started yet (MainPID=0); the empty environment opened a
+    # false critical "cloakbrowser-max is not on 127.0.0.1:1083" while nothing could leave through it.
+    import json
+    _engines_env(monkeypatch, tmp_path, {"camoufox-max": "42", "cloakbrowser-max": "0"},
+                 {"42": {"CAMOFOX_DEFAULT_PROXY": "socks5://127.0.0.1:1084"}})
+    _probe_net(monkeypatch, tmp_path)
+    assert X.probe() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["violations"] == []
+    assert out["engines_stopped"] == ["cloakbrowser-max"] and out["cloakbrowser-max"] is None
+
+
+def test_probe_running_engine_off_its_exit_is_still_a_violation(monkeypatch, tmp_path, capsys):
+    import json
+    _engines_env(monkeypatch, tmp_path, {"camoufox-max": "42", "cloakbrowser-max": "43"},
+                 {"42": {"CAMOFOX_DEFAULT_PROXY": "socks5://127.0.0.1:1084"}, "43": {"PATH": "/usr/bin"}})
+    _probe_net(monkeypatch, tmp_path)
+    assert X.probe() == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["violations"] == ["cloakbrowser-max is not on 127.0.0.1:1083"]
+    assert out["engines_stopped"] == []
+
+
+def _probe_net(monkeypatch, tmp_path):
+    import json
+    from urllib.parse import urlparse
+    monkeypatch.setattr(X, "load_config", lambda: {"listen": urlparse("socks5://127.0.0.1:1084")})
+    monkeypatch.setattr(X, "france_ips", lambda: {"203.0.113.7"})
+    monkeypatch.setattr(X, "exit_ip", lambda proxy, **kw: ("203.0.113.7", "FR") if ":1083" in proxy else (None, None))
+    st = tmp_path / "state.json"; st.write_text(json.dumps({"route": "closed", "why": "mac unreachable"}))
+    monkeypatch.setattr(X, "STATE", st)
+
+
 def test_exit_ip_falls_back_to_a_second_lookup_service(monkeypatch):
     calls = []
     def fake_sh(*cmd, **kw):

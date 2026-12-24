@@ -26,7 +26,8 @@ the owner's IP; over budget the connection is refused and logged.
   walter-exit-local probe       egress check of every Browse exit (JSON; exit 1 on a violation): Chromium's exit,
                                 when it answers, must be the instance's France exit (no answer = failed closed,
                                 chromium_exit_unanswered, not a violation), this exit must refuse or be a non-France owner IP,
-                                and each engine must be configured on its exit (guardian building block)
+                                and each running engine must be configured on its exit (a stopped engine
+                                sends nothing: engines_stopped, not a violation) (guardian building block)
 """
 from __future__ import annotations
 
@@ -360,10 +361,20 @@ def probe() -> int:
         bad.append("local exit (:1084) leaves from the server's own IP")
     if ip and st.get("route") != "open":
         bad.append("local exit answered while closed")
+    # An engine that is not running sends nothing: it is reported apart (engines_stopped; the watchdog already raises
+    # service_down), never as an egress violation. 2026-12-24: after a reboot cloakbrowser-max was not yet started,
+    # MainPID=0, /proc/0/environ unreadable, and the empty proxy opened a false critical "is not on 127.0.0.1:1083".
+    out["engines_stopped"] = []
     for unit, want in (("camoufox-max", cfg["listen"].netloc), ("cloakbrowser-max", "127.0.0.1:1083")):
         pid = sh("systemctl", "show", unit, "-p", "MainPID", "--value").stdout.strip()
         try:
+            if not pid.isdigit() or pid == "0":
+                raise FileNotFoundError(unit)
             env = dict(l.split("=", 1) for l in Path(f"/proc/{pid}/environ").read_text().split("\0") if "=" in l)
+        except FileNotFoundError:
+            out[unit] = None
+            out["engines_stopped"].append(unit)
+            continue
         except OSError:
             env = {}
         got = env.get("CAMOFOX_DEFAULT_PROXY", "")
