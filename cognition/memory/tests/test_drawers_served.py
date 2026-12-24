@@ -14,6 +14,8 @@ from walter_memory import drawers, persona, search
 from walter_memory.db import connection
 
 BENCH = json.loads((Path(__file__).parents[1] / "bench/kardex/personne-inventee.json").read_text())
+LIVE = bool(os.environ.get("WALTER_BENCH_RERANK"))      # the exam with the real postes: decision and rerank
+PICK = drawers.choose if LIVE else drawers.for_question
 NAMES = ["Karim", "Nora", "Alma", "Mina"]
 
 
@@ -28,7 +30,7 @@ def known():
 def ask(who, question, **kw):
     question = re.sub("|".join(NAMES), "Karim", question)
     with connection() as c:
-        choice = drawers.for_question(question, names=NAMES)
+        choice = PICK(question, names=NAMES)
         t = time.perf_counter()
         r = persona.serve(c, who, question, choice, name="Karim Benali", **kw)
         return choice, r, (time.perf_counter() - t) * 1000
@@ -36,7 +38,7 @@ def ask(who, question, **kw):
 
 # The exam itself needs the rerank poste: WALTER_BENCH_RERANK=1 (0.002 $ a run). Without it, the local order must still
 # serve most answers: that is what Walter gives when the poste does not answer.
-FLOOR = 0.9 if os.environ.get("WALTER_BENCH_RERANK") else 0.6
+FLOOR = 0.9 if LIVE else 0.6
 
 
 @pytest.mark.parametrize("jeu", ["questions", "questions-controle", "questions-final"])
