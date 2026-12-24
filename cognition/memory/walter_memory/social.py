@@ -317,7 +317,7 @@ def person_card(entity_id: str, max_privacy: str = "local_only", audience: str |
             from . import entities
             me = conn.execute("""select entity_id::text id from core.entities where entity_type = 'person' and status <> 'merged'
                                  and (attributes->>'is_self')::boolean limit 1""").fetchone()
-            kin = [f for f in entities.family(conn, me["id"]) if f["id"] == str(entity_id)] if me else []
+            kin = entities.family(conn, me["id"], only=str(entity_id)) if me else []
     res = {"entity": {k: en[k] for k in ("entity_id", "entity_type", "canonical_name", "aliases", "kardex_contact_id")},
            "kin_to_owner": kin,
            "accounts": accounts, "relationship": metrics, "deviations": deviations, "knowledge": knowledge,

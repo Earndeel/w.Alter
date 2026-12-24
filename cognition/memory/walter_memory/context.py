@@ -416,6 +416,8 @@ def _drawer_lines(entity_id: str, query: str, *, sure: bool = True, card: bool =
     with connection() as conn:
         r = persona.serve(conn, entity_id, query, choice, name=name, sure=sure)
     asked = ["  " + l for l in r["lines"]]
+    if any("lien de famille :" in l for l in asked):              # said once
+        usual = [l for l in usual if not l.startswith("  famille de Monsieur")]
     if not choice.keys:
         if not sure:
             return usual[:1] + asked
@@ -427,6 +429,23 @@ def _drawer_lines(entity_id: str, query: str, *, sure: bool = True, card: bool =
     empty = persona.said_empty(r, choice, name)
     return head + asked + (["  " + empty] if empty else []) + [
         f"  (le reste de la fiche : memory_view(entity:{entity_id}) ; les messages : memory_events)"]
+
+
+def _kin_group_lines(query: str) -> list[str]:
+    """« ma tante », « mes cousins » when the tree has several: who they are, and when each last wrote."""
+    from . import entities, resolve
+    if not (groups := resolve.kin_groups(query)):
+        return []
+    idx, out = resolve._index()["by_id"], []
+    with connection() as conn:
+        me = entities.owner_id(conn)
+        for said, ids in groups[:2]:
+            out.append(f"- « {said} », plusieurs personnes d'après l'arbre généalogique :")
+            for i in ids[:10]:
+                kin = entities.family(conn, me, only=i)
+                last = idx[i].get("last_contact")
+                out += [f"  - {entities.kin_line(k)}" + (f" ; dernier échange le {str(last)[:10]}" if last else "") for k in kin]
+    return out
 
 
 _OWN_BIRTH = re.compile(r"\bmon\s+(?:anniversaire|[âa]ge)\b|\bma\s+(?:date\s+de\s+)?naissance\b|\bquel\s+[âa]ge\s+j.ai\b|"
@@ -1274,6 +1293,7 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
         # Explicit disambiguation when an ambiguous bare name (e.g. 'Lucas') appears without surname
         lines += _probable_lines(query, who) if by_drawers else ambiguous_people_in(query, already_matched=who)
         lines += _own_birth_lines(query, max_privacy)
+        lines += _kin_group_lines(query)
         # Granular structured properties for non-person active entities (projects, places, tools) mentioned in query
         lines += _entity_property_lines(query, max_privacy, set(who) | ({in_state} if in_state else set()))
         cap_mult = 1.6 if targeted_props else 2.0

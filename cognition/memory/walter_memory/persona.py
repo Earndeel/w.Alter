@@ -221,6 +221,9 @@ def serve(conn, entity_id: str, message: str, choice: Choice, *, name: str = "",
         if props is None:
             props = certainty.annotate(conn, properties.of(conn, entity_id))
         pieces += _props(props, cloud=cloud, keys=keys)
+        if not cloud:                                 # what the family tree says of them, by calculation (kinship.py)
+            from . import kinship
+            pieces += [Piece(l, l, "genealogy", drawer=d, kind="property") for d, l in kinship.for_drawers(conn, entity_id, choice.keys)]
     if not sure:
         pieces = [p for p in pieces if _ordinary(p)]
     picked, have = _pick(pieces, choice, message, names)

@@ -332,6 +332,9 @@ def _run_one(processor: str, row: dict) -> dict:
     if processor == "dimensions.attach":
         from . import dimensions
         return {"changed": dimensions.attach()["attached"]}
+    if processor == "registry.kin":          # is this entry someone of the family tree (kinship.py)
+        from . import kinship
+        return {"changed": kinship.run(key)["joined"]}
     if processor == "properties.birth":      # whose birthday is that date (births.py)
         from . import births
         return {"changed": sum(births.run(key).values())}
@@ -515,11 +518,13 @@ def reconcile() -> dict:
             processing.mark(conn, "search.reindex", item_id, reason="reconcile", settle=0)
     missed += len(stale)
     from . import births
+    from . import kinship
+    kin = kinship.run() if kinship.mode() != "off" else {}
     dates = births.backlog() if births.enabled() else 0        # birth dates never read (the first time: all of them)
     processing.count("assimilation.reconcile", keys=1, changed=missed)
     if missed:
         log.warning("reconciliation found %s changes the events had not produced", missed)
-    return {"flows": r_f, "missed": missed, "stale_index": len(stale), "births": dates, "plans": r_p, "episodes": {k: v for k, v in r_e.items() if v},
+    return {"flows": r_f, "missed": missed, "stale_index": len(stale), "births": dates, "kin": kin, "plans": r_p, "episodes": {k: v for k, v in r_e.items() if v},
             "runs": reconcile_runs()}
 
 

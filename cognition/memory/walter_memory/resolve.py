@@ -54,7 +54,9 @@ ROLES = {
     "patron": r"patron(ne)?s?|boss", "collègue": r"coll[eè]gues?", "employé": r"employ[ée]e?s?|salari[ée]e?s?",
     "voisin": r"voisine?s?", "ami": r"ami(e)?s?|pote|copine?|copain", "frère": r"fr[eè]res?|frangin|fr[ée]rot",
     "sœur": r"s(œ|oe)urs?|frangine", "mère": r"m[eè]re|maman", "père": r"p[eè]re|papa", "cousin": r"cousine?s?",
-    "oncle": r"oncles?", "tante": r"tantes?", "fils": r"fils", "fille": r"fille", "femme": r"femme|[ée]pouse",
+    "oncle": r"oncles?|tontons?", "tante": r"tantes?|tatas?|taties?",
+    "grand-père": r"grands?[- ]p[eè]res?|papy|papi", "grand-mère": r"grands?[- ]m[eè]res?|mamie|mamy",
+    "neveu": r"neveux?", "nièce": r"ni[eè]ces?", "fils": r"fils", "fille": r"fille", "femme": r"femme|[ée]pouse",
     "mari": r"mari|[ée]poux", "copine": r"copine|petite amie", "investisseur": r"investisseu[rs]e?s?",
 }
 _ROLE_WORDS = "|".join(f"(?:{rx})" for rx in sorted(ROLES.values(), key=len, reverse=True))
@@ -282,14 +284,33 @@ def _kin() -> dict[str, int]:
 
 
 def _own_kin(ref: dict) -> dict[str, tuple[float, str]]:
-    """« ma sœur », « mon père »: who the family tree says, when it says it ([kardex] drawers = "on")."""
+    """« ma sœur », « mon père », « ma tante (maternelle) », « mes cousins »: who the family tree says, when it says it
+    ([kardex] drawers = "on"). Several: those in touch with the owner when there are some, the tree being wider than his
+    life. A parent's cousin is not « mon cousin »."""
     from . import persona
+    from .entities import kin_rank
     rx = ROLES.get(ref["role"])
     if not rx or not re.match(r"(?i)(mon|ma|mes|notre|nos)\b", ref["text"]) or not persona.enabled():
         return {}
+    side = next((w for w in ("maternel", "paternel") if w in ref.get("side", "")), None)
     known = _index()["by_id"]
-    return {f["id"]: (1.0, f"{f['kin']} dans l'arbre familial") for f in _family()
-            if f["id"] in known and re.fullmatch(rf"(?i)(?:{rx})(?: germaine?)?", f["kin"])}
+    hits = [f for f in _family() if f["id"] in known and re.fullmatch(
+        rf"(?i)(?:{rx})(?: germaine?)?(?: (?:mat|pat)ernel(?:le)?)?", f["kin"]) and (not side or side in f["kin"])]
+    if len(hits) > 1:
+        met = [f for f in hits if known[f["id"]]["messages"]]
+        hits = met or sorted(hits, key=lambda f: kin_rank(f["kin"]))
+    return {f["id"]: (1.0, f"{f['kin']} dans l'arbre familial") for f in hits}
+
+
+def kin_groups(text: str) -> list[tuple[str, list[str]]]:
+    """[(« ma tante », ids)] when the tree has several: said with their names rather than guessed."""
+    out = []
+    for m in ROLE_REF.finditer(text):
+        role = next((k for k, rx in ROLES.items() if re.fullmatch(rx, m.group("role"), re.I)), "")
+        who = _own_kin({"role": role, "text": m.group(0).strip(), "side": text[m.end("role"):m.end("role") + 14].lower()})
+        if len(who) > 1:
+            out.append((f"{m.group('det')} {m.group('role')}".strip(), list(who)))
+    return out
 
 
 def kin_named(text: str) -> list[str]:
@@ -297,7 +318,7 @@ def kin_named(text: str) -> list[str]:
     out = []
     for m in ROLE_REF.finditer(text):
         role = next((k for k, rx in ROLES.items() if re.fullmatch(rx, m.group("role"), re.I)), "")
-        who = _own_kin({"role": role, "text": m.group(0).strip()})
+        who = _own_kin({"role": role, "text": m.group(0).strip(), "side": text[m.end("role"):m.end("role") + 14].lower()})
         out += [i for i in who if len(who) == 1 and i not in out]
     return out
 
