@@ -75,13 +75,14 @@ def lines(conn, entity_id: str) -> list[tuple[str, str]]:
         who = "Monsieur" if r["me"] else r["name"]
         by[DRAWERS.get(r["link"], "couple_actuel")].append(f"{word} : {who}" + (f" (décès {r['died']})" if r["died"] else ""))
     out += [(f"famille_et_entourage.{d}", f"- {' ; '.join(x[:12])} (arbre généalogique)") for d, x in by.items()]
-    return out
+    from . import ties
+    return out + ties.lines(conn, entity_id)                  # what was said, for whoever the tree does not know
 
 
 def for_drawers(conn, entity_id: str, keys) -> list[tuple[str, str]]:
     """The lines the opened drawers ask for. « sa famille » opens the wide drawers only: parents, brothers, children too."""
     wide = next((k for k in keys if k in ("famille_et_entourage.famille_elargie", "famille_et_entourage.ambiance_familiale")), None)
-    if not wide and not any(k.startswith(("famille_et_entourage.", "lien_avec_vous.nature")) for k in keys):
+    if not wide and not any(k.startswith(("famille_et_entourage.", "lien_avec_vous.nature")) or k.endswith(".collegues_et_reseau") for k in keys):
         return []
     return [(d if d in keys else wide, l) for d, l in lines(conn, entity_id) if d in keys or (wide and d.startswith("famille"))]
 

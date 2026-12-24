@@ -63,7 +63,7 @@ SETTLE = {"flows.visits": 300, "flows.conversations": 60, "flows.appointments": 
 BURST_SETTLE = timedelta(minutes=15)      # plans are read once a burst has been calm this long (a deadline)
 ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "registry.world", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
-         "registry.qualify", "properties.birth", "registry.kin", "knowledge.dependents", "dimensions.attach", "registry.hypotheses", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
+         "registry.qualify", "properties.birth", "properties.tie", "registry.kin", "knowledge.dependents", "dimensions.attach", "registry.hypotheses", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
                                                      # never delay the index, triage or flows
 SHARE = 0.6                               # one step takes at most this share of what is left of the tick
 RECONCILE_S = 6 * 3600
@@ -342,6 +342,9 @@ def _run_one(processor: str, row: dict) -> dict:
     if processor == "properties.birth":      # whose birthday is that date (births.py)
         from . import births
         return {"changed": sum(births.run(key).values())}
+    if processor == "properties.tie":        # what two people are to each other (ties.py)
+        from . import ties
+        return {"changed": ties.run(key)}
     if processor == "registry.hypotheses":   # a name-only pair weighed again on what is now known (07/12/2026)
         from . import hypotheses
         r = hypotheses.weigh(key)
@@ -521,14 +524,14 @@ def reconcile() -> dict:
         for item_id in stale:                 # index chunks that no longer match their item
             processing.mark(conn, "search.reindex", item_id, reason="reconcile", settle=0)
     missed += len(stale)
-    from . import births
-    from . import kinship
+    from . import births, kinship, ties
     kin = kinship.run() if kinship.mode() != "off" else {}
     dates = births.backlog() if births.enabled() else 0        # birth dates never read (the first time: all of them)
+    tied = ties.backlog() if ties.enabled() else 0             # ties between people never read (the first time: all of them)
     processing.count("assimilation.reconcile", keys=1, changed=missed)
     if missed:
         log.warning("reconciliation found %s changes the events had not produced", missed)
-    return {"flows": r_f, "missed": missed, "stale_index": len(stale), "births": dates, "kin": kin, "plans": r_p, "episodes": {k: v for k, v in r_e.items() if v},
+    return {"flows": r_f, "missed": missed, "stale_index": len(stale), "births": dates, "ties": tied, "kin": kin, "plans": r_p, "episodes": {k: v for k, v in r_e.items() if v},
             "runs": reconcile_runs()}
 
 

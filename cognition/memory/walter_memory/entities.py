@@ -389,12 +389,14 @@ def merge(conn, keep: str, drop: str, *, by: str, reason: str, tag: str | None =
                 g.alter("relationships", r["id"], {"status": "retracted"}, op="relate", key=f"{group}:rel:{r['id']}:{col}",
                         decided_by=by, reason="relation d'une entité avec elle-même")
                 continue
-            twin = conn.execute(f"""select relationship_id::text id, source_event_ids::text[] ev, valid_from from core.relationships
+            twin = conn.execute(f"""select relationship_id::text id, source_event_ids::text[] ev, valid_from, attributes from core.relationships
                                     where {col} = %s and {other} = %s and predicate = %s
                                       and derived_by is not distinct from %s and generation is not distinct from %s""",
                                 (keep, r["o"], r["predicate"], r["derived_by"], r["generation"])).fetchone()
             if twin:
+                says = {**((r["attributes"] or {}).get("says") or {}), **((twin["attributes"] or {}).get("says") or {})}
                 g.alter("relationships", twin["id"], {"source_event_ids": sorted({*twin["ev"], *r["ev"]}),
+                                                      **({"attributes": {**twin["attributes"], "says": says}} if says else {}),
                                                       "valid_from": min(filter(None, (twin["valid_from"], r["valid_from"])), default=None)},
                         op="relate", key=f"{group}:rel:{twin['id']}:from:{r['id']}", decided_by=by, reason=reason)
                 g.alter("relationships", r["id"], {"status": "retracted"}, op="relate", key=f"{group}:rel:{r['id']}:{col}",

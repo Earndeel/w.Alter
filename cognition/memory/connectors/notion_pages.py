@@ -128,6 +128,26 @@ def clean(s: str) -> str:
     return LONG_NUMBER.sub("[numéro masqué]", notion.IP.sub("[adresse IP]", s))
 
 
+def masked(lines: list[str]) -> list[str]:
+    return clean("\n".join(lines)).split("\n")              # together: a password can stand on the line under its label
+
+
+def kept(p: dict) -> dict:
+    """A page as the cache keeps it: its title, masked, and no other property (the columns « mdp », « code »… of a base came
+    along in clear until 24/12/2026)."""
+    return {**{k: p.get(k) for k in ("id", "parent", "created_time", "last_edited_time", "archived", "in_trash")},
+            "properties": {"title": {"type": "title", "title": [{"plain_text": clean(title_of(p))}]}}}
+
+
+def save(path: Path, cache: dict, meta: dict) -> None:
+    """The read cache, never in clear and readable by root only from its first byte."""
+    tmp = path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as h:
+        json.dump({**cache, "_meta": meta}, h, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def slug(s: str) -> str:
     import unicodedata
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
@@ -144,9 +164,10 @@ def run(dry_run: bool, exclude_db: list[str], budget: float = 0, from_cache: boo
     if from_cache:            # build the records from what the last complete read kept: no token, no API call
         pages, dbs = meta["pages"], meta["dbs"]
     else:
-        keep = ("id", "parent", "properties", "created_time", "last_edited_time", "archived", "in_trash")
-        pages = [{k: p.get(k) for k in keep} for p in all_pages() if not p.get("archived") and not p.get("in_trash")]
+        pages = [p for p in all_pages() if not p.get("archived") and not p.get("in_trash")]
         dbs = dict(meta.get("dbs") or {})
+    pages = [kept(p) for p in pages]
+    cache = {k: {**v, "lines": masked(v["lines"])} for k, v in cache.items()}      # what an older run kept in clear
     excl = {x.replace("-", "") for x in exclude_db}
     info = {p["id"]: p for p in pages}
 
@@ -188,6 +209,7 @@ def run(dry_run: bool, exclude_db: list[str], budget: float = 0, from_cache: boo
         pid, kind = parent_of(p)
         if kind == "database_id" and pid and pid.replace("-", "") in excl:
             stats["excluded"] += 1
+            cache.pop(p["id"], None)
             continue
         key = p["id"]
         if cache.get(key, {}).get("edited") != p["last_edited_time"]:
@@ -202,11 +224,10 @@ def run(dry_run: bool, exclude_db: list[str], budget: float = 0, from_cache: boo
             except urllib.error.HTTPError as e:
                 stats[f"unreadable_{e.code}"] += 1
                 continue
-            cache[key] = {"edited": p["last_edited_time"], "lines": body}
+            cache[key] = {"edited": p["last_edited_time"], "lines": masked(body)}
             stats["read"] += 1
             if stats["read"] % 10 == 0:
-                cache_p.write_text(json.dumps({**cache, "_meta": {"pages": [], "dbs": dbs}}, ensure_ascii=False))
-                os.chmod(cache_p, 0o600)
+                save(cache_p, cache, {"pages": [], "dbs": dbs})
         else:
             stats["cached"] += 1
         lines = [ln for ln in cache[key]["lines"] if ln.strip()]
@@ -229,8 +250,7 @@ def run(dry_run: bool, exclude_db: list[str], budget: float = 0, from_cache: boo
         sec = head + ["", body or "(page sans texte : un titre seul ou des sous-pages)"] + ([cut.strip()] if cut else [])
         groups[root].append("\n".join(x for x in sec if x) + "\n")
         stats["sections"] += 1
-    cache["_meta"] = {"pages": pages, "dbs": dbs, "at": datetime.now(timezone.utc).isoformat()}
-    cache_p.write_text(json.dumps(cache, ensure_ascii=False)); os.chmod(cache_p, 0o600)   # an API read cache, not memory
+    save(cache_p, cache, {"pages": pages, "dbs": dbs, "at": datetime.now(timezone.utc).isoformat()})     # an API read cache, not memory
     out_dir = Path(inst) / "state" / "memory" / "notion-pages"
     summary = {"pages": len(pages), **stats, "records": len(groups)}
     if dry_run or stats.get("deferred") or stats.get("missing_from_cache"):

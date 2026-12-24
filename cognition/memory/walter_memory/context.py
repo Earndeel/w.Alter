@@ -433,9 +433,10 @@ def _drawer_lines(entity_id: str, query: str, *, sure: bool = True, card: bool =
 
 def _kin_group_lines(query: str) -> list[str]:
     """« ma tante », « mes cousins » when the tree has several: who they are, and when each last wrote."""
-    from . import entities, resolve
-    if not (groups := resolve.kin_groups(query)):
-        return []
+    from . import entities, resolve, ties
+    groups, said_ties = resolve.kin_groups(query), ties.group_lines(query)
+    if not groups:
+        return said_ties
     idx, out = resolve._index()["by_id"], []
     with connection() as conn:
         me = entities.owner_id(conn)
@@ -445,7 +446,7 @@ def _kin_group_lines(query: str) -> list[str]:
                 kin = entities.family(conn, me, only=i)
                 last = idx[i].get("last_contact")
                 out += [f"  - {entities.kin_line(k)}" + (f" ; dernier échange le {str(last)[:10]}" if last else "") for k in kin]
-    return out
+    return out + said_ties
 
 
 _OWN_BIRTH = re.compile(r"\bmon\s+(?:anniversaire|[âa]ge)\b|\bma\s+(?:date\s+de\s+)?naissance\b|\bquel\s+[âa]ge\s+j.ai\b|"

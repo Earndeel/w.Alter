@@ -320,6 +320,9 @@ def kin_named(text: str) -> list[str]:
         role = next((k for k, rx in ROLES.items() if re.fullmatch(rx, m.group("role"), re.I)), "")
         who = _own_kin({"role": role, "text": m.group(0).strip(), "side": text[m.end("role"):m.end("role") + 14].lower()})
         out += [i for i in who if len(who) == 1 and i not in out]
+    from . import ties
+    for _, ids, _ in ties.named(text) if not out else ():     # « le frère de Tina », « mon associé »: what was said (ties.py)
+        out += [i for i in ids if len(ids) == 1 and i not in out]
     return out
 
 

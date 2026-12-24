@@ -481,6 +481,9 @@ def observe(gate, item_id: str) -> dict:
                 no = births.refused(gate.conn, item_id)
                 got = [g for g in got if g["key"] not in ("anniversaire", "naissance") or (g["entity"], str(g["value"])[-5:]) not in no]
                 processing.mark(gate.conn, births.PROCESSOR, item_id, reason="knowledge", settle=0)
+            from . import ties
+            if ties.enabled() and ties.wants(it):           # what the people it names are to each other (ties.py)
+                processing.mark(gate.conn, ties.PROCESSOR, item_id, reason="knowledge", settle=0)
             stated = it["valid_from"] or it["created_at"]
             on = (it["attributes"] or {}).get("on")
             on_d = None

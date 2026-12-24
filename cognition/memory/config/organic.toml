@@ -221,6 +221,9 @@ drawers_decision = "on"
 # « on » = Walter Decision lit dans l'original de qui une date est l'anniversaire (births.py, signal birth_date), une fois par
 # fait ; une date d'autre chose quitte la fiche. "off" = formules figées seulement (24/12/2026).
 births = "off"
+# « on » = Walter Decision lit dans chaque phrase ce que deux personnes sont l'une pour l'autre (ties.py, signal person_tie) :
+# frère, ami, associé, ex… ; une fois par fait, dans les deux sens, écrit seulement si les deux réponses concordent (24/12/2026).
+ties = "off"
 kin = "off"                              # family tree joined to living entries (kinship.py): off | observe | on
 
 [kardex.refresh]
