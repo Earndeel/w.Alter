@@ -1,0 +1,11 @@
+{
+ "base_sha": "f0558ededdfd5b4e07f665cda7a77ea033133180ee7e1a5864d8043f2f884f26",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-24T04:15:35.420083+00:00",
+ "domain": "home",
+ "kind": "patch",
+ "reason": "Adds regression coverage for the newly deployed background examination and the separate TV ranking path. The session found a TV-only language-ranking failure, then TS2722 despite passing runtime scenarios and a generated bundle; a first sed fix silently missed the reformatted code. The corrected version passed 28 simulated scenarios and checks on ten real titles. A concurrent Sagora session also demonstrated why shared-tree and live-bundle checks are necessary before republishing. [session claude_code/vm/7eb48e59-78e7-4d33-978d-493d4671a3da]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/7eb48e59-78e7-4d33-978d-493d4671a3da",
+ "target": "sagora-playback-quality"
+}
