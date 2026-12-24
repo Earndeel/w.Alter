@@ -257,7 +257,9 @@ SECRET_PATTERNS = [
     # value is masked, the sentence stays. Checked by _random_token (mixed characters, not a UUID, a path or a word).
     ("context_key", re.compile(r"(?i)\b(?:cl[ée]f?s?|keys?|api[ _-]?keys?|tokens?|secrets?|bearer|credentials?|identifiants?)\b"
                                r"(?P<gap>[^\n]{0,40}?)(?<![\w/.@-])(?P<tok>[A-Za-z0-9][A-Za-z0-9_-]{19,}[A-Za-z0-9])(?![\w/@-]|\.\w)")),
-    ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-1[0-9A-Z]{20,}")),
+    # the whole block, not only its first line (24/12/2026); without its end line: the lines of code that follow
+    ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]{0,20000}?-----END [A-Z ]*PRIVATE KEY-----"
+                               r"|(?:(?:\s|\\[nr])+[A-Za-z0-9+/=]{16,})*)|AGE-SECRET-KEY-1[0-9A-Z]{20,}")),
     ("password_stmt", re.compile(r"(?i)\b(mot de passe|password|passwd|mdp|pwd|passcode|code pin|pin code|code secret)\b\s*"
                                  r"(?:est|is|=|:|:=)\s*\S{4,}")),
     ("otp", re.compile(r"(?i)\b(code de (?:vérification|verification|confirmation)|verification code|OTP|2FA)\b\D{0,20}\b\d{4,8}\b")),

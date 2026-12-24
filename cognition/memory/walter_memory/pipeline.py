@@ -77,8 +77,12 @@ def run(tick_every: float = 60.0, reconcile_every: float = 3600.0, prune_every: 
         try:
             now = time.monotonic()
             if now - last["reconcile"] >= reconcile_every:
-                log.info("reconcile %s", extract2.reconcile())
                 last["reconcile"] = now
+                try:
+                    log.info("reconcile %s", extract2.reconcile())
+                except Exception:
+                    log.exception("reconcile failed (extraction unaffected, tried again in 5 minutes)")
+                    last["reconcile"] = now - reconcile_every + 300
             r = extract2.tick()
             if r["segments"] or r["errors"] or r.get("stopped"):
                 log.info("tick %s", r)

@@ -78,6 +78,20 @@ def mask(text: str | None) -> str | None:
     return vault_scrub(text)
 
 
+_SECRET_NAME = re.compile(r"(?i)^(?:.*[_-])?(?:api_?key|token|secret|password|passwd|private_?key|access_?key|authorization)$")
+
+
+def mask_data(x, name: str = ""):
+    """`mask` on every text of an event's data (24/12/2026: only `text` was); a field named after a secret loses its value."""
+    if isinstance(x, dict):
+        return {mask(k) if isinstance(k, str) else k: mask_data(v, k if isinstance(k, str) else "") for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [mask_data(v, name) for v in x]
+    if not isinstance(x, str) or len(x) < 8 or x.startswith("«secret"):
+        return x
+    return "«secret»" if _SECRET_NAME.match(name) and not re.search(r"\s", x) else mask(x)
+
+
 def vault_scrub(text: str | None) -> str | None:
     """Any value of the owner's vault, whatever its shape (a bare hex API key has none), through walter-secrets'
     value-free fingerprints (2026-10-30). Fail-open: without the index the patterns above still apply."""
@@ -206,11 +220,15 @@ class Writer:
         s["last"] = occurred_at
         if type_ == "tool/call" and call_id and tool:
             self.calls[call_id] = tool
-        data_json = json.dumps(data or {}, default=str, ensure_ascii=False).replace("\\u0000", "")
+        raw_json = json.dumps(data or {}, default=str, ensure_ascii=False).replace("\\u0000", "")
+        data_json = json.dumps(mask_data(json.loads(raw_json)), ensure_ascii=False)
         self.rows.append({"sid": session_id, "type": type_, "at": occurred_at, "call_id": call_id, "tool": tool,
                           "model": model, "status": status, "text": text, "data": data_json, "ref": source_ref,
                           "human": human,
-                          "key": event_key(type_, occurred_at, source_ref, call_id, tool, text, data_json)})
+                          "key": event_key(type_, occurred_at, source_ref, call_id, tool, text, data_json),
+                          # what it was stored under before its data was masked: read again, it is the same event
+                          "was": event_key(type_, occurred_at, source_ref, call_id, tool, text, raw_json)
+                          if data_json != raw_json else None})
         if len(self.rows) >= 2000:
             self.flush()
 
@@ -220,7 +238,7 @@ class Writer:
         found = self.conn.execute(
             """select e.session_id, e.event_key from walter_logs.events e
                join unnest(%s::text[], %s::text[]) k(session_id, event_key) using (session_id, event_key)""",
-            ([r["sid"] for r in rows], [r["key"] for r in rows])).fetchall()
+            ([r["sid"] for r in rows for k in (r["key"], r["was"]) if k], [k for r in rows for k in (r["key"], r["was"]) if k])).fetchall()
         return {(f["session_id"], f["event_key"]) for f in found}
 
     def flush(self) -> int:
@@ -228,7 +246,7 @@ class Writer:
         known, out = self._known(rows), []
         for r in rows:
             k = (r["sid"], r["key"])
-            if k in known:           # already in the session (re-read, re-appended or re-persisted by the runtime)
+            if k in known or (r["was"] and (r["sid"], r["was"]) in known):           # already in the session (re-read, re-appended or re-persisted by the runtime)
                 continue
             known.add(k)
             s = self.sess[r["sid"]]

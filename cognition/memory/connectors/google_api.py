@@ -44,7 +44,7 @@ class Google:
                               headers={"Authorization": f"Bearer {self._access()}"})
             if r.status_code in (429, 500, 502, 503) or (r.status_code == 403 and "rateLimit" in r.text):
                 time.sleep(2 ** attempt); continue
-            if r.status_code == 410:
+            if r.status_code == 410 or (r.status_code == 404 and url.endswith("/history")):   # Gmail says 404, not 410
                 raise SyncTokenExpired(r.text[:200])
             r.raise_for_status()
             return r.json()

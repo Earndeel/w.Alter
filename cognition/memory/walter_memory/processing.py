@@ -58,6 +58,7 @@ def mark(conn, processor: str, key: str, *, at_from: datetime | None = None, at_
                                 else concat_ws(',', nullif(q.reason, ''), excluded.reason) end, 200),
              due_at = greatest(least(greatest(q.due_at, {target_sql}),
                                      q.dirty_since + make_interval(secs => %(w)s)),
+                               case when q.attempts > 0 then q.due_at end,   -- after a failure its delay still counts
                                coalesce(%(d)s::timestamptz, '-infinity')),
              rev = q.rev + 1, updated_at = now()""",
         {"p": processor, "k": key, "f": at_from, "t": at_to or at_from, "r": reason[:60], "s": settle,

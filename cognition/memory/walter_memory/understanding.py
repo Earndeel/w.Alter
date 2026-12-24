@@ -3404,6 +3404,8 @@ def merge_facet(src: str, dst: str, *, reason: str, decided_by: str = "determini
         refs["points"], refs["questions"] = pts, log
         return refs, notes
     res = amend(dst, change, reason=reason, decided_by=decided_by)
+    if res["status"] not in ("amended", "unchanged"):       # nothing was folded: the source stays in force (24/12/2026)
+        return {"status": "not_merged", "from": src, "into": dst, "target": res}
     with connection() as conn:
         conn.execute("""update views.view set status = 'retired', merged_into = %s, updated_at = now(),
                             attributes = attributes || jsonb_build_object('retired_reason', %s::text)

@@ -21,7 +21,7 @@ from .db import connection
 
 log = logging.getLogger(__name__)
 PROCESSOR, VERSION, BUILDER, PREDICATE = "properties.tie", "1", "ties", "tied_to"
-SURE = .6                                  # of each of the two answers
+SURE, AT_LEAST = .7, .4                    # the surer of the two answers, and the other one (measured on 714 statements)
 PEOPLE_MAX = 4                             # a longer list is a group, not a statement about a tie
 KIN, COUPLE, FRIEND, WORK, TRADE, HOME = "famille", "couple", "amitié", "travail", "commerce", "logement"
 # answer: (what is written on the card, group, drawer, the answers the other direction may give)
@@ -133,7 +133,7 @@ def agreed(out: dict) -> list[tuple[str, str, str, str]]:
     for k, (ab, p) in out.items():
         a, b = k.split("|")
         ba, p2 = out.get(f"{b}|{a}") or ("", 0)
-        if a < b and ab in TIES and min(p, p2) >= SURE and ba in TIES[ab][3].split():
+        if a < b and ab in TIES and max(p, p2) >= SURE and min(p, p2) >= AT_LEAST and ba in TIES[ab][3].split():
             res.append((a, b, ab, ba))
     return res
 
@@ -254,7 +254,7 @@ def lines(conn, entity_id: str) -> list[tuple[str, str]]:
     return out
 
 
-# ───────────────────────────── « le frère de Tina », « mon associé » ─────────────────────────────
+# ───────────────────────────── « le frère de Léa », « mon associé » ─────────────────────────────
 ASKED = [(re.compile(rf"(?:{rx})", re.I), set(t.split())) for rx, t in (
     (r"parents", "pere mere"), (r"p[èe]re|papa", "pere"), (r"m[èe]re|maman", "mere"), (r"enfants?|gosses?", "fils fille"),
     (r"fils", "fils"), (r"filles?", "fille"), (r"fr[èe]res? et s(?:œ|oe)urs?", "frere soeur"), (r"fr[èe]res?|frangins?", "frere"),
@@ -271,7 +271,7 @@ REF = re.compile(rf"(?<!\w)(?P<det>mon|ma|mes|le|la|les|l['’]|un|une|des|au|au
 
 
 def _bearers(text: str) -> list[str]:
-    """Who « Tina », « Tina Martin est » designates: the longest start of it that is somebody's name."""
+    """Who « Léa », « Léa Martin est » designates: the longest start of it that is somebody's name."""
     from . import resolve
     words = text.split()
     for n in range(len(words), 0, -1):
@@ -284,7 +284,7 @@ def _bearers(text: str) -> list[str]:
 
 
 def named(text: str) -> list[tuple[str, list[str], str]]:
-    """[(as written, the people it designates, whose)]: « le frère de Tina », « mon associé ». Kinship to Monsieur is left to
+    """[(as written, the people it designates, whose)]: « le frère de Léa », « mon associé ». Kinship to Monsieur is left to
     the tree when it knows it (resolve._own_kin)."""
     if not enabled() or not REF.search(text or ""):
         return []
@@ -308,7 +308,7 @@ def named(text: str) -> list[tuple[str, list[str], str]]:
 
 
 def group_lines(text: str) -> list[str]:
-    """« mes amis », « les collègues de Tina » when several answer: who, and how it is known."""
+    """« mes amis », « les collègues de Léa » when several answer: who, and how it is known."""
     from . import resolve
     out = []
     for said, ids, whose in named(text):

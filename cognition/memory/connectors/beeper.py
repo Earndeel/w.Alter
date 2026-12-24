@@ -459,7 +459,7 @@ def reconcile(bp: Beeper, chats: list[dict], days: int) -> dict:
         run_id = conn.execute("""insert into ingestion.reconciliation_runs (connector, stream) values (%s, %s)
                                  returning run_id""", (CONNECTOR, f"last {days} days")).fetchone()["run_id"]
     seen = inserted = errors = 0
-    repaired_chats = []
+    repaired_chats, refused = [], []
     for chat in chats:
         try:
             s, i = reconcile_chat(bp, chat, since)
@@ -467,6 +467,9 @@ def reconcile(bp: Beeper, chats: list[dict], days: int) -> dict:
             errors += 1
             if errors >= 3:
                 break                      # the Mac went away: the next daily run starts again
+            continue
+        except httpx.HTTPError as e:       # this conversation only (refused, too slow): the others are still read
+            refused.append({"chat": chat["id"], "error": type(e).__name__})
             continue
         seen += s; inserted += i
         if i:
@@ -476,8 +479,9 @@ def reconcile(bp: Beeper, chats: list[dict], days: int) -> dict:
                           gaps = %s, repaired = %s, details = %s where run_id = %s""",
                      (seen, seen, inserted, inserted, json.dumps({"since": since.isoformat(), "chats": len(chats),
                                                                    "connection_errors": errors,
+                                                                   "refused_chats": refused[:50],
                                                                    "repaired_chats": repaired_chats[:50]}), run_id))
-    return {"messages_seen": seen, "events_repaired": inserted, "connection_errors": errors}
+    return {"messages_seen": seen, "events_repaired": inserted, "connection_errors": errors, "refused_chats": len(refused)}
 
 
 def _reconcile_due(hours: int = 24) -> bool:

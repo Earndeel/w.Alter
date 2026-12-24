@@ -451,11 +451,17 @@ def _remove(conn, t: dict) -> dict:
                 continue
             try:
                 s3().delete_object(Bucket=BUCKETS[row["storage_zone"]], Key=row["storage_key"])
-            except Exception as e:  # noqa: BLE001 — bytes already gone (re-application): the registry is still marked
-                n["object_bytes_errors"] += 1
-                print(f"purge: object bytes not deleted ({type(e).__name__})")
-            conn.execute("""update core.objects set purged_at = now(), derived_text = null, original_name = null,
-                                meta = '{}', source_ref = '{}' where id = %s""", (oid,))
+                gone = True
+            except Exception as e:  # noqa: BLE001 — already gone (re-application) = done; any other error = still there
+                gone = ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code") in ("404", "NoSuchKey", "NotFound")
+                if not gone:
+                    n["object_bytes_errors"] += 1
+                    print(f"purge: object bytes not deleted ({type(e).__name__}): not marked purged, purge it again")
+            # what the registry says of it goes at once; "purged" is said only once the bytes are gone
+            conn.execute("""update core.objects set purged_at = case when %s then now() end, derived_text = null,
+                                original_name = null, meta = '{}', source_ref = '{}' where id = %s""", (gone, oid))
+            if not gone:
+                continue
             n["objects"] += 1
     if wl:
         s, k = (list(x) for x in zip(*(x.split("#", 1) for x in wl)))

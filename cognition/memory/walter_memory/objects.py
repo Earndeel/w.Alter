@@ -328,6 +328,10 @@ def move_to_secure(ref: str, conn=None) -> dict:
         if sha256_file(tmp) != row["sha256"]:
             raise IOError(f"integrity error while moving {ref}")
         s3().upload_file(str(tmp), BUCKETS["secure"], row["storage_key"], ExtraArgs={"ContentType": row["mime"]})
+        back = Path(d) / "back"             # the encrypted copy is read again before the clear one goes (24/12/2026)
+        s3().download_file(BUCKETS["secure"], row["storage_key"], str(back))
+        if sha256_file(back) != row["sha256"]:
+            raise IOError(f"integrity error in the secure copy of {ref}: the clear copy is kept")
     s3().delete_object(Bucket=BUCKETS["clear"], Key=row["storage_key"])
     return conn.execute("""update core.objects set storage_zone = 'secure',
                                privacy_class = case when privacy_class = 'cloud_allowed' then 'local_only' else privacy_class end
