@@ -1122,6 +1122,7 @@ def relate(conn, subject_id: str, predicate: str, object_id: str, event_ids, pri
     """One relation per (subject, predicate, object, builder), through the gate: evidence accumulates, the window widens,
     the class can only tighten; ended = said to be over (kept, dated). 1 when it is new."""
     from . import privacy
+    from .properties import AGENT_SAID
     g = gate_ or gate(conn)
     row = conn.execute("""select relationship_id::text id, privacy_class, valid_from, valid_to, attributes, source_event_ids::text[] ev
                           from core.relationships where subject_id = %s and predicate = %s and object_id = %s and derived_by = %s
@@ -1131,6 +1132,8 @@ def relate(conn, subject_id: str, predicate: str, object_id: str, event_ids, pri
     if row:
         seen = _ts((row["attributes"] or {}).get("last_at"))
         last = max(at, seen) if seen else at
+        if (attributes or {}).get("epistemic") in AGENT_SAID and (row["attributes"] or {}).get("epistemic") not in (None, *AGENT_SAID):
+            attributes = {k: v for k, v in attributes.items() if k not in ("epistemic", "quote", "segment")}   # said by a person before
         fields = {"source_event_ids": sorted({*row["ev"], *ids}), "privacy_class": privacy.strictest(row["privacy_class"], privacy_class),
                   "attributes": {**(row["attributes"] or {}), **(attributes or {} if last == at else {}), "last_at": last.isoformat()}}
         if row["valid_from"] is None or at < row["valid_from"]:

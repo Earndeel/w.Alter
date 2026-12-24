@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -199,3 +200,28 @@ def test_a_birth_date_or_a_tie_that_arrives_joins_the_entry_by_itself(family):
     assert assimilation._run_one(K.PROCESSOR, {"key": K.ALL, "range_from": None, "range_to": None})["changed"] == 1
     with connection() as c:
         assert dict(K.lines(c, met))["lien_avec_vous.nature_du_lien"]
+
+
+def test_a_shared_second_first_name_is_not_a_family_name():
+    """24/12/2026: « Jean Louis C… », who signed a school certificate, was joined to a « Jean-Louis G… » of the tree."""
+    t = {"names": [("jean", "louis", "varenne")]}
+    assert kinship._name(t, {"names": [("jean", "louis", "morel")]}) == "autre nom"
+    assert kinship._name(t, {"names": [("jean", "louis")]}) == "complet"
+    assert kinship._name({"names": [("marie", "varenne", "duval")]}, {"names": [("marie", "varenne", "morel")]}) == "autre nom"
+    assert kinship._name({"names": [("marie", "varenne", "duval")]}, {"names": [("marie", "morel", "duval")]}) == "prénom"
+
+
+def test_what_walter_said_himself_proves_nothing(family):
+    """An answer of Walter's, read back, repeats the tree: neither the tie nor the sentence is a clue."""
+    x = family["x"]
+    met = one("Corentin")
+    with connection() as c:
+        entities.relate(c, met, "family_of", family["livia"], [], "cloud_allowed", NOW, derived_by="entities.stated",
+                        attributes={"epistemic": "agent_reported"})
+        found = [k for k in kinship.candidates(c, met) if k["tree"] == family["corentin"]]
+        assert not any(k["sure"] for k in found) and not any("même place dans la famille" in k["clues"] for k in found)
+    assert kinship.run(met, tag=f"pytest-{x}")["joined"] == 0
+    with connection() as c:                                      # the same tie said by a person counts
+        entities.relate(c, met, "family_of", family["livia"], [str(uuid.uuid4())], "cloud_allowed", datetime.now(timezone.utc),
+                        derived_by="entities.stated", attributes={"epistemic": "stated_owner"})
+        assert any(k["sure"] for k in kinship.candidates(c, met) if k["tree"] == family["corentin"])

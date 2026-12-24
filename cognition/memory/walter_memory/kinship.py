@@ -14,6 +14,7 @@ import re
 from collections import defaultdict
 
 from .db import connection
+from .properties import AGENT_SAID
 
 PROCESSOR, ALL = "registry.kin", "all"
 BY = "deterministic:kinship"
@@ -133,7 +134,7 @@ def _name(t: dict, o: dict) -> str | None:
             if len(b) >= 2 and len(a) >= 2 and (set(a) <= set(b) or set(b) <= set(a)):
                 return "complet"
             if a[0] == b[0] and len(a[0]) >= 3:
-                best = "prénom" if len(b) == 1 or set(b[1:]) & set(a[1:]) else best or "autre nom"
+                best = "prénom" if len(b) == 1 or b[-1] in a[1:] or a[-1] in b[1:] else best or "autre nom"     # « Jean Louis »: no family name
             elif len(b) >= 2 and len(a) >= 2 and a[0][:3] == b[0][:3] and all(
                     len(w) >= 3 and any(x.startswith(w) for x in a) for w in b):
                 best = "abrégé"
@@ -179,16 +180,19 @@ def candidates(conn, entity: str | None = None) -> list[dict]:
     if not pairs:
         return []
     ids = list({o["id"] for _, o, _ in pairs})
+    echo = list(AGENT_SAID)                      # Walter's own words repeat what it read: they prove nothing
     family = defaultdict(set)                    # who each entry is said to be family of
     for r in conn.execute("""select subject_id::text s, object_id::text o from core.relationships
                              where predicate = 'family_of' and derived_by <> 'genealogy' and status = 'derived'
-                               and (subject_id = any(%(i)s::uuid[]) or object_id = any(%(i)s::uuid[]))""", {"i": ids}).fetchall():
+                               and coalesce(attributes->>'epistemic', '') <> all(%(a)s)
+                               and (subject_id = any(%(i)s::uuid[]) or object_id = any(%(i)s::uuid[]))""", {"i": ids, "a": echo}).fetchall():
         family[r["s"]].add(r["o"])
         family[r["o"]].add(r["s"])
     words = defaultdict(set)                     # « le cousin de Monsieur », « son oncle », in what is known of them
     for r in conn.execute("""select s::text i, d.content c from core.derived_items d, unnest(d.subject_entity_ids) s
                              where s = any(%s::uuid[]) and d.subject_entity_ids && %s::uuid[] and d.generation = 'g1'
-                               and d.status in ('derived', 'verified') and d.kind <> 'doc_section'""", (ids, ids)).fetchall():
+                               and d.status in ('derived', 'verified') and d.kind <> 'doc_section'
+                               and coalesce(d.epistemic, '') <> all(%s)""", (ids, ids, echo)).fetchall():
         for k, rx in SAID.items():
             if re.search(rf"(?i)\b(?:{rx})\b[^.;]{{0,30}}\bde monsieur\b|\bmonsieur\b[^.;]{{0,60}}\b(?:son|sa|ses)\s+(?:{rx})\b", r["c"] or ""):
                 words[r["i"]].add(k)
@@ -202,8 +206,8 @@ def candidates(conn, entity: str | None = None) -> list[dict]:
             met[i] |= set(r["m"]) - {i}
     cited = defaultdict(set)
     for r in conn.execute("""select subject_entity_ids::text[] m from core.derived_items where subject_entity_ids && %s::uuid[]
-                             and generation = 'g1' and status in ('derived', 'verified') and cardinality(subject_entity_ids) between 2 and 6""",
-                          (ids,)).fetchall():
+                             and generation = 'g1' and status in ('derived', 'verified') and cardinality(subject_entity_ids) between 2 and 6
+                               and coalesce(epistemic, '') <> all(%s)""", (ids, echo)).fetchall():
         for i in set(r["m"]) & set(ids):
             cited[i] |= set(r["m"]) - {i}
     out = []
