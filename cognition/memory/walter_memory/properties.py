@@ -212,8 +212,12 @@ def put(gate, entity_id: str, key: str, value, *, source: str, ref: str, events=
     # how a value is known (basis) is part of the write: a requalified reading is a new write, not a replay
     h = hashlib.sha1(json.dumps([entity_id, key, nv, ref, _iso(stated_at), *([basis] if basis else [])],
                                 default=str).encode()).hexdigest()[:16]
-    return gate.alter("entities", entity_id, {"attributes": attrs}, op="attribute", key=f"prop:{h}",
+    done = gate.alter("entities", entity_id, {"attributes": attrs}, op="attribute", key=f"prop:{h}",
                       verdict="enriches", decided_by=DECIDED, reason=f"propriété {key} ({source})")
+    if done == "applied" and key in ("anniversaire", "naissance"):       # may say who this entry is
+        from . import kinship
+        kinship.note(gate.conn, key)
+    return done
 
 
 def withdraw(gate, ref: str) -> int:

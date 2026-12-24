@@ -178,3 +178,24 @@ def test_ma_tante_is_read_in_the_tree(monkeypatch):
     assert resolve.kin_named("Comment va ma tante paternelle ?") == ["2"]
     assert resolve.kin_named("Parle-moi de mon grand-père") == ["5"] and resolve.kin_named("mon cousin") == ["4"]
     assert resolve.kin_groups("Les tantes du projet") == []
+
+
+def test_a_birth_date_or_a_tie_that_arrives_joins_the_entry_by_itself(family):
+    """No list, no command: what Memory learns wakes the comparison (Monsieur, 24/12/2026: « pas des cas uniques »)."""
+    from walter_memory import assimilation, knowledge, kinship as K
+    met = one(f"Corentin Var{family['x']}")
+    account(met)
+    waiting = "select count(*) n from processing.queue where processor = 'registry.kin' and key = 'all'"
+    with connection() as c:
+        c.execute("delete from processing.queue where processor = 'registry.kin'")
+        properties.put(knowledge.Gate(c, generation="g1", tag=None, segment=None), met, "anniversaire", "03-02", source="memory",
+                       ref=str(uuid.uuid4()), events=[], stated_at=NOW)
+    with connection() as c:
+        assert c.execute(waiting).fetchone()["n"] == 1
+        c.execute("delete from processing.queue where processor = 'registry.kin'")
+        entities.relate(c, met, "family_of", family["livia"], [], "cloud_allowed", NOW, derived_by="entities.stated")
+        assert c.execute(waiting).fetchone()["n"] == 1
+    assert K.PROCESSOR in assimilation.ORDER
+    assert assimilation._run_one(K.PROCESSOR, {"key": K.ALL, "range_from": None, "range_to": None})["changed"] == 1
+    with connection() as c:
+        assert dict(K.lines(c, met))["lien_avec_vous.nature_du_lien"]

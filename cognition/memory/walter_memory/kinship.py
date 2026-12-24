@@ -15,7 +15,7 @@ from collections import defaultdict
 
 from .db import connection
 
-PROCESSOR = "registry.kin"
+PROCESSOR, ALL = "registry.kin", "all"
 BY = "deterministic:kinship"
 DRAWERS = {"mère": "parents", "père": "parents", "frère ou sœur": "freres_et_soeurs", "enfant": "enfants"}
 SAID = {"cousin": r"cousins?|cousines?", "oncle": r"oncle|tonton", "tante": r"tante|tata|tatie",
@@ -279,6 +279,14 @@ def join(conn, tree_id: str, other_id: str, *, reason: str, tag: str | None = No
     entities.gate(conn, tag, group).alter("entities", keep, {"attributes": new}, op="qualify", key=f"{group}:genealogy",
                                           decided_by=BY, reason="la généalogie et les valeurs suivent la personne")
     return group
+
+
+def note(conn, why: str) -> None:
+    """Something that can tell who an entry is just changed (a birth date, a tie said between two people, a new entry):
+    the whole comparison runs again shortly, once for the burst (half a second, no model)."""
+    if mode() != "off":
+        from . import processing
+        processing.mark(conn, PROCESSOR, ALL, reason=why, settle=300, max_wait=3600)
 
 
 def run(entity: str | None = None, *, tag: str = "kinship") -> dict:

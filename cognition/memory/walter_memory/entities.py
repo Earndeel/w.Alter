@@ -1108,8 +1108,10 @@ def after(named: dict) -> None:
     relevance(ids)
     if named.get("created"):
         changed()
-    from . import processing
+    from . import kinship, processing
     with connection() as conn:
+        if named.get("created"):
+            kinship.note(conn, "created")
         for r in conn.execute("""select entity_id::text id from core.entities where entity_id = any(%s::uuid[])
                                  and entity_type = any(%s) and status = 'active'""", (ids, list(PROJECT_TYPES))).fetchall():
             processing.mark(conn, "registry.qualify", r["id"], reason="knowledge", settle=300, max_wait=3600)
@@ -1143,6 +1145,9 @@ def relate(conn, subject_id: str, predicate: str, object_id: str, event_ids, pri
                             "source_event_ids": ids, "privacy_class": privacy_class, "generation": "g1",
                             "attributes": {**(attributes or {}), "last_at": at.isoformat()}},
           key="relation:create", verdict="new", decided_by=by, op="relate")
+    if predicate == "family_of" and derived_by != "genealogy":
+        from . import kinship
+        kinship.note(conn, "relation")
     return 1
 
 

@@ -63,7 +63,7 @@ SETTLE = {"flows.visits": 300, "flows.conversations": 60, "flows.appointments": 
 BURST_SETTLE = timedelta(minutes=15)      # plans are read once a burst has been calm this long (a deadline)
 ORDER = ["search.index", "search.reindex", "goals.runplane", "runs.reminder", "triage", "registry.world", "flows.visits", "flows.conversations", "flows.appointments", "flows.work_sessions", "episodic.plans",
          "episodic.episodes", "periods.day", "periods.week", "periods.month",
-         "registry.qualify", "properties.birth", "knowledge.dependents", "dimensions.attach", "registry.hypotheses", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
+         "registry.qualify", "properties.birth", "registry.kin", "knowledge.dependents", "dimensions.attach", "registry.hypotheses", "media.derive", "memory.understanding"]   # last: model calls of a media burst or of an understanding
                                                      # never delay the index, triage or flows
 SHARE = 0.6                               # one step takes at most this share of what is left of the tick
 RECONCILE_S = 6 * 3600
@@ -302,8 +302,12 @@ def _run_one(processor: str, row: dict) -> dict:
         ingestion.mark_success(triage.CONNECTOR)
         return {"changed": int(r.get("decided", 0) or 0)}
     if processor == "registry.world":
-        from . import entities
-        return entities.world()
+        from . import entities, kinship
+        r = entities.world()
+        if r.get("changed"):                 # new people or accounts: is one of them already known
+            with connection() as conn:
+                kinship.note(conn, "world")
+        return r
     if processor == "registry.qualify":
         from . import entities
         r = entities.qualify([key])
@@ -334,7 +338,7 @@ def _run_one(processor: str, row: dict) -> dict:
         return {"changed": dimensions.attach()["attached"]}
     if processor == "registry.kin":          # is this entry someone of the family tree (kinship.py)
         from . import kinship
-        return {"changed": kinship.run(key)["joined"]}
+        return {"changed": kinship.run(None if key == kinship.ALL else key)["joined"]}
     if processor == "properties.birth":      # whose birthday is that date (births.py)
         from . import births
         return {"changed": sum(births.run(key).values())}
