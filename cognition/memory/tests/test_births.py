@@ -204,3 +204,21 @@ def test_the_backlog_is_queued_once():
     births.backlog()
     assert queued(i) == 0 and queued(nobody) == 0
     assert "properties.birth" in __import__("walter_memory.assimilation", fromlist=["ORDER"]).ORDER
+
+
+def test_monsieur_asks_his_own_birthday(monkeypatch):
+    from walter_memory import context
+    me, tree = person("Moi"), "arbre généalogique"
+    with connection() as c:
+        c.execute("update core.entities set attributes = attributes - 'is_self' where (attributes->>'is_self')::boolean")
+        c.execute("""update core.entities set attributes = attributes || '{"is_self": true}' where entity_id = %s""", (me,))
+    try:
+        set_props(me, anniversaire=[entry("02-03", tree)], naissance=[entry("1990-02-03", tree)])
+        for q in ("C'est quand mon anniversaire ?", "quel âge j'ai ?", "ma date de naissance"):
+            assert "02-03" in "\n".join(context._own_birth_lines(q, "cloud_allowed"))
+            assert "Monsieur, fiche" in str(context.get_context(q)["sections"].get("people"))
+        for q in ("l'anniversaire de ma sœur", "quel âge a mon père", "mon travail"):
+            assert context._own_birth_lines(q, "cloud_allowed") == []
+    finally:
+        with connection() as c:
+            c.execute("update core.entities set attributes = attributes - 'is_self' where entity_id = %s", (me,))

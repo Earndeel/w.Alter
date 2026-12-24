@@ -429,6 +429,26 @@ def _drawer_lines(entity_id: str, query: str, *, sure: bool = True, card: bool =
         f"  (le reste de la fiche : memory_view(entity:{entity_id}) ; les messages : memory_events)"]
 
 
+_OWN_BIRTH = re.compile(r"\bmon\s+(?:anniversaire|[âa]ge)\b|\bma\s+(?:date\s+de\s+)?naissance\b|\bquel\s+[âa]ge\s+j.ai\b|"
+                        r"\bj.ai\s+quel\s+[âa]ge\b|\bje\s+suis\s+n[ée]e?\b", re.I)
+
+
+def _own_birth_lines(query: str, max_privacy: str) -> list[str]:
+    """Monsieur asks his own birthday or age: his recorded value, not the sentences that happen to hold a date (his
+    father's birthday was all the context had, 24/12/2026)."""
+    if not _OWN_BIRTH.search(query or ""):
+        return []
+    from . import certainty, properties, read_policy
+    with connection() as conn:
+        me = conn.execute("""select entity_id::text id from core.entities where (attributes->>'is_self')::boolean
+                             and status <> 'merged' limit 1""").fetchone()
+        props = certainty.annotate(conn, properties.of(conn, me["id"])) if me else {}
+    got = properties.lines(props, cloud=max_privacy != "local_only" and not read_policy._reasoning_full(),
+                           keys=[k for k in ("anniversaire", "naissance") if props.get(k)], past=0) if any(
+                               props.get(k) for k in ("anniversaire", "naissance")) else []
+    return ["- Monsieur, fiche :", *("  " + l for l in got)] if got else []
+
+
 def _entity_property_lines(query: str, max_privacy: str, exclude_ids: set[str]) -> list[str]:
     """Granular property mobilization for non-person active entities (projects, places, tools, orgs) named in `query`."""
     try:
@@ -1253,6 +1273,7 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
                                             + _understanding_lines(eid, query, deep))]
         # Explicit disambiguation when an ambiguous bare name (e.g. 'Lucas') appears without surname
         lines += _probable_lines(query, who) if by_drawers else ambiguous_people_in(query, already_matched=who)
+        lines += _own_birth_lines(query, max_privacy)
         # Granular structured properties for non-person active entities (projects, places, tools) mentioned in query
         lines += _entity_property_lines(query, max_privacy, set(who) | ({in_state} if in_state else set()))
         cap_mult = 1.6 if targeted_props else 2.0
