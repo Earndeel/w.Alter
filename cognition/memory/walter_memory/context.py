@@ -927,6 +927,9 @@ def get_context(query: str, *, budget: dict | None = None, max_privacy: str = "c
     query = FORM_PREAMBLE.sub("", query, count=1) or query
     t0 = time.perf_counter()
     sections, trace = {}, {"query_chars": len(query), "sections": {}}
+    from . import drawers as _drawers, persona as _persona
+    if _persona.enabled() and people_in(query):
+        _drawers.ask(query)                          # which drawers of their card: answered while the rest is prepared
     if partial is not None:   # filled as the sections are computed: a caller that cannot wait assembles what is ready
         partial.update(sections=sections, trace=trace, exclude_universal=exclude_universal)
     state_key, state_budget = None, 0
