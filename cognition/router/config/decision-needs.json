@@ -115,7 +115,7 @@
     },
     "memory.reconcile": {
       "owner": "cognition/memory",
-      "purpose": "consolidation: how each statement extracted from a conversation relates to current knowledge (target item + new / confirms / enriches / corrects / replaces / contradicts / ignore), up to 12 statements per decision",
+      "purpose": "consolidation: how each statement extracted from a conversation relates to current knowledge (target item + new / confirms / enriches / corrects / replaces / contradicts / ignore), up to 12 statements per decision; also, per new fact about a person, whether it is a change of life that calls for reading the card again (signal life_change, up to 12 facts per decision, since 2026-12-24)",
       "latency_ms": 8000,
       "memo_ttl_s": 86400,
       "escalate_below": null,
@@ -124,6 +124,18 @@
         "choice"
       ],
       "since": "2026-11-19"
+    },
+    "memory.card_drawer": {
+      "owner": "cognition/memory",
+      "purpose": "which drawers of a person's Kardex card a message asks for (one choice over the drawers of config/kardex-map.toml), so that the answer opens only those",
+      "latency_ms": 2000,
+      "memo_ttl_s": 600,
+      "escalate_below": null,
+      "max_timeout_s": null,
+      "types": [
+        "choice"
+      ],
+      "since": "2026-12-24"
     }
   }
 }
