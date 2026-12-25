@@ -33,3 +33,64 @@ description: Use when editing, deploying, or validating the shared Shopify theme
 - Snapshot product pages one locale at a time, with bounded concurrency (start at 3–4 workers). Save the HTTP status, effective URL, and rendered locale alongside each snapshot. Retry missing or suspiciously short product captures at lower concurrency; do not count throttled or empty captures as regressions or successful checks. Compare the French captures against the baseline, allowing only intended changes.
 - Fetch snapshots with a matching language header. For example: `curl -fsSL --max-time 20 -H 'Accept-Language: en' -o /tmp/sir-edmund-kew-en.html -w '%{http_code} %{url_effective}\n' https://sir-edmund.com/en/products/kew`. Confirm the final URL and rendered locale before interpreting the content. Separately diagnose direct English navigation from a French browser without following redirects: `curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Accept-Language: fr' https://sir-edmund.com/en/products/kew`. A French capture filed under an English URL can produce false untranslated-copy and viewer-key failures.
 - In fresh desktop and mobile Playwright contexts, check French and non-French first-visit detection, manual switching in both directions, and whether an explicit choice survives navigation and a return visit. Audit visible English text separately from script, style, and SVG content. On products with 3D, compare the localized gold option values with the viewer's model-map keys, then change the gold option in the browser and verify that the model actually changes. Smoke-test product pages with custom scripts rather than relying only on the common template.
+
+## Audit de finalisation Shopify avant livraison
+
+Ne jamais conclure que la boutique est prête à encaisser parce que les produits sont disponibles à la vente. Contrôler séparément le catalogue, les paiements, la facturation, l'identité commerciale et les politiques.
+
+### 1. Recouper le dossier de livraison et le catalogue réel
+
+```bash
+cd /projects/elie/sir-edmund
+sed -n '/^## Ce qu.il reste/,/^## Conseiller/p' README.md
+D=livraison-client/04-mode-d-emploi/Sir-Edmund-Document-de-transfert.pdf
+for p in 3 14 15 16; do pdftotext -f "$p" -l "$p" -layout "$D" -; done
+walter-python tools/shopify.py '{ products(first:60,query:"status:active"){nodes{title handle totalInventory priceRangeV2{minVariantPrice{amount}} variants(first:1){nodes{availableForSale}} media(first:1){nodes{id}}} pageInfo{hasNextPage endCursor}} pages(first:40){nodes{title handle isPublished}} }'
+```
+
+Paginer si nécessaire. Signaler les prix nuls, les médias absents et les indisponibilités. La première variante ne constitue qu'un contrôle rapide. Préférer l'API Admin au catalogue public `/products.json` si celui-ci renvoie une réponse non JSON.
+
+### 2. Vérifier les réglages dans l'administration, en lecture seule
+
+```bash
+W='timeout 40 /opt/walter-core/bin/walter-browser -s se-admin'
+A=https://admin.shopify.com/store/fibgvb-e3
+$W url >/dev/null 2>&1 || $W -e chromium new
+$W nav "$A/settings/payments" >/dev/null
+sleep 7
+$W eval 'location.hostname+location.pathname'
+```
+
+Si redirection vers `accounts.shopify.com`, rétablir la connexion autorisée avant de poursuivre. Ne jamais enregistrer les identifiants, codes temporaires ou URL de connexion dans les notes. Réutiliser la même session authentifiée : les sessions Chromium parallèles ne garantissent pas le partage de la connexion.
+
+```bash
+for p in payments general billing legal sales_channels; do
+  $W nav "$A/settings/$p" >/dev/null
+  sleep 7
+  echo "=== $p"
+  $W eval '[location.hostname+location.pathname, (document.body?.innerText || "").replace(/[\w.-]+@/g,"…@").replace(/\n+/g," | ").slice(0,3500)]'
+done
+```
+
+Vérifier le chemin final et le contenu de chaque écran. Si le corps est vide, attendre et relire : Shopify peut avoir changé de route avant le rendu du DOM. Un timeout de navigation ne prouve pas un échec de connexion. Pour les politiques, contrôler `settings/legal` si `settings/policies` ne donne pas le bon écran.
+
+- **Payments** : rechercher `Complete setup`, les demandes de vérification et l'état des versements. Distinguer moyens de paiement actifs et possibilité de recevoir les fonds.
+- **General** : rechercher `Add business details` et les informations commerciales manquantes ou incohérentes. Faire confirmer les données plutôt que les deviner.
+- **Billing** : faire confirmer au propriétaire son moyen de paiement de l'abonnement, distinct du compte de versement. Ne pas recopier de données bancaires.
+- **Legal** : vérifier chaque politique publiée, pas seulement les conditions générales.
+- **Sales channels** : distinguer canal installé, invitation acceptée et configuration terminée. Ne pas présenter un canal marketing facultatif comme un blocage des ventes.
+
+### 3. Contrôler les URL publiques indépendamment
+
+```bash
+for p in pages/conditions-generales-de-vente pages/mentions-legales pages/retours pages/garantie-a-vie policies/legal-notice policies/refund-policy policies/shipping-policy policies/privacy-policy policies/terms-of-service; do
+  curl -sSL -m 20 -o /dev/null -w '%{http_code} %{url_effective}\n' "https://sir-edmund.com/$p"
+done
+$W close >/dev/null
+```
+
+Une page personnalisée et une politique Shopify native sont deux ressources distinctes. Un 404 sur un chemin supposé ne suffit pas à conclure à l'absence du contenu : recouper les handles, le pied de page et l'administration. Vérifier aussi les redirections et le contenu des réponses 200.
+
+### 4. Restituer les actions restantes
+
+Séparer les blocages d'encaissement, les démarches réservées au propriétaire, les corrections techniques et les options marketing. Pour chaque action restante, donner le chemin exact dans Settings, le bouton visible et les pièces à préparer. Ne pas réutiliser un ancien état de paiement comme vérité actuelle. Si la livraison doit être actualisée, inspecter `tools/transfert/*.modele.*`, sauvegarder les modèles et `README.md` sous `/user/Lucas/backups/changes/` avant modification, puis synchroniser le guide de démarrage et le guide agent. Ne pas publier de politique, modifier les réglages financiers ou envoyer le dossier sans autorisation.
