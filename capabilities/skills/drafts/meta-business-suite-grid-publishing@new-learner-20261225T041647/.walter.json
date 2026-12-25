@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-25T04:16:47.417534+00:00",
+ "description": "Use when publishing an approved Instagram grid, photos or vertical reels through Meta Business Suite, cross-posting to Facebook, recovering failed uploads or verifying publication order and covers.",
+ "domain": "web",
+ "kind": "new",
+ "reason": "The session established a repeatable Meta Business Suite publishing workflow beyond the existing one-shot browsing and media-generation skills. Nine posts were published to Instagram and Facebook and the public Instagram grid was checked in order. Concrete failure modes included a 15 MB MP4 triggering HTTP 413, the ordinary composer rejecting vertical video, a black default reel thumbnail, asynchronous processing threatening grid order, a tooltip mistaken for a duplicate, and a repeated website address blocking the final submission. The session also established working browser sessions, project paths, reverse-order sequencing and destination-specific verification. [session claude_code/vm/38bc472b-2715-4d3e-83e6-8df719f97252]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/38bc472b-2715-4d3e-83e6-8df719f97252",
+ "target": "meta-business-suite-grid-publishing"
+}
