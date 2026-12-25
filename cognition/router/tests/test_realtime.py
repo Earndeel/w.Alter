@@ -247,6 +247,14 @@ def quiet(seconds):
     return b"\x00\x00" * int(16000 * seconds)
 
 
+async def until(cond, timeout=5.0):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not cond():
+        assert loop.time() < end, "condition not reached in time"
+        await asyncio.sleep(0.01)
+
+
 def web_session(monkeypatch, inbound, calls):
     def fake(audio, mime="", duration_ms=0):
         calls.append(None if audio is None else round(duration_ms / 1000, 1))
@@ -264,8 +272,16 @@ def test_web_dictation_cuts_at_pauses_and_ends_with_one_final(monkeypatch):
     calls = []
     pcm = tone(1.0) + quiet(1.0) + tone(0.8)
     frames = [("bytes", pcm[i:i + 3200]) for i in range(0, len(pcm), 3200)]
-    s, client, logs = web_session(monkeypatch, [*frames, ("text", json.dumps({"type": "audio.end"}))], calls)
-    run(s, client, wait=0.5)
+    s, client, logs = web_session(monkeypatch, frames, calls)
+
+    async def speak_then_end():
+        # 2026-12-25 (flaky under load): the first phrase is cut at the pause and comes back as a final BEFORE the
+        # speaker stops (audio.end) — sent at once, its final could land after audio.end and be merged into the
+        # last one, as designed. Then wait for turn.done instead of a fixed delay (transcriptions run in threads).
+        await until(lambda: any(e["type"] == "transcript.in" and not e.get("interim") for e in client.events))
+        await client.inbound.put(("text", json.dumps({"type": "audio.end"})))
+        await until(lambda: {"type": "turn.done"} in client.events)
+    run(s, client, after=speak_then_end, wait=0)
     assert calls[0] is None                                   # warm-up of the logged-in tab
     assert client.events[0]["provider"] == rt.WEB_PROVIDER
     finals = [e["text"] for e in client.events if e["type"] == "transcript.in" and not e.get("interim")]
