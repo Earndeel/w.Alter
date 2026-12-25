@@ -1,10 +1,7 @@
 {
- "created_at": "2026-12-25T04:17:35.591281+00:00",
- "description": "Use when debugging, building, deploying or verifying Sagora's web frontend, iPhone standalone installation, TV player or automatic playback source selection on Monsieur's VM.",
- "domain": "web",
- "kind": "new",
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
  "reason": "The session established a repeatable Sagora-specific production workflow absent from the listed image/video generation skills: tracing an iPhone manifest scope/redirect mismatch, preserving bind-mounted files, distinguishing backend ranking from browser audio selection, testing simulated TV interaction, and publishing dated static builds to the live directory. Evidence includes the actual production paths and deployment command, a regression failing on the previous frontend and passing on the candidate, nine-title checks, and simulated TV menu latency improving from about 280 ms to 60 ms. Physical iPhone and TV verification remained outstanding. [session claude_code/vm/0abf3937-0ec4-46e2-b678-c666bf471e2c]",
- "runtime": "learner",
- "session_id": "claude_code/vm/0abf3937-0ec4-46e2-b678-c666bf471e2c",
- "target": "sagora-webapp-operations"
+ "store_sha": "054933acbe017b6ac68169b3610bdfde3a1df677216d41f728b404d2de16b19a"
 }
