@@ -54,7 +54,17 @@ def source_claude_pro():
     conf = settings()
     if not conf.get("enabled"):
         return {"models": [], "catalogue_models": [], "enabled": False}, now(), "Anthropic subscription (disabled)"
-    data = account_json("/v1/models")
+    data, errors = None, []
+    for account in (conf.get("accounts") or {None: None}):
+        # The catalogue is the same for every Claude account: one whose login lapsed (refresh refused, owner login
+        # needed — 26/12) must not stall the source while another account still answers.
+        try:
+            data = account_json("/v1/models", account)
+            break
+        except ValueError as exc:
+            errors.append(str(exc))
+    if data is None:
+        raise ValueError(errors[0] if len(set(errors)) == 1 else "; ".join(errors))
     if data.get("has_more"):
         raise ValueError("claude_catalogue_pagination_requires_update")
     ids = [row["id"] for row in data.get("data", [])]

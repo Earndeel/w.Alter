@@ -79,6 +79,24 @@ def test_only_verified_catalogue_models_become_subscription_offers(monkeypatch):
     assert execution._runnable(rows[0]) == (None, "claude-allowed", "claude-pro")
 
 
+def test_catalogue_falls_back_to_the_next_account_when_one_login_lapsed(monkeypatch):
+    monkeypatch.setattr(claude_pro, "settings", lambda: {"enabled": True, "verified_models": ["claude-allowed"],
+                                                         "accounts": {"pro-1": "g1", "pro-2": "g2"}})
+    asked = []
+    def account_json(endpoint, account=None):
+        asked.append(account)
+        if account == "pro-1":
+            raise ValueError("claude_subscription_unavailable")
+        return {"data": [{"id": "claude-allowed"}], "has_more": False}
+    monkeypatch.setattr(claude_pro, "account_json", account_json)
+    doc, _, _ = claude_pro.source_claude_pro()
+    assert asked == ["pro-1", "pro-2"] and doc["models"] == ["claude-allowed"]
+    monkeypatch.setattr(claude_pro, "account_json", lambda endpoint, account=None: (_ for _ in ()).throw(
+        ValueError("claude_subscription_unavailable")))
+    with pytest.raises(ValueError, match="^claude_subscription_unavailable$"):
+        claude_pro.source_claude_pro()
+
+
 def test_usage_comes_from_real_vendor_windows_not_transcript_estimates(monkeypatch):
     monkeypatch.setattr(claude_pro, "account_json", lambda endpoint, account=None: {
         "five_hour": {"utilization": 12, "resets_at": None},
