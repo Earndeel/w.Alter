@@ -1,0 +1,11 @@
+{
+ "base_sha": "40c4050f0220735d7a79c1e7c60d2d36d93f0486f192ffd4c6684f8d9c0976bd",
+ "changed": "SKILL.md",
+ "created_at": "2026-12-26T04:12:57.804806+00:00",
+ "domain": "models",
+ "kind": "patch",
+ "reason": "The session exposed several reproducible Router benchmarking pitfalls: external scripts failed with ModuleNotFoundError until run in the Router environment with the repository on sys.path; parallel calls produced 24 RateLimitError and 24 APIError attempts; checkpointing successful model/question pairs allowed a targeted retry of 14 outstanding DeepSeek calls. Partial perfect scores concealed materially different completion rates. Monsieur also explicitly rejected spending calls on an out-of-scope model family. These operational details extend the existing Router skill rather than warranting a separate benchmark skill. [session claude_code/vm/ae16de28-722d-4a74-892b-4ac73bb59d36]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/ae16de28-722d-4a74-892b-4ac73bb59d36",
+ "target": "walter-model-router"
+}
