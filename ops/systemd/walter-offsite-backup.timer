@@ -1,0 +1,10 @@
+[Unit]
+Description=W.Alter: daily encrypted offsite backup
+
+[Timer]
+OnCalendar=*-*-* 04:40:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

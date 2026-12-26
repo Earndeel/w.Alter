@@ -1,0 +1,12 @@
+[Unit]
+Description=W.Alter: monthly restore test of the deduplicated offsite backup (restic)
+After=network-online.target
+
+[Service]
+TimeoutStartSec=3h
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/walter/ops/backup/scripts/walter-restic-restore-test

@@ -1,0 +1,14 @@
+{
+ "content_since": "2026-08-20T13:06:52Z",
+ "hermes": {
+  "path": "/root/.hermes/skills/.archive/kie-video-generation-operations",
+  "sha": "017ddadcc447f65cb81aaffe4db10964cc1489311fa4eb3dac6da5d749eb2f12",
+  "state": "archived"
+ },
+ "imported_at": "2026-10-09T17:16:22+00:00",
+ "origin": "hermes-archive-restored",
+ "owner": "walter",
+ "restore_reason": "read by an agent",
+ "restored_at": "2026-12-20T08:59:33+00:00",
+ "store_sha": "017ddadcc447f65cb81aaffe4db10964cc1489311fa4eb3dac6da5d749eb2f12"
+}

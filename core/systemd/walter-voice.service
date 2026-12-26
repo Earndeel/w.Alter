@@ -1,0 +1,21 @@
+[Unit]
+Description=W.Alter voice door (core/interfaces/voice): private Telegram calls on Walter's own user account
+Documentation=file:///walter/core/interfaces/voice/README.md
+After=network-online.target walter-engine.service walter-llm.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root
+# api_hash + session from walter-secrets (grant telegram-walter-user, reader voice), loopback tokens from the
+# instance: no secret in this file. Feature flag: [voice] enabled in @instance/config/core/voice.toml.
+ExecStart=/usr/local/bin/walter-voice serve
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+MemoryHigh=500M
+MemoryMax=900M
+
+[Install]
+WantedBy=multi-user.target

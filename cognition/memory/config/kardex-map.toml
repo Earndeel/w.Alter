@@ -1,0 +1,379 @@
+# La carte du Kardex (lot 2, 23/12/2026) : les domaines d'une fiche, leurs tiroirs et ce qu'on range dans chacun.
+# Elle complète le registre des dimensions (views.dimension) : `parent` est toujours une dimension de base.
+# cases = ce que le tiroir peut contenir ; vitesse = J (ne change jamais), L (lentement), V (vite) ;
+# mots = ce qui y mène, dans une question comme dans un fait (sans accents, « * » = la suite du mot) ;
+# sensible = jamais ouvert pour une personne seulement probable.
+
+[[domaine]]
+cle = "identite"
+nom = "Identité"
+role = "Qui est cette personne, sans interprétation."
+parent = "identité"
+tiroirs = [
+  { cle = "noms", nom = "Noms", vitesse = "J", cases = ["prénom", "nom", "nom de naissance", "autres prénoms", "nom dans sa langue", "comment elle veut être appelée"], mots = "prenom*, nom de famille, nom de jeune fille, nom complet, s appelle*, full name" },
+  { cle = "surnoms_et_pseudos", nom = "Surnoms et pseudos", vitesse = "L", cases = ["surnom", "qui l'utilise", "origine", "affectueux ou neutre"], mots = "surnom*, pseudo*, surnomm*, nickname" },
+  { cle = "naissance", nom = "Naissance", vitesse = "J", cases = ["date", "heure", "lieu", "âge calculé"], mots = "anniversaire*, naissance, ne le, nee le, ne en, nee en, date de naissance, quel age, age de, ans, birthday, born, how old" },
+  { cle = "deces", nom = "Décès", vitesse = "J", cases = ["date", "lieu", "cause dite", "hommage"], mots = "deces, decede*, mort, morte, est mort*, obseques, enterrement, died, passed away" },
+  { cle = "origines", nom = "Origines", vitesse = "J", cases = ["pays et régions", "branche familiale", "culture vécue ou lointaine", "importance pour elle"], mots = "vient d ou, d ou il vient, d ou elle vient, d ou vient, il vient d, elle vient d, where from, origine*, originaire*, racines, ancetre*, descend*, roots" },
+  { cle = "nationalites_et_statut", nom = "Nationalités et statut", vitesse = "L", cases = ["nationalité", "pays de résidence légale", "visa ou titre", "échéance"], mots = "nationalite*, passeport*, visa*, titre de sejour, statut legal, citizenship, passport" },
+  { cle = "langues", nom = "Langues", vitesse = "L", cases = ["langue", "niveau", "avec qui elle la parle", "langue entre vous", "langue de ses émotions"], mots = "langue*, parle anglais, parle francais, parle thai, bilingue*, parle couramment, accent anglais, language*, speaks" },
+  { cle = "genre", nom = "Genre", vitesse = "L", cases = ["genre dit", "pronoms souhaités"], mots = "pronom*, genre, pronoun*" },
+  { cle = "coordonnees", nom = "Coordonnées", vitesse = "L", cases = ["téléphone", "e-mail", "adresse", "laquelle est active", "laquelle elle préfère"], mots = "telephone, numero, adresse, e mail, email, mail, coordonnees, joindre, phone, address" },
+  { cle = "comptes_en_ligne", nom = "Comptes en ligne", vitesse = "L", cases = ["réseau", "identifiant", "usage", "public ou privé", "compte secondaire"], mots = "instagram, insta, facebook, tiktok, linkedin, snapchat, compte twitter, compte x, reseaux sociaux" },
+  { cle = "presence_publique", nom = "Présence publique", vitesse = "L", cases = ["métier affiché", "image donnée", "notoriété", "écart avec la vie réelle"], mots = "abonnes, notoriete, celebre, influenceu*, image publique, followers" },
+  { cle = "dates_qui_comptent", nom = "Dates qui comptent", vitesse = "L", cases = ["date", "événement", "importance", "comment elle aime la marquer"], mots = "fete des, date importante, dates importantes, anniversaire de mariage, date cle" },
+]
+
+[[domaine]]
+cle = "apparence_et_presence"
+nom = "Apparence et présence"
+role = "Ce qu'on voit et entend d'elle."
+parent = "caractéristiques physiques"
+tiroirs = [
+  { cle = "visage_et_traits", nom = "Visage et traits", vitesse = "L", cases = ["traits marquants", "yeux", "cheveux", "lunettes", "photo de référence"], mots = "visage, yeux, cheveux, lunettes, barbe, blond*, brun*, roux, rousse, physiquement, look like, looks like" },
+  { cle = "silhouette", nom = "Silhouette", vitesse = "L", cases = ["taille", "carrure", "posture", "évolution"], mots = "taille, mesure, carrure, silhouette, poids, mince, grand de taille, corpulence, height" },
+  { cle = "signes_particuliers", nom = "Signes particuliers", vitesse = "L", cases = ["tatouages", "piercings", "cicatrices", "histoire de chacun"], mots = "tatouage*, tatoue*, piercing*, cicatrice*, tattoo*" },
+  { cle = "style_vestimentaire", nom = "Style vestimentaire", vitesse = "L", parent = "apparence et style", cases = ["styles", "couleurs", "marques", "selon l'occasion", "ce qu'elle ne porte jamais"], mots = "s habille, habill*, vetement*, vestimentaire, style, tenue*, porte des, clothes, wear, dress*" },
+  { cle = "tailles", nom = "Tailles", vitesse = "L", parent = "apparence et style", cases = ["vêtements", "chaussures", "bague", "poignet", "date de la mesure"], mots = "pointure, taille de bague, taille de vetement, tour de doigt, taille s, taille m, taille l, ring size, shoe size" },
+  { cle = "bijoux_et_accessoires", nom = "Bijoux et accessoires", vitesse = "L", parent = "apparence et style", cases = ["métaux", "pierres", "pièces fétiches", "ce qu'elle porte tous les jours"], mots = "bijou*, bague*, collier*, bracelet*, boucles d oreilles, montre*, sac a main, sacs, accessoire*, jewel*" },
+  { cle = "soin_et_parfum", nom = "Soin et parfum", vitesse = "L", parent = "apparence et style", cases = ["parfum", "maquillage", "coiffure", "routines"], mots = "parfum*, maquillage, maquille*, coiffeu*, coiffure, skincare, cosmetique*, perfume" },
+  { cle = "voix_et_maniere_de_parler", nom = "Voix et manière de parler", vitesse = "L", cases = ["timbre", "débit", "accent", "tics de langage", "rire"], mots = "voix, accent, timbre, tic de langage, voice" },
+  { cle = "gestes_et_attitudes", nom = "Gestes et attitudes", vitesse = "L", cases = ["gestes habituels", "aisance", "contact physique", "regard"], mots = "gestes, tactile, regard, attitude physique" },
+  { cle = "rapport_a_son_image", nom = "Rapport à son image", vitesse = "L", parent = "apparence et style", cases = ["satisfaction", "complexes dits", "photos acceptées ou non"], mots = "complexe sur, complexes, n aime pas son corps, se trouve moche, se trouve belle, photos d elle, body image" },
+]
+
+[[domaine]]
+cle = "histoire_de_vie"
+nom = "Histoire de vie"
+role = "Ce qui l'a construite."
+parent = "biographie et parcours"
+tiroirs = [
+  { cle = "enfance", nom = "Enfance", vitesse = "J", cases = ["lieux", "ambiance", "bons souvenirs", "manques", "figure marquante"], mots = "enfance, petit garcon, petite fille, a grandi, enfant il, enfant elle, childhood, grew up" },
+  { cle = "lieux_vecus", nom = "Lieux vécus", vitesse = "L", parent = "géographie et mobilité", cases = ["lieu", "période", "raison", "attachement", "envie d'y revenir"], mots = "a vecu, a habite, vivait a, habitait, a demenage, installe pendant, used to live" },
+  { cle = "parcours_scolaire", nom = "Parcours scolaire", vitesse = "L", parent = "formation", cases = ["établissements", "diplômes", "années", "vécu", "abandon ou réorientation"], mots = "ecole, lycee, universite, fac, diplome*, bac, master, licence, etudes, etudia*, prepa, bts, college, school, studied, degree" },
+  { cle = "tournants", nom = "Tournants", vitesse = "L", cases = ["événement", "date", "avant et après", "ce qu'elle en a tiré"], mots = "tournant, a change sa vie, tout quitte, reconversion, a tout change, turning point" },
+  { cle = "reussites", nom = "Réussites", vitesse = "L", cases = ["réussite", "date", "fierté", "reconnaissance reçue"], mots = "reussite*, a reussi, a gagne, a remporte, prix, victoire, accomplissement, achievement*" },
+  { cle = "epreuves", nom = "Épreuves", vitesse = "L", cases = ["épreuve", "période", "effets", "soutien reçu", "surmontée ou non"], mots = "epreuve*, a surmonte, periode difficile, accident, harcelement, depression passee, hard times, hardship" },
+  { cle = "deuils_et_pertes", nom = "Deuils et pertes", vitesse = "L", cases = ["personne ou chose", "date", "ce qui ravive", "façon d'en parler"], mots = "deuil, a perdu son, a perdu sa, perte de, mort de, grief" },
+  { cle = "souvenirs_marquants", nom = "Souvenirs marquants", vitesse = "L", cases = ["souvenir", "personnes présentes", "émotion", "combien de fois raconté"], mots = "souvenir*, se souvient, memor*" },
+  { cle = "regrets", nom = "Regrets", vitesse = "L", cases = ["regret", "cause", "réparable ou non", "paix faite"], mots = "regret*, regrette*" },
+  { cle = "histoires_qu_elle_raconte", nom = "Histoires qu'elle raconte", vitesse = "L", cases = ["histoire", "ce qu'elle dit d'elle", "versions différentes"], mots = "raconte souvent, anecdote*, histoire qu" },
+]
+
+[[domaine]]
+cle = "famille_et_entourage"
+nom = "Famille et entourage"
+role = "Les personnes autour d'elle, chacune reliée à sa propre fiche."
+parent = "famille"
+tiroirs = [
+  { cle = "parents", nom = "Parents", vitesse = "L", cases = ["identité", "métier", "état du lien", "fréquence", "sujet sensible"], mots = "pere, mere, papa, maman, parents, beau pere, belle mere, father, mother, dad, mom, parents" },
+  { cle = "freres_et_soeurs", nom = "Frères et sœurs", vitesse = "L", cases = ["identité", "âge", "rang", "complicité", "rivalité"], mots = "frere*, soeur*, demi frere, demi soeur, frangin*, brother*, sister*, siblings" },
+  { cle = "enfants", nom = "Enfants", vitesse = "L", cases = ["identité", "âge", "garde", "place dans sa vie", "désir d'enfant"], mots = "enfants, fils, fille de, bebe, enceinte, grossesse, desir d enfant, kids, children, son" },
+  { cle = "famille_elargie", nom = "Famille élargie", vitesse = "L", cases = ["personne", "lien", "proximité", "rôle"], mots = "cousin*, oncle*, tante*, grand mere, grand pere, grands parents, neveu*, niece*, belle famille, aunt, uncle" },
+  { cle = "ambiance_familiale", nom = "Ambiance familiale", vitesse = "L", cases = ["climat", "règles implicites", "traditions", "tensions", "attentes de la famille"], mots = "famille est, ambiance familiale, repas de famille, tensions familiales, se dispute avec sa famille, family" },
+  { cle = "couple_actuel", nom = "Couple actuel", vitesse = "V", cases = ["statut", "partenaire", "depuis quand", "état", "projets communs"], mots = "seeing someone, dating, frequente quelqu un, voit quelqu un, en couple, copain, copine, petit ami, petite amie, conjoint*, mari, femme, epouse, epoux, fiance*, marie*, celibataire*, compagnon, compagne, girlfriend, boyfriend, single, married, partner" },
+  { cle = "histoire_amoureuse", nom = "Histoire amoureuse", vitesse = "L", sensible = true, cases = ["relation", "durée", "fin", "ce qu'elle en garde", "ce qui se répète"], mots = "ex, ex copain, ex copine, rupture, ancien copain, ancienne copine, relations passees, divorce*, histoire amoureuse, exes" },
+  { cle = "amis_proches", nom = "Amis proches", vitesse = "L", parent = "entourage", cases = ["personne", "ancienneté", "rôle", "confiance", "fréquence"], mots = "meilleur ami, meilleure amie, amis proches, ses amis, ses amies, pote, potes, best friend*, close friends" },
+  { cle = "groupes", nom = "Groupes", vitesse = "L", parent = "entourage", cases = ["groupe", "place", "activités", "rythme"], mots = "groupe d amis, bande, cercle, association*, communaute, equipe de, friend group" },
+  { cle = "personnes_influentes", nom = "Personnes influentes", vitesse = "L", parent = "entourage", cases = ["personne", "domaine", "sens de l'influence", "force"], mots = "influence, mentor, admire, ecoute l avis" },
+  { cle = "relations_difficiles", nom = "Relations difficiles", vitesse = "V", parent = "entourage", cases = ["personne", "cause", "depuis quand", "état", "sujet à éviter"], mots = "fache*, brouille*, en froid, ennemi*, ne supporte pas, conflit avec, dispute avec, fell out" },
+  { cle = "animaux", nom = "Animaux", vitesse = "L", parent = "entourage", cases = ["nom", "espèce", "âge", "attachement", "santé"], mots = "chien*, chat, chats, chatte, animal, animaux, chiot*, chaton*, cheval, pet, dog, cat" },
+  { cle = "place_dans_son_entourage", nom = "Place dans son entourage", vitesse = "L", parent = "entourage", cases = ["celle qui aide, décide, fait rire…", "selon le groupe", "pèse ou plaît"], mots = "dans le groupe, le leader, la leader, tout le monde l ecoute, fait rire tout le monde" },
+]
+
+[[domaine]]
+cle = "lien_avec_vous"
+nom = "Lien avec vous"
+role = "La relation, vue des deux côtés."
+parent = "entourage"
+tiroirs = [
+  { cle = "nature_du_lien", nom = "Nature du lien", vitesse = "L", cases = ["type", "statut dit ou supposé", "vu par elle", "vu par vous", "ambiguïté"], mots = "qui est, c est qui, ami de monsieur, amie de monsieur, client*, associe*, relation avec monsieur, lien avec monsieur, lien familial, collaborat*, prestataire*, fournisseur*, nature du lien, who is" },
+  { cle = "rencontre", nom = "Rencontre", vitesse = "J", cases = ["date", "lieu", "par qui", "première impression", "circonstances"], mots = "rencontre*, connu* ou, fait connaissance, comment on s est connus, se sont rencontres, premiere fois, how did we meet, met" },
+  { cle = "histoire_commune", nom = "Histoire commune", vitesse = "L", cases = ["étapes", "périodes proches", "éloignements", "raisons"], mots = "notre histoire, se connaissent depuis, amis depuis, histoire de la relation, depuis qu on se connait, a l epoque, historique, our history" },
+  { cle = "proximite", nom = "Proximité", vitesse = "V", cases = ["niveau", "tendance", "intimité des sujets", "fréquence réelle"], mots = "proche*, proximite, relation avec, on en est, s eloigne*, se rapproche*, distance, entre nous, intime*, complicite, complice*, close to, relationship with" },
+  { cle = "confiance", nom = "Confiance", vitesse = "L", cases = ["niveau", "domaines", "confidences faites", "confiance abîmée"], mots = "confiance, confie*, confidence*, se livre, trust*" },
+  { cle = "equilibre", nom = "Équilibre", vitesse = "V", cases = ["qui écrit d'abord", "qui aide", "qui propose", "écart entre vous"], mots = "initie*, qui ecrit en premier, prend l initiative, a sens unique, equilibre, reciproc*, toujours moi qui" },
+  { cle = "ce_qu_elle_attend_de_vous", nom = "Ce qu'elle attend de vous", vitesse = "L", cases = ["attente", "dite ou devinée", "satisfaite ou non", "importance"], mots = "attend de monsieur, attend de moi, attend de lui, compte sur monsieur, demande a monsieur, attentes, veut de moi, expects from me, demande de l aide" },
+  { cle = "ce_que_vous_attendez_d_elle", nom = "Ce que vous attendez d'elle", vitesse = "L", cases = ["attente", "dite ou non", "réaliste", "réponse reçue"], mots = "monsieur attend, j attends d, attend d elle, monsieur aimerait que" },
+  { cle = "votre_place_dans_sa_vie", nom = "Votre place dans sa vie", vitesse = "L", cases = ["rôle", "importance", "exclusivité", "évolution"], mots = "considere monsieur, je represente pour, ma place, place de monsieur, tient a moi, compte pour elle, compte pour lui" },
+  { cle = "moments_partages", nom = "Moments partagés", vitesse = "V", cases = ["date", "lieu", "activité", "ambiance", "photos", "envie de recommencer"], mots = "ensemble, sortis ensemble, soiree avec monsieur, vacances ensemble, on a fait, week end ensemble, ont passe, voyage commun, spent together, derniere fois qu on s est vu*" },
+  { cle = "references_a_vous_deux", nom = "Références à vous deux", vitesse = "L", cases = ["blague", "origine", "usage", "encore vivante"], mots = "private joke, blague entre, reference commune, delire entre" },
+  { cle = "tensions_entre_vous", nom = "Tensions entre vous", vitesse = "V", cases = ["sujet", "date", "torts ressentis", "résolu ou non", "reste sensible"], mots = "froid* avec moi, froid* avec monsieur, distant* avec moi, tension*, engueul*, m en veut, fache avec moi, fachee avec moi, dispute entre nous, reproche*, en veut a monsieur, froid entre, agace par monsieur, mad at me" },
+  { cle = "reparations", nom = "Réparations", vitesse = "L", cases = ["qui revient vers l'autre", "comment", "délai", "ce qui marche"], mots = "reconcili*, se sont excuses, revient vers, faire la paix, make up with" },
+  { cle = "services_et_dettes", nom = "Services et dettes", vitesse = "V", cases = ["objet", "sens", "date", "montant", "rendu ou non"], mots = "doit de l argent, me doit, dette*, a prete, pret de, rembours*, rendu service, rend service, entraide, aide monsieur, a aide, owes, lent" },
+  { cle = "cadeaux_echanges", nom = "Cadeaux échangés", vitesse = "L", cases = ["cadeau", "occasion", "réaction", "utilisé ou non"], mots = "a offert, offert par, deja offert, cadeau recu, cadeau offert, cadeaux echanges" },
+  { cle = "limites_entre_vous", nom = "Limites entre vous", vitesse = "L", cases = ["limite", "dite ou observée", "contexte", "déjà franchie"], mots = "limite*, ne veut pas que monsieur, refuse que, boundary, boundaries" },
+  { cle = "avenir_envisage", nom = "Avenir envisagé", vitesse = "V", cases = ["projet commun", "niveau d'envie de chacun", "horizon", "frein"], mots = "avenir ensemble, projet commun, projets communs, projets partages, vivre ensemble, associer, notre futur, our future" },
+]
+
+[[domaine]]
+cle = "vie_affective_et_intime"
+nom = "Vie affective et intime"
+role = "Seulement ce qui est dit ou clairement montré."
+parent = "vie émotionnelle"
+tiroirs = [
+  { cle = "attentes_amoureuses", nom = "Attentes amoureuses", vitesse = "L", sensible = true, cases = ["type de relation", "engagement", "rythme", "non négociable"], mots = "cherche une relation, relation serieuse, veut du serieux, rien de serieux, engagement amoureux, attente amoureuse" },
+  { cle = "style_d_attachement", nom = "Style d'attachement", vitesse = "L", sensible = true, cases = ["besoin de proximité", "besoin d'espace", "réaction à la distance", "réassurance"], mots = "attachement, dependance affective, besoin d espace, besoin d etre rassure*, jalousie affective" },
+  { cle = "marques_d_affection", nom = "Marques d'affection", vitesse = "L", sensible = true, cases = ["mots", "gestes", "temps", "cadeaux", "services", "données et reçues"], mots = "affection*, tendre*, tendresse, calin*, mots doux, je t aime, tu me manques" },
+  { cle = "seduction", nom = "Séduction", vitesse = "L", sensible = true, cases = ["ce qui l'attire", "ce qui la refroidit", "façon de montrer son intérêt", "rythme"], mots = "seduction, seduire, drague*, flirt*, plaire a, sexy, attire par" },
+  { cle = "attirance_entre_vous", nom = "Attirance entre vous", vitesse = "V", sensible = true, cases = ["signes", "réciprocité", "clarté", "évolution"], mots = "attirance, attire*, plait a monsieur, crush, attraction, je lui plais, me plait" },
+  { cle = "limites_et_consentement", nom = "Limites et consentement", vitesse = "L", sensible = true, cases = ["limite", "dite quand", "contexte", "à respecter toujours"], mots = "consentement, pas a l aise avec, ne veut pas aller plus loin, limite intime" },
+  { cle = "jalousie_et_exclusivite", nom = "Jalousie et exclusivité", vitesse = "L", sensible = true, cases = ["sensibilité", "déclencheurs", "attentes", "accord passé"], mots = "jalou*, exclusif, exclusive, exclusivite, infidel*, tromper, polyamour, couple libre" },
+  { cle = "rapport_a_la_vie_intime", nom = "Rapport à la vie intime", vitesse = "L", sensible = true, cases = ["ce qu'elle en dit", "aisance", "sujets fermés"], mots = "sexualite, sexuel*, intimite, vie intime, nudes, sexe" },
+]
+
+[[domaine]]
+cle = "personnalite"
+nom = "Personnalité"
+role = "Hypothèses, toujours appuyées par plusieurs situations."
+parent = "personnalité et comportements"
+tiroirs = [
+  { cle = "ouverture", nom = "Ouverture", vitesse = "L", cases = ["imagination", "sens artistique", "émotions", "goût de l'essai", "idées", "tolérance"], mots = "imagination, imaginati*, ouvert* d esprit, curieux de tout, aime l aventure, original*, open minded" },
+  { cle = "rigueur", nom = "Rigueur", vitesse = "L", cases = ["sentiment de compétence", "ordre", "sens du devoir", "ambition", "discipline", "prudence"], mots = "rigour*, organise*, disciplin*, serieu*, ambitieu*, perfectionnist*, desordonne*, procrastin*, minutieu*, methodique" },
+  { cle = "sociabilite", nom = "Sociabilité", vitesse = "L", cases = ["chaleur", "goût du groupe", "assurance", "énergie", "goût des sensations", "gaieté"], mots = "sociable*, extravert*, introvert*, timide*, energie, bavard*, sociabilite, reserve*, outgoing, shy" },
+  { cle = "bienveillance", nom = "Bienveillance", vitesse = "L", cases = ["confiance", "franchise", "altruisme", "conciliation", "modestie", "compassion"], mots = "gentil*, bienveillan*, empath*, altruist*, attentionne*, modest*, honnet*, franc, kind" },
+  { cle = "sensibilite_emotionnelle", nom = "Sensibilité émotionnelle", vitesse = "L", cases = ["inquiétude", "irritabilité", "découragement", "gêne", "impulsivité", "vulnérabilité au stress"], mots = "sensible*, anxieu*, impulsi*, irritable*, nerveu*, fragile, emotif, emotive, sensitive" },
+  { cle = "humour", nom = "Humour", vitesse = "L", cases = ["types", "ironie comprise", "autodérision", "sujets interdits", "ce qui la fait rire"], mots = "humour, drole*, blague*, ironi*, autoderision, sarcas*, fait rire, humor, funny, joke*" },
+  { cle = "rapport_au_risque", nom = "Rapport au risque", vitesse = "L", cases = ["argent", "amour", "travail", "physique", "prudence ou audace"], mots = "risque*, prudent*, audac*, temeraire*, casse cou, parie, risk" },
+  { cle = "rapport_au_controle", nom = "Rapport au contrôle", vitesse = "L", cases = ["besoin de prévoir", "délègue ou non", "réaction à l'imprévu"], mots = "controle, delegue*, imprevu*, planifie tout, controlling" },
+  { cle = "independance", nom = "Indépendance", vitesse = "L", cases = ["décide seule", "demande de l'aide", "supporte la solitude", "besoin d'espace"], mots = "independant*, autonom*, solitude, seul, solitaire, independent" },
+  { cle = "estime_de_soi", nom = "Estime de soi", vitesse = "L", cases = ["niveau apparent", "domaines forts", "domaines fragiles", "besoin de validation"], mots = "confiance en soi, confiance en lui, confiance en elle, estime de soi, doute de, se devalorise, self esteem, manque de confiance" },
+  { cle = "rapport_a_l_autorite", nom = "Rapport à l'autorité", vitesse = "L", cases = ["respect", "contestation", "attitude quand elle dirige"], mots = "autorite, hierarchie, conteste, regles, obei*, dirige, authority" },
+  { cle = "generosite", nom = "Générosité", vitesse = "L", cases = ["temps", "argent", "attention", "limites", "attente de retour"], mots = "genereu*, invite toujours, radin*, partage volontiers, generous" },
+  { cle = "fiabilite", nom = "Fiabilité", vitesse = "L", cases = ["tient parole", "ponctualité", "annulations", "domaines"], mots = "fiable*, ponctuel*, annule, en retard, tient parole, promesse non tenue, lapin, reliable, flaky" },
+  { cle = "visage_public_et_prive", nom = "Visage public et privé", vitesse = "L", cases = ["en groupe", "en tête à tête", "au travail", "écart", "raison"], mots = "en public, en prive, different en groupe, facade" },
+  { cle = "contradictions", nom = "Contradictions", vitesse = "L", cases = ["contradiction", "exemples", "explication possible"], mots = "contradict*, paradox*, dit une chose" },
+]
+
+[[domaine]]
+cle = "vie_emotionnelle"
+nom = "Vie émotionnelle"
+role = "Ce qu'elle ressent et comment elle le vit."
+parent = "vie émotionnelle"
+tiroirs = [
+  { cle = "humeur_habituelle", nom = "Humeur habituelle", vitesse = "L", cases = ["tonalité", "stabilité", "moments de la journée", "saisons"], mots = "d humeur, joyeu*, positif, positive, pessimist*, optimist*, humeur generale, usually happy" },
+  { cle = "humeur_du_moment", nom = "Humeur du moment", vitesse = "V", cases = ["humeur dite", "depuis quand", "cause dite", "intensité"], mots = "comment va, ca va, va bien, va mal, moral, se sent, en ce moment il, en ce moment elle, humeur, how is, feeling" },
+  { cle = "sources_de_joie", nom = "Sources de joie", vitesse = "L", cases = ["source", "intensité", "fréquence", "partageable avec vous"], mots = "heureu*, rend heureu*, joie, content de, contente de, ravi*, happy" },
+  { cle = "sources_de_stress", nom = "Sources de stress", vitesse = "V", cases = ["source", "signes", "intensité", "ce qui l'apaise"], mots = "stress*, inquiet*, inquiete*, angoiss*, pression, preoccup*, worried, anxious" },
+  { cle = "colere", nom = "Colère", vitesse = "L", cases = ["déclencheur", "expression", "durée", "façon d'en sortir"], mots = "colere, enerve*, furieu*, rage, agace*, angry" },
+  { cle = "tristesse", nom = "Tristesse", vitesse = "L", cases = ["déclencheur", "expression", "veut parler ou être seule"], mots = "triste*, tristesse, pleure*, deprime*, chagrin, sad" },
+  { cle = "peurs", nom = "Peurs", vitesse = "L", cases = ["peur", "origine", "effet", "ce qui rassure"], mots = "peur*, phobie*, crain*, vertige, effraye*, afraid, scared" },
+  { cle = "blessures", nom = "Blessures", vitesse = "L", cases = ["sujet", "origine", "signes quand on y touche", "précaution"], mots = "blesse*, vexe*, traumatis*, point sensible, touche un point, hurt" },
+  { cle = "facon_de_gerer_ses_emotions", nom = "Façon de gérer ses émotions", vitesse = "L", cases = ["parle", "s'isole", "bouge", "relativise", "efficacité"], mots = "se renferme, s isole, relativise, gere ses emotions, prend sur, copes" },
+  { cle = "expression_des_emotions", nom = "Expression des émotions", vitesse = "L", cases = ["directe ou cachée", "mots", "silences", "signes discrets"], mots = "exprime ses emotions, montre ses emotions, garde pour, cache ses, emotions" },
+  { cle = "soutien_qui_l_aide", nom = "Soutien qui l'aide", vitesse = "L", cases = ["écoute", "conseil", "action", "présence", "ce qui agace"], mots = "soutien, soutenir, reconfort*, consoler, consol*, rassur*, besoin d ecoute, mauvaise nouvelle, support, comfort, console" },
+  { cle = "fierte_et_reconnaissance", nom = "Fierté et reconnaissance", vitesse = "L", cases = ["ce dont elle est fière", "compliment qui touche", "manque de reconnaissance"], mots = "fier, fiere, fierte, reconnaissance, compliment recu, proud" },
+]
+
+[[domaine]]
+cle = "pensee_et_decisions"
+nom = "Pensée et décisions"
+role = "Comment elle réfléchit et choisit."
+parent = "fonctionnement cognitif"
+tiroirs = [
+  { cle = "facon_de_raisonner", nom = "Façon de raisonner", vitesse = "L", cases = ["concrète ou abstraite", "intuitive ou analytique", "détail ou vue d'ensemble"], mots = "raisonn*, logique, analytique, intuiti*, pragmati*, rationnel*, reflechi*, thinks" },
+  { cle = "prise_de_decision", nom = "Prise de décision", vitesse = "L", cases = ["vitesse", "critères", "avis demandés", "revient en arrière"], mots = "decide*, decision*, hesit*, indecis*, tranche, choix, deci*" },
+  { cle = "curiosite", nom = "Curiosité", vitesse = "L", cases = ["domaines", "profondeur", "pose des questions", "façon de chercher"], mots = "curieu*, curiosite, s interesse, pose des questions, curious" },
+  { cle = "apprentissage", nom = "Apprentissage", vitesse = "L", cases = ["en faisant", "en lisant", "en regardant", "rythme", "aide utile"], mots = "apprend*, apprentissage, autodidacte, learns" },
+  { cle = "attention", nom = "Attention", vitesse = "L", cases = ["concentration", "distractions", "oublis", "supports utiles"], mots = "concentr*, distrait*, oublie, tdah, attention, adhd" },
+  { cle = "creativite", nom = "Créativité", vitesse = "L", cases = ["domaines", "productions", "moments", "blocages"], mots = "creati*, artiste, invente, compose, dessine, peint, creative" },
+  { cle = "rapport_au_changement", nom = "Rapport au changement", vitesse = "L", cases = ["réaction", "délai d'adaptation", "ce qui facilite"], mots = "changement, s adapte, adaptation, habitudes bousculees" },
+  { cle = "rapport_au_temps", nom = "Rapport au temps", vitesse = "L", cases = ["vit au présent ou prévoit", "retards", "patience", "urgences"], mots = "patien*, impatien*, urgence, vit au jour le jour, derniere minute, patience" },
+  { cle = "ouverture_au_desaccord", nom = "Ouverture au désaccord", vitesse = "L", cases = ["change d'avis", "arguments efficaces", "sujets fermés"], mots = "change d avis, tetu*, borne*, desaccord, debat*, convaincre, stubborn, convince" },
+  { cle = "angles_morts", nom = "Angles morts", vitesse = "L", cases = ["croyance ou réflexe", "exemples", "effet", "façon délicate d'en parler"], mots = "angle mort, ne se rend pas compte, deni, naif, naive" },
+]
+
+[[domaine]]
+cle = "valeurs_et_convictions"
+nom = "Valeurs et convictions"
+role = "Ce qui compte pour elle."
+parent = "valeurs et convictions"
+tiroirs = [
+  { cle = "valeurs_fortes", nom = "Valeurs fortes", vitesse = "L", cases = ["valeur", "rang", "exemple vécu", "valeur opposée"], mots = "valeur*, compte le plus, loyaute, respect, liberte, integrite, values" },
+  { cle = "principes_moraux", nom = "Principes moraux", vitesse = "L", cases = ["principe", "limite", "exception", "réaction si franchi"], mots = "principe*, moral*, ethique, triche*, ment, principles" },
+  { cle = "spiritualite", nom = "Spiritualité", vitesse = "L", sensible = true, cases = ["croyance dite", "pratique", "fêtes", "interdits", "importance"], mots = "croit en, croit a, dieu, foi, religi*, croyan*, dieu, musulman*, chretien*, catholique*, juif*, juive*, bouddh*, priere*, ramadan, spirituel*, spiritualite, astrolog*, religion, believes" },
+  { cle = "opinions_politiques", nom = "Opinions politiques", vitesse = "L", sensible = true, cases = ["opinion dite", "sujets", "force", "envie d'en parler"], mots = "politique*, vote*, gauche, droite, macron, election*, politics" },
+  { cle = "causes", nom = "Causes", vitesse = "L", cases = ["cause", "engagement", "actions", "dons"], mots = "cause animale, ecolog*, feminis*, benevol*, militant*, dons, vegan*, activis*, charity" },
+  { cle = "vision_du_couple", nom = "Vision du couple", vitesse = "L", cases = ["modèle", "fidélité", "mariage", "vie commune"], mots = "vision du couple, mariage, fidelite, vie a deux, se marier, marriage" },
+  { cle = "vision_de_la_famille", nom = "Vision de la famille", vitesse = "L", cases = ["place", "devoirs", "enfants", "éducation"], mots = "vision de la famille, education des enfants, fonder une famille" },
+  { cle = "vision_du_travail", nom = "Vision du travail", vitesse = "L", cases = ["sens", "place", "équilibre", "réussite"], mots = "vision du travail, equilibre vie pro, travailler moins, le travail c est" },
+  { cle = "vision_de_l_amitie", nom = "Vision de l'amitié", vitesse = "L", cases = ["attentes", "fréquence", "loyauté", "trahison"], mots = "amitie, vision de l amitie, vrais amis, friendship" },
+  { cle = "tabous", nom = "Tabous", vitesse = "L", cases = ["sujet", "raison", "force", "à éviter avec qui"], mots = "tabou*, sujet interdit, ne parle jamais de, taboo" },
+]
+
+[[domaine]]
+cle = "aspirations"
+nom = "Aspirations"
+role = "Où elle veut aller."
+parent = "aspirations et motivations"
+tiroirs = [
+  { cle = "reves", nom = "Rêves", vitesse = "L", cases = ["rêve", "depuis quand", "réaliste ou non", "premier pas"], mots = "reve*, reverait, dream*" },
+  { cle = "objectifs_proches", nom = "Objectifs proches", vitesse = "V", cases = ["objectif", "échéance", "avancement", "aide utile"], mots = "objectif*, but, veut reussir, prepare, goal*, compte faire" },
+  { cle = "objectifs_lointains", nom = "Objectifs lointains", vitesse = "L", cases = ["objectif", "horizon", "raison", "étapes"], mots = "a long terme, dans cinq ans, plus tard il, plus tard elle, projet de vie, long term" },
+  { cle = "motivations", nom = "Motivations", vitesse = "L", cases = ["moteur", "intensité", "domaine", "ce qui la démotive"], mots = "motiv*, moteur, pousse a, envie de reussir, motivation" },
+  { cle = "besoins_actuels", nom = "Besoins actuels", vitesse = "V", cases = ["besoin", "dit ou deviné", "urgence", "qui peut aider"], mots = "aider, l aider, help, a besoin, besoin de, cherche un, cherche une, needs, looking for" },
+  { cle = "obstacles", nom = "Obstacles", vitesse = "V", cases = ["obstacle", "nature", "solutions essayées", "peur liée"], mots = "bloque*, obstacle*, frein*, difficulte*, galere*, coince, struggl*" },
+  { cle = "modeles", nom = "Modèles", vitesse = "L", cases = ["personne ou style de vie", "ce qu'elle admire"], mots = "modele de vie, idole*, admire*, s inspire de, role model" },
+  { cle = "vie_ideale", nom = "Vie idéale", vitesse = "L", cases = ["lieu", "rythme", "travail", "entourage", "confort"], mots = "vie ideale, vie de reve, aimerait vivre, ideal life" },
+]
+
+[[domaine]]
+cle = "travail_et_competences"
+nom = "Travail et compétences"
+role = "Son activité et ses talents."
+parent = "profession"
+tiroirs = [
+  { cle = "metier", nom = "Métier", vitesse = "L", cases = ["intitulé", "secteur", "tâches réelles", "depuis quand"], mots = "metier, travaille comme, travaille dans, travaille en tant, travaille chez, profession, fait dans la vie, fait quoi dans la vie, est developpeu*, est ingenieur*, est infirmier*, est serveu*, est medecin, fondateur, fondatrice, gerant*, entrepreneu*, freelance*, boulot, job, work, works as, for a living, artisan, commercial*" },
+  { cle = "employeur_ou_entreprise", nom = "Employeur ou entreprise", vitesse = "L", cases = ["nom", "rôle", "statut", "lieu", "taille"], mots = "entreprise*, employeur, boite, societe, salarie*, cdi, cdd, embauche*, sa boite, company, employer" },
+  { cle = "parcours_professionnel", nom = "Parcours professionnel", vitesse = "L", cases = ["poste", "période", "raison du départ", "leçon"], mots = "parcours professionnel, ancien poste, a travaille, carriere, cv, experience professionnelle, demission*, licenci*, career" },
+  { cle = "conditions_de_travail", nom = "Conditions de travail", vitesse = "V", cases = ["horaires", "télétravail", "charge", "période chargée"], mots = "horaires de travail, teletravail, deborde*, surcharge*, travaille de nuit, conges, shifts" },
+  { cle = "satisfaction_au_travail", nom = "Satisfaction au travail", vitesse = "V", cases = ["niveau", "ce qui plaît", "ce qui pèse", "envie de partir"], mots = "aime son travail, deteste son travail, marre de son, satisfait de son, quitter son travail, burn out, burnout" },
+  { cle = "collegues_et_reseau", nom = "Collègues et réseau", vitesse = "L", cases = ["personne", "rôle", "entente", "influence"], mots = "collegue*, reseau professionnel, patron*, chef, manager, boss, coworker*" },
+  { cle = "competences", nom = "Compétences", vitesse = "L", parent = "compétences", cases = ["compétence", "niveau", "preuve", "envie de l'utiliser"], mots = "s y connait, connait en, calee en, cale en, se debrouille en, competence*, sait faire, maitrise*, expert*, specialis*, savoir faire, skill*, good at" },
+  { cle = "talents", nom = "Talents", vitesse = "L", parent = "compétences", cases = ["talent", "reconnu ou caché", "usage possible"], mots = "talent*, doue*, don pour, talented" },
+  { cle = "formation_en_cours", nom = "Formation en cours", vitesse = "V", parent = "formation", cases = ["sujet", "organisme", "échéance", "avancement"], mots = "formation, en formation, suit un cours, cours de, permis, concours, examen*, course" },
+  { cle = "projets_personnels", nom = "Projets personnels", vitesse = "V", parent = "projets et engagements", cases = ["projet", "état", "associés", "besoin", "prochaine étape"], mots = "projet*, lance, side project, boutique, site, chaine youtube, marque, project" },
+  { cle = "ambitions_professionnelles", nom = "Ambitions professionnelles", vitesse = "L", cases = ["but", "horizon", "frein", "soutien utile"], mots = "ambition*, veut devenir, creer sa, monter sa, promotion, ambition" },
+]
+
+[[domaine]]
+cle = "gouts"
+nom = "Goûts"
+role = "Ce qu'elle aime, et ce qu'elle n'aime pas."
+parent = "préférences et centres d'intérêt"
+tiroirs = [
+  { cle = "musique", nom = "Musique", vitesse = "L", cases = ["genres", "artistes", "concerts", "morceau fétiche", "selon l'humeur"], mots = "musique*, chante*, chanson*, concert*, artiste prefere, rap, techno, piano, guitare, dj, playlist*, spotify, music, song*" },
+  { cle = "films_et_series", nom = "Films et séries", vitesse = "L", cases = ["genres", "titres", "en cours", "plateforme", "seule ou à deux"], mots = "film*, serie*, cinema, netflix, anime*, manga*, movie*, show" },
+  { cle = "lecture", nom = "Lecture", vitesse = "L", cases = ["genres", "auteurs", "en cours", "rythme"], mots = "livre*, lit, lecture, roman*, auteur*, book*, reads" },
+  { cle = "jeux", nom = "Jeux", vitesse = "L", cases = ["jeux", "support", "niveau", "avec qui"], mots = "jeu video, jeux video, gaming, joue a, playstation, ps5, xbox, steam, league of legends, fortnite, jeux de societe, echecs, poker, game*, minecraft" },
+  { cle = "sports_suivis", nom = "Sports suivis", vitesse = "L", cases = ["sport", "équipe", "intensité", "événements"], mots = "supporter, supporte l, match, psg, ol, om, ligue des champions, formule 1, fan de foot" },
+  { cle = "arts_et_culture", nom = "Arts et culture", vitesse = "L", cases = ["domaines", "artistes", "lieux", "sorties"], mots = "musee*, exposition*, theatre, art, peinture, photographie, danse, museum" },
+  { cle = "cuisine", nom = "Cuisine", vitesse = "L", cases = ["plats aimés", "cuisines du monde", "épices", "plats refusés", "sait cuisiner"], mots = "cuisine*, manger, mange, plat*, sushi*, pizza*, burger*, epice*, viande, dessert*, chocolat, gourmand*, recette*, food, eat, dish*, cook*" },
+  { cle = "boissons", nom = "Boissons", vitesse = "L", cases = ["café ou thé", "alcool", "préférées", "refusées"], mots = "cafe, the vert, vin, biere*, alcool, cocktail*, boit, matcha, champagne, drink*" },
+  { cle = "restaurants_et_lieux", nom = "Restaurants et lieux", vitesse = "L", cases = ["adresse", "ambiance", "occasion", "budget"], mots = "restaurant*, resto*, bar prefere, bars, brunch, diner, dinner, coffee shop" },
+  { cle = "voyages", nom = "Voyages", vitesse = "L", cases = ["pays faits", "pays rêvés", "style", "compagnons", "budget"], mots = "voyage*, voyager, destination*, pays visites, tour du monde, road trip, travel*, trip" },
+  { cle = "sorties", nom = "Sorties", vitesse = "L", cases = ["type", "fréquence", "heure", "taille du groupe"], mots = "sortie*, sortir, soiree*, boite de nuit, club, fete, faire la fete, week end, party, go out, faire ce soir, faire avec, activite*" },
+  { cle = "nature_et_plein_air", nom = "Nature et plein air", vitesse = "L", cases = ["activités", "mer ou montagne", "saison", "niveau"], mots = "randonnee*, montagne, plage, mer, foret, camping, nature, plein air, surf*, plongee, hiking, beach, outdoors" },
+  { cle = "technologie", nom = "Technologie", vitesse = "L", cases = ["appareils", "aisance", "applications", "freins"], mots = "iphone, android, mac, ordinateur*, appli, application*, tech, intelligence artificielle, chatgpt, informatique, tech" },
+  { cle = "maison_et_decoration", nom = "Maison et décoration", vitesse = "L", cases = ["styles", "couleurs", "objets", "envies"], mots = "deco, decoration, meuble*, plantes, interieur" },
+  { cle = "sujets_passionnants", nom = "Sujets passionnants", vitesse = "L", cases = ["sujet", "niveau", "depuis quand", "bonne question à poser"], mots = "passion*, passionne*, fan de, adore, centre d interet, centres d interet, interets communs, aime parler, hobby, hobbies, interests, interested, interesse par" },
+  { cle = "contenus_suivis", nom = "Contenus suivis", vitesse = "L", cases = ["compte ou chaîne", "thème", "fréquence"], mots = "chaine*, podcast*, youtubeur*, suit des, abonne a, streamer*" },
+  { cle = "marques", nom = "Marques", vitesse = "L", cases = ["marque", "domaine", "aimée ou rejetée", "raison"], mots = "marque preferee, marques, nike, adidas, apple, zara, luxe, brand*" },
+  { cle = "cadeaux_qui_plairaient", nom = "Cadeaux qui plairaient", vitesse = "V", cases = ["idée", "indice", "budget", "occasion", "déjà offert"], mots = "cadeau*, offrir, idee cadeau, ferait plaisir, wishlist, gift*, present for, liste de souhaits" },
+  { cle = "ce_qu_elle_n_aime_pas", nom = "Ce qu'elle n'aime pas", vitesse = "L", cases = ["chose", "intensité", "raison", "contexte"], mots = "n aime pas, deteste*, horreur, supporte pas, aversion, n apprecie pas, dislike*, hates" },
+  { cle = "petits_plaisirs", nom = "Petits plaisirs", vitesse = "L", cases = ["plaisir", "moment", "facile à offrir"], mots = "petit plaisir, petits plaisirs, faire plaisir, se faire plaisir, treat" },
+]
+
+[[domaine]]
+cle = "mode_de_vie"
+nom = "Mode de vie"
+role = "Son quotidien."
+parent = "mode de vie et habitudes"
+tiroirs = [
+  { cle = "lieu_de_vie", nom = "Lieu de vie", vitesse = "L", parent = "géographie et mobilité", cases = ["ville", "quartier", "depuis quand", "avec qui", "attachement"], mots = "habite*, vit a, vit en, vit au, reside*, ville, quartier, installe a, installee a, ou vit, ou habite, live, lives, based in, domicil*" },
+  { cle = "logement", nom = "Logement", vitesse = "L", cases = ["type", "propriétaire ou non", "confort", "code d’accès (rangé au coffre)", "envie de changer"], mots = "appartement*, maison, logement, loyer, colocation, coloc, proprietaire, locataire, studio, digicode, apartment, house, rent" },
+  { cle = "position_actuelle", nom = "Position actuelle", vitesse = "V", parent = "géographie et mobilité", cases = ["lieu", "heure", "source", "durée prévue", "retour"], mots = "ou est, se trouve, ou il est, ou elle est, actuellement a, en ce moment a, localisation, where is, location" },
+  { cle = "deplacements", nom = "Déplacements", vitesse = "L", parent = "géographie et mobilité", cases = ["trajets habituels", "transport", "permis", "véhicule"], mots = "voiture, moto, scooter, velo, metro, train, permis de conduire, conduit, deplacement*, trajet*, car, drives" },
+  { cle = "voyages_en_cours_et_a_venir", nom = "Voyages en cours et à venir", vitesse = "V", parent = "géographie et mobilité", cases = ["destination", "dates", "motif", "avec qui"], mots = "part en, part a, en vacances, vol pour, billet*, arrive a, rentre le, revient le, sejour*, vacances, prochain voyage, flying to, vacation, holidays" },
+  { cle = "rythme_de_la_journee", nom = "Rythme de la journée", vitesse = "L", cases = ["lever", "coucher", "pauses", "moments libres", "fuseau horaire"], mots = "du matin, du soir, leve tot, leve tard, couche tot, lever, coucher, se leve, se couche, matinal*, couche tard, nuit blanche, decalage horaire, fuseau, routine, wakes up" },
+  { cle = "rythme_de_la_semaine", nom = "Rythme de la semaine", vitesse = "L", cases = ["jours chargés", "jours libres", "rituels"], mots = "quel jour, quels jours, dispo, disponible*, available, le lundi, le mardi, le mercredi, le jeudi, le vendredi, le samedi, le dimanche, jours libres, jour de repos, days off" },
+  { cle = "sommeil", nom = "Sommeil", vitesse = "V", cases = ["durée", "qualité", "difficultés dites", "évolution"], mots = "dort, dormir, sommeil, insomni*, fatigue le matin, sleep*" },
+  { cle = "alimentation", nom = "Alimentation", vitesse = "L", cases = ["régime", "habitudes", "horaires", "changements"], mots = "regime, vegetarien*, alimentation, repas, petit dejeuner, jeune intermittent, halal, casher, proteines, diet, vegetarian" },
+  { cle = "activite_physique", nom = "Activité physique", vitesse = "V", cases = ["sport", "fréquence", "niveau", "objectif", "pauses"], mots = "sport, sporti*, muscu*, salle de sport, course a pied, court, running, yoga, foot, football, tennis, boxe, natation, fitness, entraine*, padel, gym, workout, basket" },
+  { cle = "habitudes", nom = "Habitudes", vitesse = "L", cases = ["habitude", "fréquence", "depuis quand", "aimée ou subie"], mots = "habitude*, a l habitude, tous les jours, rituel*, habit*" },
+  { cle = "tabac_alcool_et_autres", nom = "Tabac, alcool et autres", vitesse = "L", sensible = true, cases = ["usage dit", "fréquence", "volonté d'arrêter"], mots = "fume*, cigarette*, vape*, tabac, cannabis, drogue*, arreter de fumer, smoke*, weed" },
+  { cle = "vie_sociale", nom = "Vie sociale", vitesse = "L", cases = ["fréquence des sorties", "besoin de solitude", "énergie après"], mots = "vie sociale, sort beaucoup, reste chez, voit du monde, social life" },
+  { cle = "vie_numerique", nom = "Vie numérique", vitesse = "L", cases = ["temps d'écran", "réseaux", "moments", "volonté de réduire"], mots = "temps d ecran, reseaux, telephone tout le temps, connecte*, screen time" },
+]
+
+[[domaine]]
+cle = "sante"
+nom = "Santé"
+role = "Seulement ce qui est dit ou documenté, jamais deviné."
+parent = "santé"
+tiroirs = [
+  { cle = "etat_general", nom = "État général", vitesse = "V", sensible = true, cases = ["état dit", "date", "tendance"], mots = "sante, en forme, etat de sante, health" },
+  { cle = "problemes_de_sante", nom = "Problèmes de santé", vitesse = "V", sensible = true, cases = ["problème", "depuis quand", "gravité", "gêne", "suivi"], mots = "maladi*, malade*, opere*, operation, hopital, hospitalis*, douleur*, mal au, mal a la, cancer, diabete, migraine*, asthme, symptome*, sick, ill, disease, surgery" },
+  { cle = "allergies_et_intolerances", nom = "Allergies et intolérances", vitesse = "L", sensible = true, cases = ["produit", "réaction", "gravité", "précaution"], mots = "allerg*, intolera*, gluten, lactose" },
+  { cle = "traitements", nom = "Traitements", vitesse = "V", sensible = true, cases = ["traitement", "période", "effets dits"], mots = "traitement*, medicament*, antibiotique*, vaccin*, pilule, medication" },
+  { cle = "sante_mentale_dite", nom = "Santé mentale dite", vitesse = "V", sensible = true, cases = ["ce qu'elle en dit", "période", "suivi", "soutien souhaité"], mots = "depression, burn out, psy, psychologue, psychiatre, therapie, suicid*, anxiete, trouble mental, mental health, therapist" },
+  { cle = "energie_et_fatigue", nom = "Énergie et fatigue", vitesse = "V", sensible = true, cases = ["niveau dit", "cause", "durée"], mots = "fatigue*, epuise*, creve*, creve, sans energie, tired, exhausted" },
+  { cle = "limites_physiques", nom = "Limites physiques", vitesse = "L", sensible = true, cases = ["limite", "activités à éviter", "aide utile"], mots = "ne peut pas porter, handicap*, mal de dos, blessure*, genou, injury" },
+  { cle = "rendez_vous_medicaux", nom = "Rendez-vous médicaux", vitesse = "V", sensible = true, cases = ["date", "objet", "prendre des nouvelles après"], mots = "rendez vous medical, chez le medecin, dentiste, irm, prise de sang, scanner, doctor appointment" },
+  { cle = "sante_des_proches", nom = "Santé des proches", vitesse = "V", sensible = true, cases = ["personne", "situation", "effet sur elle"], mots = "son pere est malade, sa mere est malade, sante de sa, sante de son" },
+]
+
+[[domaine]]
+cle = "argent_et_biens"
+nom = "Argent et biens"
+role = "Pour comprendre ses choix, sans fouiller."
+parent = "finances"
+tiroirs = [
+  { cle = "situation_financiere_dite", nom = "Situation financière dite", vitesse = "V", cases = ["aisance", "stabilité", "inquiétude", "évolution"], mots = "gagne bien, gagne sa vie, gagne combien, moyens, argent, financier*, financiere*, salaire*, revenu*, fauche*, a decouvert, riche, money, broke, salary, income" },
+  { cle = "rapport_a_l_argent", nom = "Rapport à l'argent", vitesse = "L", cases = ["dépense ou épargne", "plaisir", "gêne à en parler"], mots = "depense*, econome*, epargn*, radin*, investi*, spends, saves money" },
+  { cle = "budget_selon_l_occasion", nom = "Budget selon l'occasion", vitesse = "L", cases = ["sortie", "cadeau", "voyage", "achat"], mots = "budget*, combien mettre, combien depenser" },
+  { cle = "facon_de_partager", nom = "Façon de partager", vitesse = "L", cases = ["chacun son tour", "moitié", "invite", "malaise"], mots = "partage l addition, invite au resto, paie pour, paye pour, moitie moitie, split the bill" },
+  { cle = "biens_importants", nom = "Biens importants", vitesse = "L", parent = "patrimoine et possessions", cases = ["objet", "valeur affective", "état", "histoire"], mots = "possede*, voiture de, collection*, tient a son objet, owns" },
+  { cle = "achats_prevus", nom = "Achats prévus", vitesse = "V", parent = "patrimoine et possessions", cases = ["objet", "budget", "échéance", "hésitation"], mots = "veut acheter, compte acheter, prevoit d acheter, envisage d acheter, want* to buy" },
+  { cle = "engagements_financiers", nom = "Engagements financiers", vitesse = "L", cases = ["type", "durée", "poids sur ses choix"], mots = "credit, pret immobilier, abonnement*, emprunt*, loan, mortgage" },
+]
+
+[[domaine]]
+cle = "communication"
+nom = "Communication"
+role = "Comment lui parler pour être bien compris."
+parent = "communication"
+tiroirs = [
+  { cle = "ton_entre_vous", nom = "Ton entre vous", vitesse = "L", cases = ["tutoiement", "chaleur", "humour", "taquinerie", "selon le sujet"], mots = "tutoie, vouvoie, ton, taquin*, chaleureu*, codes de communication, comment lui parler, comment parler, tone" },
+  { cle = "vocabulaire", nom = "Vocabulaire", vitesse = "L", cases = ["mots fréquents", "expressions", "langue mélangée", "mots à éviter"], mots = "vocabulaire, expression*, argot, mots qu, slang" },
+  { cle = "forme_des_messages", nom = "Forme des messages", vitesse = "L", cases = ["longueur", "ponctuation", "emojis", "plusieurs messages d'affilée"], mots = "messages courts, longs messages, emoji*, ponctuation, abreviation*, message type, messages longs" },
+  { cle = "canal_prefere", nom = "Canal préféré", vitesse = "L", cases = ["application", "appel", "vocal", "en personne", "selon l'urgence"], mots = "vocal, vocaux, appel*, whatsapp, messenger, sms, telegram, prefere les appels, canal, call" },
+  { cle = "horaires_de_reponse", nom = "Horaires de réponse", vitesse = "L", cases = ["heures", "jours", "moments à éviter"], mots = "repond le soir, repond la nuit, quand lui ecrire, a quelle heure, heure de reponse, when to text" },
+  { cle = "vitesse_de_reponse", nom = "Vitesse de réponse", vitesse = "V", cases = ["délai habituel", "variation", "selon le sujet"], mots = "repond vite, met du temps a repondre, delai de reponse, repond pas, rythme des echanges, repond en, reply time" },
+  { cle = "prise_d_initiative", nom = "Prise d'initiative", vitesse = "V", cases = ["fréquence", "sujets", "motif", "évolution"], mots = "ecrit en premier, relance*, prend des nouvelles, initiative" },
+  { cle = "silences", nom = "Silences", vitesse = "V", cases = ["durée habituelle", "raisons connues", "bonne façon de relancer"], mots = "silence*, ne repond plus, sans reponse, sans nouvelles, ghost*, disparu, pas de nouvelles" },
+  { cle = "franchise", nom = "Franchise", vitesse = "L", cases = ["directe ou allusive", "sous-entendus", "mots exacts"], mots = "direct, directe, franchise, sous entendu*, allusi*, cash, blunt" },
+  { cle = "facon_de_dire_non", nom = "Façon de dire non", vitesse = "L", cases = ["refus net", "excuse", "silence", "report"], mots = "dit non, refus*, decline, excuse pour ne pas" },
+  { cle = "facon_de_demander", nom = "Façon de demander", vitesse = "L", cases = ["directe", "détournée", "gêne", "remerciement"], mots = "demande de l aide, demande souvent, n ose pas demander, demande conseil" },
+  { cle = "reaction_aux_compliments", nom = "Réaction aux compliments", vitesse = "L", cases = ["type apprécié", "gêne", "excès"], mots = "compliment*, flatte*, flatteu*" },
+  { cle = "reaction_aux_critiques", nom = "Réaction aux critiques", vitesse = "L", cases = ["sensibilité", "forme acceptée", "délai"], mots = "critique*, remarque*, prend mal, feedback, criticism" },
+  { cle = "comportement_en_conflit", nom = "Comportement en conflit", vitesse = "L", cases = ["évite", "affronte", "cherche un accord", "cède", "durée"], mots = "conflit*, evite le conflit, affronte, boude*, dispute*, en conflit, argument with, fight" },
+  { cle = "facon_de_s_excuser", nom = "Façon de s'excuser", vitesse = "L", cases = ["mots", "gestes", "délai", "attend quoi des autres"], mots = "s excuse*, excuses, pardon, apolog*, demander pardon" },
+  { cle = "sujets_qui_la_font_parler", nom = "Sujets qui la font parler", vitesse = "L", cases = ["sujet", "énergie", "dernière fois", "question utile"], mots = "parle beaucoup de, sujet prefere, sujets de conversation, de quoi parler, parler de quoi, talk about" },
+  { cle = "sujets_delicats", nom = "Sujets délicats", vitesse = "L", cases = ["sujet", "raison", "précaution", "jamais par écrit"], mots = "sujet delicat, sujets delicats, eviter de parler, ne pas mentionner, sujet sensible, maladresse, eviter, sensitive topic*, avoid" },
+  { cle = "messages_qui_ont_bien_marche", nom = "Messages qui ont bien marché", vitesse = "V", cases = ["exemple", "contexte", "réaction", "à réutiliser ou non"], mots = "a bien reagi, message qui a plu, bien pris" },
+  { cle = "messages_mal_passes", nom = "Messages mal passés", vitesse = "V", cases = ["exemple", "contexte", "réaction", "leçon"], mots = "mal pris, a mal reagi, malentendu*, misunderst*" },
+]
+
+[[domaine]]
+cle = "en_ce_moment"
+nom = "En ce moment"
+role = "Ce qui est vivant aujourd'hui."
+parent = "projets et engagements"
+tiroirs = [
+  { cle = "situation_du_moment", nom = "Situation du moment", vitesse = "V", cases = ["ce qu'elle vit", "depuis quand", "importance", "issue attendue"], mots = "en ce moment, actuellement, traverse, situation actuelle, ces temps ci, quoi de neuf, currently, these days, what s new, lately" },
+  { cle = "dernier_vrai_echange", nom = "Dernier vrai échange", vitesse = "V", cases = ["date", "sujet", "ton", "qui a répondu en dernier"], mots = "dernier message, derniere conversation, dernier echange, de quoi on a parle, last message, last conversation, derniere fois qu on s est parle" },
+  { cle = "sujets_ouverts", nom = "Sujets ouverts", vitesse = "V", cases = ["sujet", "dernier état", "qui doit relancer"], mots = "en suspens, a relancer, en attente de, sujet ouvert, reste a voir, pending" },
+  { cle = "vos_promesses", nom = "Vos promesses", vitesse = "V", cases = ["promesse", "date", "échéance", "tenue ou non"], mots = "j ai promis, je lui ai promis, monsieur a promis, monsieur doit, ma promesse, je dois lui, promised" },
+  { cle = "ses_promesses", nom = "Ses promesses", vitesse = "V", cases = ["promesse", "date", "échéance", "tenue ou non"], mots = "a promis de, m a promis, il doit me, elle doit me, s est engage*, sa promesse" },
+  { cle = "plans_ensemble", nom = "Plans ensemble", vitesse = "V", cases = ["quoi", "quand", "où", "confirmé ou proposé"], mots = "se voir, on se voit, prevu avec, rendez vous, rdv, plan avec, doivent se voir, plans with, meet up, quand est ce qu on" },
+  { cle = "evenements_a_venir_chez_elle", nom = "Événements à venir chez elle", vitesse = "V", cases = ["événement", "date", "importance", "message à prévoir"], mots = "bientot, prochainement, va se marier, demenage*, commence un nouveau, upcoming" },
+  { cle = "questions_sans_reponse", nom = "Questions sans réponse", vitesse = "V", cases = ["question", "posée par qui", "depuis quand"], mots = "question sans reponse, a demande si, attend une reponse, unanswered" },
+  { cle = "ce_qui_a_change_recemment", nom = "Ce qui a changé récemment", vitesse = "V", cases = ["changement", "date", "ampleur", "explication connue"], mots = "a change, recemment, depuis peu, vient de, nouveau travail, change recently, recently" },
+  { cle = "nouvelles_a_prendre", nom = "Nouvelles à prendre", vitesse = "V", cases = ["sujet", "bon moment", "façon de demander"], mots = "prendre des nouvelles, demander des nouvelles, prendre de ses nouvelles, check in on" },
+]
+
+[[domaine]]
+cle = "comprendre_et_anticiper"
+nom = "Comprendre et anticiper"
+role = "Une synthèse des autres domaines, refaite rarement."
+parent = "personnalité et comportements"
+tiroirs = [
+  { cle = "ce_qui_la_rapproche", nom = "Ce qui la rapproche", vitesse = "L", cases = ["comportement", "exemple", "effet mesuré"], mots = "rapproche, se rapprocher, renouer, reprendre contact, get closer, reconnect" },
+  { cle = "ce_qui_l_eloigne", nom = "Ce qui l'éloigne", vitesse = "L", cases = ["comportement", "exemple", "effet mesuré", "réparable"], mots = "eloigne, prend ses distances, distant*, push away" },
+  { cle = "reactions_probables", nom = "Réactions probables", vitesse = "L", cases = ["situation", "réaction attendue", "déjà vu combien de fois"], mots = "reagir*, va reagir, reaction, prendrait, how will, react" },
+  { cle = "signaux_d_alerte", nom = "Signaux d'alerte", vitesse = "V", cases = ["signe", "écart avec l'habitude", "explications possibles"], mots = "signe d alerte, bizarre, inhabituel*, pas comme d habitude, warning sign" },
+  { cle = "bon_moment", nom = "Bon moment", vitesse = "V", cases = ["sujet", "jour et heure", "contexte favorable"], mots = "bon moment, quand lui dire, quand lui annoncer, meilleur moment, right time" },
+  { cle = "ce_qu_on_ne_sait_pas", nom = "Ce qu'on ne sait pas", vitesse = "V", cases = ["question", "importance", "façon naturelle de l'apprendre"], mots = "ce qu on ne sait pas, inconnu, manque comme info, don t know" },
+  { cle = "portrait_en_quelques_lignes", nom = "Portrait en quelques lignes", vitesse = "L", cases = ["résumé", "date", "dimensions utilisées", "points incertains"], mots = "portrait, resume, parle moi de, qui est vraiment, presente moi, decris, dis moi tout, tell me about, describe, profil" },
+]

@@ -1,0 +1,10 @@
+[Unit]
+Description=W.Alter: publish the software history (modules as folders, secrets scrubbed) to the private Git remote
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/walter/ops/backup/scripts/walter-git-publish
+Nice=10

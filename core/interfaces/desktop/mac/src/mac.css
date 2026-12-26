@@ -1,0 +1,9 @@
+/* Ajouts de l'app Mac sur le Portal (insérés par main.js, jamais servis au navigateur) : la bande noire du haut
+   laisse la place aux trois boutons de la fenêtre et sert à déplacer la fenêtre ; ses boutons restent cliquables. */
+@media (min-width:761px){
+  #topbar{padding-left:84px;-webkit-app-region:drag}   /* marge exacte posée par main.js selon le zoom */
+  #topbar button,#topbar a,#topbar input,#topbar select,#topbar [role="button"],#topbar [contenteditable],#topbar #title,
+  #topbar #panel-top,#topbar #tools-btns,#tp-top{-webkit-app-region:no-drag}
+}
+/* les menus et fenêtres flottantes ne doivent jamais hériter de la zone de déplacement */
+#model-menu,#notif-menu,[role="menu"],[role="dialog"]{-webkit-app-region:no-drag}

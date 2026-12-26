@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "This is a runtime recovery procedure, not a release or browser-routing task. An expired or rejected Claude n°2 grant had halted Devboard ingestion for days; automated sign-in was abandoned, while Monsieur's manual PKCE authorization restored the reader. The verified catch-up read 61 sessions and produced two new missions. The procedure preserves the working account-specific commands, the link-regeneration pitfall, and the database checks that distinguish a long-running pass from a stalled reader. [session claude_code/vm/1f0889ee-4923-4022-b85e-d1c5c7612fc1]",
+ "store_sha": "c2ec717a562d3bb81ee6b181e400775048564f294377022812141499b718185b"
+}

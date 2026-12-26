@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "The session demonstrated a complete reversible Shopify gallery-removal workflow not covered by the existing media-generation or browsing skills. The Laurel video was the first gallery item, so removing its product reference required checking the replacement lead photo, not merely confirming API success. The original was backed up, the Shopify file retained, and the resulting gallery verified on desktop and mobile. [session claude_code/vm/6bb169b3-9640-4645-a285-e52482d61130]",
+ "store_sha": "93aabb8ddfb66d47857f1e949b9534d9c7199b5b2005c62325e4f60481536ae4"
+}

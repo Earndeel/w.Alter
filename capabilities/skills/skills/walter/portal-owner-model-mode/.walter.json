@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "This is a reusable implementation procedure, not just a model-ID lookup or live integration audit. The Opus 5.5 rollout exposed several traps across layers: treating a native pick as a relay breaks steering, the gateway can answer short messages without calling the pinned model, old Portal JS can survive deployment, and an engine effort label does not prove the provider mapping. The session reported 123 passing engine tests and two live subscription turns. [session claude_code/vm/8143f4a2-e45e-4d23-a1b1-6c99cf848c16]",
+ "store_sha": "4401644d0f26b5de77a98c146304cc32ffbcbcf69eb1fda21ad87af56571fdea"
+}

@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "This is a recurring Shopify deployment workflow not covered by the existing browser, media, or TDD skills. The session exposed live/local theme drift, an escaped Liquid attribute that defeated post-edit file selection, and a rollback that restored an unwanted chat icon across 43 sections. A pre-edit manifest, targeted upload, and checks for both changed and preserved UI address those failures. [session claude_code/vm/ba5741c5-bb43-4498-8271-59cfc71bddbc]",
+ "store_sha": "0ffc60665ba1e35ddfcd65b7e07e95cd008a3afe1902d5da7c298826e19825c1"
+}

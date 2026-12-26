@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "The session established a Router-specific workflow that the chat and research skills do not cover: reconstruct recent Telegram notices from the read-only Portal feed, resolve proposal IDs before querying stored evidence, and trace the displayed per-task price to its cost unit and selector. The audit found 11 notices over three cycles; querying the apparent button numbers first led to a second lookup using the feed's actual alert IDs. [session claude_code/vm/d7479f59-11eb-49e7-98ce-2aa6e33ab2be]",
+ "store_sha": "d0edf925e912d1fc4ecb47b06aa5ed12ea4a568f1488c4a43d4c894676133001"
+}

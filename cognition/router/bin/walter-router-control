@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Manual trigger of the full Walter Router cycle, for the library page button (2026-10-14).
+
+127.0.0.1:8896, reached only through the instance's Cloudflare tunnel host (host.json control_origin), itself behind a
+Cloudflare Access app that admits only the Pages project's service token. Every request also carries an HMAC
+(X-Walter-Ts, X-Walter-Sig = HMAC-SHA256(secret, ts + method + path), 5-minute window); secret in
+the instance's control_env file (0600).
+  POST /run     start walter-router-refresh.service (the 48 h cycle) unless it runs or started < 10 min ago
+  GET  /status  running?, current step, last start/end, result
+  GET  /consumption  what each subscription gives back this week (`walter-router plans consumption`, cached 60 s)
+  GET  /providers    balance left on each provider + this week's share of each subscription (`walter-router providers`, cached 5 min)
+  POST /plans   edit the owner's plans from the page: {"action": "set"|"retire", "sub_id", "fields"} (HMAC also covers
+                the body: ts + method + path + sha256(body)); applied by `walter-router plans`, page republished
+  POST /lock    padlock of an active model: {"task", "role", "locked": bool} (same body HMAC); applied by
+                `walter-router lock` (opening it may switch the model at once and tell the owner), page republished
+
+Portal listener (2026-12-01, Monsieur: the library inside the Portal's « Modèles » tab): 127.0.0.1:8898, loopback only,
+relayed by Walter Engine's web door as the `models` panel behind the Portal sign-in (same pattern as the devboard's
+actions port). No HMAC there: the engine's sign-in is the gate, and the Engine's Python bubble cannot reach loopback.
+  GET  /                    the library drawn for the Portal (`walter-router instance-env` PORTAL_PAGE)
+  GET  /api/status|consumption|providers, POST /api/run|plans|lock   the same operations as above
+  GET  /api/notifications   the Router's messages for the Portal bell (`walter-router notifications list`, cached 20 s)
+  POST /api/notify          {"action": "answer", "data": "wr:<a|d>:<n>[:<role>]"} = the Telegram button, through
+                            `walter-router button`; {"action": "hide", "ids": [...]} / {"action": "hide"} = clear read
+                            messages from the Portal list (Monsieur 01/12). Portal listener only.
+"""
+import hashlib
+import hmac
+import json
+import re
+import shlex
+import subprocess
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+UNIT = "walter-router-refresh.service"
+def _control_env() -> Path:
+    """The instance's HMAC secret file (host.json control_env), through `walter-router instance-env`."""
+    out = subprocess.run(["walter-router", "instance-env"], capture_output=True, text=True, timeout=60, check=True).stdout
+    for line in out.splitlines():
+        if line.startswith("CONTROL_ENV="):
+            return Path(shlex.split(line.split("=", 1)[1])[0])
+    raise SystemExit("no control secret for this instance")
+
+
+def _instance_env() -> dict[str, str]:
+    out = subprocess.run(["walter-router", "instance-env"], capture_output=True, text=True, timeout=60, check=True).stdout
+    return {k: shlex.split(v)[0] if v else "" for k, _, v in (line.partition("=") for line in out.splitlines()) if k}
+
+
+ENV = _control_env()
+PORTAL_PAGE = Path(_instance_env().get("PORTAL_PAGE") or "/nonexistent")
+PORTAL_PORT = 8898
+MIN_GAP_S = 600
+_CONSUMPTION: dict = {"at": 0.0, "body": None}
+
+
+def consumption() -> dict:
+    """Live weekly consumption of the plans for the library page; one computation per minute at most."""
+    if _CONSUMPTION["body"] is None or time.time() - _CONSUMPTION["at"] > 60:
+        out = subprocess.run(["walter-router", "plans", "consumption"], capture_output=True, text=True, timeout=60)
+        if out.returncode != 0:
+            return {"error": "consommation indisponible"}
+        _CONSUMPTION.update(at=time.time(), body=json.loads(out.stdout))
+    return _CONSUMPTION["body"]
+
+
+_PROVIDERS: dict = {"at": 0.0, "data": None}
+
+
+def providers() -> dict:
+    """Balances left on each provider for the « Fournisseurs » tab; read live at most every 5 minutes (free endpoints)."""
+    if _PROVIDERS["data"] is None or time.monotonic() - _PROVIDERS["at"] > 300:
+        out = subprocess.run(["walter-router", "providers"], capture_output=True, text=True, timeout=120)
+        if out.returncode != 0:
+            return {"error": "soldes indisponibles"}
+        _PROVIDERS.update(at=time.monotonic(), data=json.loads(out.stdout))
+    return _PROVIDERS["data"]
+
+
+_NOTIFS: dict = {"at": 0.0, "data": None}
+
+
+def notifications(fresh: bool = False) -> dict:
+    if fresh or _NOTIFS["data"] is None or time.monotonic() - _NOTIFS["at"] > 20:
+        out = subprocess.run(["walter-router", "notifications", "list"], capture_output=True, text=True, timeout=90)
+        if out.returncode != 0:
+            return {"items": [], "pending": 0, "error": "indisponible"}
+        _NOTIFS.update(at=time.monotonic(), data=json.loads(out.stdout))
+    return _NOTIFS["data"]
+
+
+def secret() -> bytes:
+    for line in ENV.read_text().splitlines():
+        if line.startswith("CONTROL_SECRET="):
+            return line.split("=", 1)[1].strip().encode()
+    raise SystemExit("CONTROL_SECRET missing")
+
+
+def status() -> dict:
+    out = subprocess.run(["systemctl", "show", UNIT, "-p", "ActiveState,ExecMainStartTimestamp,ExecMainExitTimestamp,Result"],
+                         capture_output=True, text=True).stdout
+    p = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    step = None
+    if p.get("ActiveState") == "activating":
+        log = subprocess.run(["journalctl", "-u", UNIT, "--since", "-2h", "-o", "cat", "--no-pager"],
+                             capture_output=True, text=True).stdout
+        steps = re.findall(r"\[cycle\] (\d)/4|\[cycle\] (library page)", log)
+        names = {"1": "1/4 recherche et analyse", "2": "2/4 agent de recherche (modèle économique)",
+                 "3": "3/4 analyse finale et notifications", "4": "4/4 Hermes et page", "library page": "publication de la page"}
+        step = names.get((steps[-1][0] or steps[-1][1]) if steps else "", "démarrage")
+    return {"running": p.get("ActiveState") == "activating", "step": step, "result": p.get("Result"),
+            "started": p.get("ExecMainStartTimestamp") or None, "finished": p.get("ExecMainExitTimestamp") or None}
+
+
+class H(BaseHTTPRequestHandler):
+    portal = False   # the Portal listener (loopback, behind the engine's sign-in) has no HMAC and an /api/ prefix
+
+    def _ok(self, code: int, obj: dict) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _auth(self, body_digest: str = "") -> bool:
+        if self.portal:
+            return True
+        ts, sig = self.headers.get("X-Walter-Ts", ""), self.headers.get("X-Walter-Sig", "")
+        if not ts.isdigit() or abs(time.time() - int(ts)) > 300:
+            return False
+        want = hmac.new(secret(), f"{ts}{self.command}{self.path}{body_digest}".encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(want, sig)
+
+    def _route(self) -> str:
+        """The operation path: on the Portal listener /api/x is x, anything else is unknown."""
+        path = self.path.split("?", 1)[0]
+        if not self.portal:
+            return path
+        return path[4:] if path.startswith("/api/") else ("/page" if path in ("/", "/index.html") else "/unknown")
+
+    def _page(self):
+        try:
+            body = PORTAL_PAGE.read_bytes()
+        except OSError:
+            body = ("<!doctype html><meta charset=utf-8><body style='background:#141414;color:#9b9b9b;font:15px system-ui;"
+                    "padding:40px'>La bibliothèque des modèles n’est pas encore construite "
+                    "(<code>walter-router publish-library --portal-only</code>).").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):  # noqa: N802
+        if self.portal and self._route() == "/page":
+            return self._page()
+        self._ok(404, {"error": "not found"})
+
+    def do_GET(self):  # noqa: N802
+        if self.portal and self._route() == "/page":
+            return self._page()
+        self.path = self._route()
+        if self.portal and self.path == "/notifications":
+            return self._ok(200, notifications())
+        if self.path not in ("/status", "/consumption", "/providers") or not self._auth():
+            return self._ok(404, {"error": "not found"})
+        self._ok(200, {"/status": status, "/consumption": consumption, "/providers": providers}[self.path]())
+
+    def _plans(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 4000:
+            return self._ok(400, {"error": "bad body"})
+        raw = self.rfile.read(n)
+        if not self._auth(hashlib.sha256(raw).hexdigest()):
+            return self._ok(404, {"error": "not found"})
+        try:
+            req = json.loads(raw)
+            sid = str(req["sub_id"])
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", sid) or req.get("action") not in ("set", "retire"):
+                raise ValueError("bad request")
+        except (ValueError, KeyError, TypeError):
+            return self._ok(400, {"error": "requête invalide (identifiant : lettres minuscules, chiffres, tirets)"})
+        cmd = ["walter-router", "plans", "retire" if req["action"] == "retire" else "set", sid, "--why", "modifié depuis la page"]
+        f = req.get("fields") or {}
+        for key, flag in (("vendor", "--vendor"), ("plan", "--plan"), ("price_usd_month", "--price"), ("note", "--note")):
+            if req["action"] == "set" and str(f.get(key) or "").strip():
+                cmd += [flag, str(f[key]).strip()[:200]]
+        if req["action"] == "set" and f.get("models"):
+            cmd += ["--models", ",".join(str(m).strip()[:60] for m in f["models"][:20])]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if out.returncode != 0:
+            return self._ok(400, {"error": (out.stdout + out.stderr).strip()[-300:]})
+        subprocess.Popen(["walter-router", "publish-library"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return self._ok(200, {"message": "Enregistré", "result": json.loads(out.stdout)})
+
+    def _lock(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 1000:
+            return self._ok(400, {"error": "bad body"})
+        raw = self.rfile.read(n)
+        if not self._auth(hashlib.sha256(raw).hexdigest()):
+            return self._ok(404, {"error": "not found"})
+        try:
+            req = json.loads(raw)
+            task, role = str(req["task"]), str(req.get("role") or "default")
+            if not re.fullmatch(r"[a-z0-9_]{1,40}", task) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", role) \
+                    or not isinstance(req.get("locked"), bool):
+                raise ValueError("bad request")
+        except (ValueError, KeyError, TypeError):
+            return self._ok(400, {"error": "requête invalide"})
+        cmd = ["walter-router", "lock", task, "on" if req["locked"] else "off", "--role", role]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if out.returncode != 0:
+            return self._ok(400, {"error": (out.stdout + out.stderr).strip()[-300:]})
+        return self._ok(200, json.loads(out.stdout))
+
+    def _notify(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 2000:
+            return self._ok(400, {"error": "bad body"})
+        try:
+            req = json.loads(self.rfile.read(n))
+            if req.get("action") == "answer" and re.fullmatch(r"wr:[ad]:\d{1,9}(:[A-Za-z0-9_-]{1,40})?", str(req.get("data"))):
+                cmd = ["walter-router", "button", req["data"]]
+            elif req.get("action") == "hide" and isinstance(req.get("ids", []), list) \
+                    and all(isinstance(i, int) for i in req.get("ids", [])) and len(req.get("ids", [])) <= 50:
+                cmd = ["walter-router", "notifications", "hide", *map(str, req.get("ids", []))]
+            else:
+                raise ValueError("bad request")
+        except (ValueError, TypeError, AttributeError):
+            return self._ok(400, {"error": "requête invalide"})
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if out.returncode != 0:
+            return self._ok(400, {"error": (out.stdout + out.stderr).strip()[-300:]})
+        try:
+            res = json.loads(out.stdout)
+        except ValueError:
+            res = {}
+        return self._ok(200, {"result": res, **notifications(fresh=True)})
+
+    def do_POST(self):  # noqa: N802
+        self.path = self._route()
+        if self.portal and self.path == "/notify":
+            return self._notify()
+        if self.path == "/plans":
+            return self._plans()
+        if self.path == "/lock":
+            return self._lock()
+        if self.path != "/run" or not self._auth():
+            return self._ok(404, {"error": "not found"})
+        st = status()
+        if st["running"]:
+            return self._ok(409, {**st, "message": "Un cycle est déjà en cours."})
+        started = subprocess.run(["systemctl", "show", UNIT, "-p", "ExecMainStartTimestampMonotonic", "--value"],
+                                 capture_output=True, text=True).stdout.strip()
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        if started and started != "0" and uptime - int(started) / 1e6 < MIN_GAP_S:
+            return self._ok(429, {**st, "message": "Un cycle a démarré il y a moins de 10 minutes."})
+        subprocess.run(["systemctl", "start", "--no-block", UNIT], check=True)
+        time.sleep(1)
+        self._ok(202, {**status(), "message": "Cycle complet lancé."})
+
+    def log_message(self, fmt, *args):  # quiet, no headers in logs
+        print(f"{self.command} {self.path} -> {args[1] if len(args) > 1 else ''}", flush=True)
+
+
+class PortalH(H):
+    portal = True
+
+
+if __name__ == "__main__":
+    import threading
+    portal = ThreadingHTTPServer(("127.0.0.1", PORTAL_PORT), PortalH)
+    threading.Thread(target=portal.serve_forever, name="portal", daemon=True).start()
+    ThreadingHTTPServer(("127.0.0.1", 8896), H).serve_forever()

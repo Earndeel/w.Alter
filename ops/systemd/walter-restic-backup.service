@@ -1,0 +1,12 @@
+[Unit]
+Description=W.Alter: deduplicated encrypted offsite backup (restic on Google Drive): memory, runtime state, config, folders
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/walter/ops/backup/scripts/walter-restic-backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=4h

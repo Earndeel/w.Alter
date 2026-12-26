@@ -1,0 +1,6 @@
+[Unit]
+Description=W.Alter: daily pg_dump of the Hindsight memory database
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/walter-pg-backup

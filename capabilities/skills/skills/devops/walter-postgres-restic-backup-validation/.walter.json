@@ -1,0 +1,7 @@
+{
+ "origin": "agent-proposal",
+ "owner": "walter",
+ "proposed_by": "learner",
+ "reason": "This is a repeatable backup diagnosis and acceptance procedure, not covered by the deployment skills. The session showed why primary-key sorting alone was insufficient, tested arrival-time ordering with paired dumps, and restored 393 tables with matching counts totaling 3,333,952 rows and 2,004 indexes. The local restic comparison measured 131 MB added versus 159 MB over 30 minutes; the overnight benefit remained unverified. [session claude_code/vm/c24a1b7c-1297-4ce4-b346-f9838cde7b4f]",
+ "store_sha": "b50f92e54349ceba33b9da844cba9536431e059a1d05281009ffa3174b3c2bc7"
+}
