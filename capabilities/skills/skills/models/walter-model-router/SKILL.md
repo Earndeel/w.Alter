@@ -305,3 +305,38 @@ PY`
 3. Check `guardian/checks.py` and the `claude_cache` / `cache_drop` monitor. Run `timeout 60 venv/bin/python -m pytest -q -p no:cacheprovider tests/test_guardian.py`. Check monitoring against a sustained sequence rather than the first call or a handful of steps; the implementation observed in this session used a 20-step minimum and ran every six hours.
 4. Before a live probe, check both the five-hour and weekly windows for the Claude subscriptions. After a reset, refresh the Router’s view with `timeout 60 walter-router subscriptions refresh </dev/null`. If the journal reports `skipped: test_reserve:weekly_quota`, the request did not reach Claude: do not count an accepted Engine submission as a successful inference, diagnose it as a cache failure, or bypass the reserve. Once quota permits, run a small synthetic multi-step conversation through the Engine on the test channel, keeping its prefix stable and appending content each turn. Confirm successful model calls and cached reads in the gateway journal. Report synthetic verification separately from evidence on Monsieur’s real Portal runs.
 5. For the original diagnosis and rollback baseline, consult `/user/Lucas/backups/changes/2026-12-18-cache-claude-conversation/README.md`. Do not rely on the old turn’s temporary scratchpad scripts.
+
+## Run a resumable live comparison of Router model variants
+
+- Treat Monsieur's selected model family and version as hard constraints. Filter the candidate list BEFORE launching paid calls, including baselines and retries. Do not reintroduce another family merely because it leads the general ranking.
+- Check the available test budget and inspect the Router's current selection:
+```bash
+walter-llm test-budget
+cd /walter/cognition/router
+walter-router pick general --level L3 --require unrestricted --agent
+```
+- Verify each candidate's executable route separately with `walter-router route - --model "$MODEL"`. Preserve the full provider offer identifier, including any `:thinking` suffix, when comparing variants.
+- Use the Router virtual environment for benchmark generation and grading, not system Python. Smoke-test imports before starting a background batch:
+```bash
+cd /walter/cognition/router
+venv/bin/python - <<'PY'
+from walter_router.benchmark import ladder, graders
+print(ladder.question('rules', 3, 2412)['prompt'][:200])
+PY
+grep -n '^def ' benchmark/{ladder,graders}.py
+```
+- For scripts outside the repository, run from `/walter/cognition/router` and insert `sys.path.insert(0, '.')` before importing `walter_router`. Use absolute scratch paths for inputs and outputs. Run gateway-dependent workers with `nice llm/venv/bin/python "$S/worker.py" "$S"`, where `$S` is the absolute scratch directory and `worker.py` is the comparison script you create.
+- Generate the question set once with a fixed seed and save it. Give every variant the same question IDs, prompts and scoring rules. Persist each attempt immediately as JSONL with fields `m` (full offer ID), `k` (question ID), `kind`, `ok`, `err`, `s` (elapsed seconds), `u` (usage), `c` (cost), `text` and `ans`.
+- Inspect failures early rather than letting a throttled batch run unchecked:
+```bash
+wc -l "$S/results.jsonl"
+python3 - "$S/results.jsonl" <<'PY'
+import collections, json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+print(collections.Counter((r['m'], r.get('err') or 'ok') for r in rows))
+PY
+```
+- On repeated `RateLimitError`, reduce concurrency to one for the affected offers and use bounded retries. Preserve prior JSONL files; write retries to a new file. Build `done = {(r['m'], r['k']) for r in rows if r['ok']}` across prior attempts and schedule only missing pairs within the approved candidate list. A completed but incorrect answer is not a transport failure: never retry it to improve accuracy.
+- When cancelling a batch, verify the worker and any child CLI calls have actually stopped with `pgrep -af 'walter-llm call|worker.py'`; identify your own PIDs before terminating anything.
+- Grade unique completed answers with the local graders. Report correct/completed AND completed/planned, missing question IDs, failure counts by type, median latency, cost per completed question and total spend including retries. Do not rank a partial perfect score as equivalent to full coverage.
+- Distinguish the recommended winner from the active Router selection. A benchmark does not change routing; verify the live pick again after any separately authorized configuration change.
