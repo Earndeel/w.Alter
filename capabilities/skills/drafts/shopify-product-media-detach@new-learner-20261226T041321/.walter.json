@@ -1,0 +1,10 @@
+{
+ "created_at": "2026-12-26T04:13:21.775429+00:00",
+ "description": "Use when Monsieur wants to remove a video or image from a Shopify product gallery without deleting the underlying file, especially on Sir Edmund.",
+ "domain": "ecommerce",
+ "kind": "new",
+ "reason": "The session demonstrated a complete reversible Shopify gallery-removal workflow not covered by the existing media-generation or browsing skills. The Laurel video was the first gallery item, so removing its product reference required checking the replacement lead photo, not merely confirming API success. The original was backed up, the Shopify file retained, and the resulting gallery verified on desktop and mobile. [session claude_code/vm/6bb169b3-9640-4645-a285-e52482d61130]",
+ "runtime": "learner",
+ "session_id": "claude_code/vm/6bb169b3-9640-4645-a285-e52482d61130",
+ "target": "shopify-product-media-detach"
+}
